@@ -55,6 +55,7 @@ struct RecentEmbyPlaybackCard: View {
                 fixedImageHeight: 164,
                 artworkContentMode: .fill,
                 imageCornerRadius: 12,
+                borderWidth: 1,
                 artworkTreatment: .recentArtwork,
                 overlayTrailingInset: 10,
                 overlayBottomInset: 10,
@@ -98,7 +99,6 @@ struct RecentEmbyPlaybackCard: View {
             },
             title: { EmptyView() }
         )
-            .mediaArtworkBorder()
             .onTapGesture { open(detailRoute) }
             .task(id: "\(source.id)|\(entry.mediaID.localID)") {
                 do {

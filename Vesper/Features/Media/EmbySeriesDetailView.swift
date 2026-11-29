@@ -893,7 +893,7 @@ struct MediaDetailView: View {
                                     cardHeight: CGFloat(layout[.itemHeight]),
                                     imageAspectRatio: aspectRatio,
                                     fixedImageHeight: CGFloat(layout[.itemHeight]),
-                                    imageCornerRadius: 12
+                                    borderWidth: 1
                                 ),
                                 artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: item.id,
                                                                                               namespace: recommendationZoom),
@@ -908,7 +908,6 @@ struct MediaDetailView: View {
                                 },
                                 title: { EmptyView() }
                             )
-                                .mediaArtworkBorder()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(verbatim: item.title))

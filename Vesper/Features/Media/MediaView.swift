@@ -541,7 +541,8 @@ struct MediaView: View {
                         fixedImageHeight: size.height,
                         artworkContentMode: .fill,
                         imageCornerRadius: 12,
-                        artworkBackground: VesperTheme.mediaCardBackground
+                        artworkBackground: VesperTheme.mediaCardBackground,
+                        borderWidth: 1
                     ),
                     artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: route, namespace: artworkZoom),
                     placeholder: { state in
@@ -558,7 +559,6 @@ struct MediaView: View {
                     title: { EmptyView() }
                 )
                     .frame(width: size.width, height: size.height)
-                    .mediaArtworkBorder()
             }
             .buttonStyle(.plain)
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
@@ -1554,7 +1554,7 @@ private struct EmbySeriesBrowserView: View {
                         artworkRequest: artworkRequest,
                         style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
                                                   fixedImageHeight: layout.thumbnailHeight,
-                                                  imageCornerRadius: 12),
+                                                  borderWidth: 1),
                         artworkTransitionSource: transition.map {
                             MediaGridCardArtworkTransitionSource(id: $0.id, namespace: $0.namespace)
                         },
@@ -1568,7 +1568,6 @@ private struct EmbySeriesBrowserView: View {
                         },
                         title: { EmptyView() }
                     )
-                    .mediaArtworkBorder()
                 } else {
                     MediaLibraryListRow(source: source, item: item, transition: transition)
                 }

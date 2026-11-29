@@ -94,6 +94,8 @@ class TabHeaderNavigationTests(unittest.TestCase):
         self.assertIn('font(.system(size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium))', folder_toolbar)
         self.assertIn('.buttonStyle(.plain)', folder_toolbar)
         self.assertIn('.glassEffect(.regular.interactive(), in: .circle)', folder_toolbar)
+        self.assertIn('ToolbarItem(placement: .topBarTrailing)', folder_toolbar)
+        self.assertIn('.sharedBackgroundVisibility(.hidden)', folder_toolbar)
         self.assertIn('device.browser.photos.sort', media)
         self.assertIn('device.browser.sort', media)
         self.assertIn('private struct DeviceMediaContextMenu', media)

@@ -314,6 +314,7 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
     @ViewBuilder let statusInfo: () -> StatusInfo
     @ViewBuilder let title: () -> Title
     @ViewBuilder let metadata: () -> Metadata
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(MediaCardStatusMaterialLevel.storageKey) private var statusMaterialRawValue = MediaCardStatusMaterialLevel.defaultValue.rawValue
     @State private var resolvedArtwork: ResolvedArtwork?
     @State private var retryGeneration = 0
@@ -396,6 +397,17 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
 
     private var artworkArea: some View {
         transitionedArtwork
+            .overlay(alignment: .bottomTrailing) {
+                if menuPresentation.showsButton {
+                    MediaGridCardActionMenu(items: menuItems, style: style)
+                        .padding(.trailing, style.overlayTrailingInset)
+                        .padding(.bottom, style.overlayBottomInset)
+                }
+            }
+    }
+
+    private var thumbnail: some View {
+        framedArtwork
             .background {
                 if let artworkBackground = style.artworkBackground {
                     RoundedRectangle(cornerRadius: style.backgroundCornerRadius)
@@ -404,10 +416,9 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
             }
             .clipShape(RoundedRectangle(cornerRadius: style.imageCornerRadius))
             .overlay {
-                let borderColor = isSelected ? style.selectedBorderColor : style.borderColor
-                if style.borderWidth > 0, let borderColor {
+                if style.borderWidth > 0 {
                     RoundedRectangle(cornerRadius: style.imageCornerRadius)
-                        .strokeBorder(borderColor, lineWidth: style.borderWidth)
+                        .strokeBorder(artworkBorderColor, lineWidth: style.borderWidth)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -429,10 +440,10 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
     @ViewBuilder
     private var transitionedArtwork: some View {
         if let artworkTransitionSource {
-            framedArtwork.matchedTransitionSource(id: artworkTransitionSource.id,
-                                                  in: artworkTransitionSource.namespace)
+            thumbnail.matchedTransitionSource(id: artworkTransitionSource.id,
+                                               in: artworkTransitionSource.namespace)
         } else {
-            framedArtwork
+            thumbnail
         }
     }
 
@@ -466,13 +477,11 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                 }
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if menuPresentation.showsButton {
-                MediaGridCardActionMenu(items: menuItems, style: style)
-                    .padding(.trailing, style.overlayTrailingInset)
-                    .padding(.bottom, style.overlayBottomInset)
-            }
-        }
+    }
+
+    private var artworkBorderColor: Color {
+        if isSelected { return style.selectedBorderColor }
+        return style.borderColor ?? (colorScheme == .dark ? Color.white : Color.black).opacity(0.5)
     }
 
     private var configuredStatusMaterial: Material {

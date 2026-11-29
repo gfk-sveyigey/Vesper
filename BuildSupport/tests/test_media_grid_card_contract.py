@@ -24,7 +24,6 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn("MediaGridCardArtworkSurface(image: image, contentMode: style.artworkContentMode,", self.card)
         self.assertIn("static let episodeArtwork", self.card)
         self.assertIn("static let recentArtwork", self.card)
-        self.assertIn("framedArtwork.matchedTransitionSource(id: artworkTransitionSource.id,", self.card)
         self.assertIn("Menu { items() } label:", self.card)
         self.assertIn("content.contextMenu { items() } preview: { preview() }", self.card)
         self.assertIn("if Preview.self == EmptyView.self", self.card)
@@ -35,6 +34,17 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertNotIn("AnyView", self.card)
         for action in ("details", "share", "favorite", "watched", "clearPlaybackProgress"):
             self.assertIn(f"static func {action}(", self.card)
+
+    def test_zoom_source_is_the_styled_thumbnail_without_corner_menu(self):
+        artwork_area = self.card.split("private var artworkArea:", 1)[1].split("private var thumbnail:", 1)[0]
+        thumbnail = self.card.split("private var thumbnail:", 1)[1].split("private var framedArtwork:", 1)[0]
+        artwork_content = self.card.split("private var artworkContent:", 1)[1].split("private var artworkBorderColor:", 1)[0]
+        self.assertIn("thumbnail.matchedTransitionSource(id: artworkTransitionSource.id,", self.card)
+        self.assertIn(".clipShape(", thumbnail)
+        self.assertIn(".strokeBorder(", thumbnail)
+        self.assertIn("statusInfo()", artwork_content)
+        self.assertNotIn("MediaGridCardActionMenu(", artwork_content)
+        self.assertLess(artwork_area.index("transitionedArtwork"), artwork_area.index("MediaGridCardActionMenu("))
 
     def test_status_material_is_debug_configurable(self):
         self.assertIn("if showsStatusInfo", self.card)

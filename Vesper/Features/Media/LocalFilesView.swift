@@ -54,25 +54,28 @@ struct LocalFilesView<SourceMenu: View>: View {
                     .navigationTitle(String(directory.split(separator: "/").last ?? ""))
                     .vesperNavigationStyle(.inline)
                     .toolbar {
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            if source.kind == .local || source.kind == .photos {
-                                deviceBrowser.sortMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))
+                        ToolbarItem(placement: .topBarTrailing) {
+                            HStack(spacing: 8) {
+                                if source.kind == .local || source.kind == .photos {
+                                    deviceBrowser.sortMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))
+                                }
+                                Menu {
+                                    Section { deviceBrowser.layoutMenuItems }
+                                    Button("新建文件夹", systemImage: "folder.badge.plus", action: createFolder)
+                                        .disabled(busy)
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium))
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.primary)
+                                .glassEffect(.regular.interactive(), in: .circle)
+                                .accessibilityLabel("更多操作")
                             }
-                            Menu {
-                                Section { deviceBrowser.layoutMenuItems }
-                                Button("新建文件夹", systemImage: "folder.badge.plus", action: createFolder)
-                                    .disabled(busy)
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium))
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.primary)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                            .accessibilityLabel("更多操作")
                         }
+                        .sharedBackgroundVisibility(.hidden)
                     }
             }
         }
