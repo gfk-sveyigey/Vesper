@@ -42,6 +42,7 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn("SettingsPicker(\"卡片状态材质\"", self.debug)
 
     def test_existing_media_card_surfaces_use_the_shared_component(self):
+        self.assertIn("struct MediaGridCard<", self.card)
         for relative_path in (
             "Vesper/Features/Media/MediaView.swift",
             "Vesper/Features/Media/LocalFilesView.swift",
