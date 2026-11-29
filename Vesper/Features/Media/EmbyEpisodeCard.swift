@@ -15,65 +15,84 @@ struct EmbyEpisodeCard: View {
 
     @EnvironmentObject private var playback: PlaybackSession
     @Environment(\.colorScheme) private var colorScheme
-    @State private var loadedArtwork: EpisodeArtwork?
-
-    private struct EpisodeArtwork {
-        let key: String
-        let image: UIImage?
-    }
 
     private var artworkKey: String {
         "\(AppCacheStore.embyArtworkKey(for: episode.item, source: source))|landscape"
     }
 
-    private var artwork: EpisodeArtwork? {
-        loadedArtwork?.key == artworkKey ? loadedArtwork : nil
+    private var artworkRequest: MediaGridCardArtworkRequest {
+        MediaGridCardArtworkRequest(identity: artworkKey) {
+            await MediaThumbnailLoader.shared.load(episode.item, source: source, aspectRatio: 16.0 / 9.0,
+                                                   imageOrientation: .landscape)
+        }
     }
 
     private var title: String { episode.displayTitle }
     private var showsEpisodeNumber: Bool { episode.displayTitle != episode.numberLabel }
 
     var body: some View {
-        let showsMissingArtwork = artwork != nil && artwork?.image == nil
-
-        MediaCardBackdrop(showsMissingArtwork: showsMissingArtwork, iconCenterY: 1.0 / 3)
-        .frame(width: width, height: height)
-        .overlay {
-            EmbyEpisodeArtworkSurface(image: artwork?.image, size: CGSize(width: width, height: height))
-        }
-        .overlay(alignment: .bottomLeading) { details }
-        .overlay(alignment: .bottomTrailing) { moreButton.padding(.trailing, 10).padding(.bottom, 10) }
-        .mediaArtworkBorder(cornerRadius: 16, isSelected: isSelected)
+        MediaGridCard(
+            artworkRequest: artworkRequest,
+            showsStatusInfo: true,
+            menuPresentation: .buttonAndCard,
+            isSelected: isSelected,
+            style: MediaGridCardStyle(
+                cardWidth: width,
+                cardHeight: height,
+                imageAspectRatio: 16.0 / 9.0,
+                fixedImageHeight: height,
+                artworkContentMode: .fitTop,
+                imageCornerRadius: 16,
+                borderColor: (colorScheme == .dark ? Color.white : Color.black).opacity(0.5),
+                borderWidth: 1,
+                artworkTreatment: .episodeArtwork,
+                overlayTrailingInset: 10,
+                overlayBottomInset: 10,
+                actionMenuWidth: 36,
+                actionMenuHeight: 30,
+                actionMenuSymbolSize: 18,
+                actionMenuSymbolWeight: .semibold,
+                actionMenuForeground: .secondary,
+                actionMenuUsesMaterialBackground: false
+            ),
+            overlays: {
+                MediaGridCardOverlay(alignment: .bottomLeading) { details }
+            },
+            menuPreview: { state in
+                let previewImage: UIImage? = if case let .loaded(image) = state { image } else { nil }
+                let missing = if case .unavailable = state { true } else if case .failed(_) = state { true } else { false }
+                VStack(alignment: .leading, spacing: 8) {
+                    MediaCardBackdrop(showsMissingArtwork: missing)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay {
+                            if let previewImage {
+                                Image(uiImage: previewImage).resizable().scaledToFit()
+                            }
+                        }
+                        .mediaArtworkBorder()
+                    if showsEpisodeNumber {
+                        Text(verbatim: episode.numberLabel).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: title).font(.headline).lineLimit(2)
+                }
+                .frame(width: 280)
+                .padding(12)
+            },
+            menuItems: { actions },
+            statusInfo: {
+                playbackRow
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            },
+            placeholder: { state in
+                let missing = if case .unavailable = state { true } else if case .failed(_) = state { true } else { false }
+                MediaCardBackdrop(showsMissingArtwork: missing, iconCenterY: 1.0 / 3)
+            },
+            title: { EmptyView() }
+        )
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .onTapGesture(perform: open)
         .accessibilityAddTraits(.isButton)
-        .contextMenu { actions } preview: {
-            VStack(alignment: .leading, spacing: 8) {
-                MediaCardBackdrop(showsMissingArtwork: showsMissingArtwork)
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .overlay {
-                        if let image = artwork?.image {
-                            Image(uiImage: image).resizable().scaledToFit()
-                        }
-                    }
-                    .mediaArtworkBorder()
-                if showsEpisodeNumber {
-                    Text(verbatim: episode.numberLabel).font(.caption).foregroundStyle(.secondary)
-                }
-                Text(verbatim: title).font(.headline).lineLimit(2)
-            }
-            .frame(width: 280)
-            .padding(12)
-        }
-        .task(id: artworkKey) {
-            let key = artworkKey
-            if loadedArtwork?.key == key { return }
-            let data = await MediaThumbnailLoader.shared.load(episode.item, source: source,
-                                                              imageOrientation: .landscape)
-            guard !Task.isCancelled else { return }
-            let image = data.flatMap { UIImage(data: $0) }
-            loadedArtwork = EpisodeArtwork(key: key, image: image)
-        }
     }
 
     private var details: some View {
@@ -86,11 +105,11 @@ struct EmbyEpisodeCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(3, reservesSpace: true)
-            playbackRow
         }
         .foregroundStyle(.primary)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 34)
         .frame(maxWidth: .infinity, minHeight: height * 0.5, alignment: .bottomLeading)
         .offset(y: 4)
     }
@@ -101,18 +120,6 @@ struct EmbyEpisodeCard: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-    }
-
-    private var moreButton: some View {
-        Menu { actions } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 36, height: 30)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("更多操作")
     }
 
     @ViewBuilder

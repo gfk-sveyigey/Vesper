@@ -40,7 +40,7 @@ struct LocalFilesView<SourceMenu: View>: View {
         Group {
             if directory.isEmpty {
                 VesperRootScrollView(title: "媒体", showsLoading: loading && entries.isEmpty,
-                                     usesMediaScrollEdges: true, scrollPosition: $rootScrollPosition,
+                                     scrollPosition: $rootScrollPosition,
                                      onVerticalOffsetChange: onVerticalOffsetChange,
                                      onVerticalScrollPhaseChange: onVerticalScrollPhaseChange,
                                      onTopPullChange: onTopPullChange) { files } actions: {
@@ -194,13 +194,35 @@ struct LocalFilesView<SourceMenu: View>: View {
     }
 
     private func gridCard(_ entry: LocalFileEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if entry.isDirectory {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(VesperTheme.mediaCardBackground)
-                    .frame(height: layout.thumbnailHeight)
-                    .aspectRatio(layout.thumbnailHeight == nil ? 2.0 / 3.0 : nil, contentMode: .fit)
-                    .overlay {
+        let video = !entry.isDirectory && isVideo(entry)
+        let showsFilename = !entry.isDirectory && !video
+        let item = mediaItem(entry)
+        let aspectRatio: CGFloat = 2.0 / 3.0
+        let artworkRequest = MediaGridCardArtworkRequest(
+            identity: "\(source.id)|\(entry.path)|\(layout.thumbnailHeight ?? 0)",
+            load: {
+                guard video else { return nil }
+                return await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                              imageOrientation: .portrait)
+            }
+        )
+        return MediaGridCard(
+            artworkRequest: artworkRequest,
+            showsStatusInfo: video && playback.resumePosition(for: item) > 0,
+            style: MediaGridCardStyle(
+                imageAspectRatio: aspectRatio,
+                fixedImageHeight: layout.thumbnailHeight,
+                imageCornerRadius: 12,
+                artworkBackground: VesperTheme.mediaCardBackground,
+                showsTitle: showsFilename,
+                showsMetadata: false
+            ),
+            overlays: {
+                if entry.isDirectory {
+                    MediaGridCardOverlay(
+                        alignment: .center,
+                        insets: EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+                    ) {
                         VStack(spacing: 12) {
                             Image(systemName: "folder.fill")
                                 .font(.system(size: 48)).foregroundStyle(.tint)
@@ -210,29 +232,31 @@ struct LocalFilesView<SourceMenu: View>: View {
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity)
                         }
-                        .padding(12)
                     }
-            } else if isVideo(entry) {
-                MediaThumbnail(source: source, item: mediaItem(entry), playback: playback,
-                               imageOrientation: .portrait, fixedHeight: layout.thumbnailHeight)
-                    .modifier(DeviceMediaCardBackground())
-            } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(VesperTheme.mediaCardBackground)
-                    .frame(height: layout.thumbnailHeight)
-                    .aspectRatio(layout.thumbnailHeight == nil ? 2.0 / 3.0 : nil, contentMode: .fit)
-                    .overlay {
+                } else if !video {
+                    MediaGridCardOverlay(alignment: .center) {
                         Image(systemName: "doc")
                             .font(.largeTitle).foregroundStyle(.secondary)
                     }
+                }
+            },
+            placeholder: { state in
+                if video, case .unavailable = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else if video, case .failed(_) = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else {
+                    MediaCardBackdrop()
+                }
+            },
+            statusInfo: {
+                ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+            },
+            title: {
+                if showsFilename { Text(verbatim: entry.name) }
             }
-            if !entry.isDirectory && !isVideo(entry) {
-                Text(verbatim: entry.name)
-                    .font(.headline).foregroundStyle(.primary)
-                    .lineLimit(1).truncationMode(.tail)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        )
+        .modifier(DeviceMediaCardBackground(enabled: video))
         .contentShape(Rectangle())
         .accessibilityLabel(Text(verbatim: entry.name))
     }

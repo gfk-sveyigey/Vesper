@@ -1,0 +1,58 @@
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class MediaGridCardContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.card = (ROOT / "Vesper/Features/Media/MediaGridCard.swift").read_text()
+        cls.media = (ROOT / "Vesper/Features/Media/MediaView.swift").read_text()
+        cls.debug = (ROOT / "Vesper/Features/Settings/DebugSettingsView.swift").read_text()
+
+    def test_card_owns_artwork_loading_and_refresh_identity(self):
+        self.assertIn("let load: @MainActor () async throws -> Data?", self.card)
+        self.assertIn(".task(id: artworkTaskIdentity)", self.card)
+        for state in ("case loading", "case loaded(UIImage)", "case unavailable", "case failed(retry:"):
+            self.assertIn(state, self.card)
+        self.assertIn("retryGeneration &+= 1", self.card)
+        self.assertIn("generation == retryGeneration", self.card)
+
+    def test_card_exposes_positioned_overlays_and_reusable_menu(self):
+        self.assertIn("struct MediaGridCardOverlay<Content: View>", self.card)
+        self.assertIn("MediaGridCardArtworkSurface(image: image, contentMode: style.artworkContentMode,", self.card)
+        self.assertIn("static let episodeArtwork", self.card)
+        self.assertIn("static let recentArtwork", self.card)
+        self.assertIn("framedArtwork.matchedTransitionSource(id: artworkTransitionSource.id,", self.card)
+        self.assertIn("Menu { items() } label:", self.card)
+        self.assertIn("content.contextMenu { items() } preview: { preview() }", self.card)
+        self.assertIn("if Preview.self == EmptyView.self", self.card)
+        self.assertIn("private var imageOnlyMenuPreview", self.card)
+        self.assertIn("MediaGridCardArtworkTransitionSource(id: route, namespace: artworkZoom)", self.media)
+        self.assertIn("enum MediaGridCardMenuPresentation: Equatable", self.card)
+        self.assertIn("case buttonAndCard", self.card)
+        self.assertNotIn("AnyView", self.card)
+        for action in ("details", "share", "favorite", "watched", "clearPlaybackProgress"):
+            self.assertIn(f"static func {action}(", self.card)
+
+    def test_status_material_is_debug_configurable(self):
+        self.assertIn("if showsStatusInfo", self.card)
+        self.assertIn("MediaCardStatusMaterialLevel.storageKey", self.debug)
+        self.assertIn("SettingsPicker(\"卡片状态材质\"", self.debug)
+
+    def test_existing_media_card_surfaces_use_the_shared_component(self):
+        for relative_path in (
+            "Vesper/Features/Media/MediaView.swift",
+            "Vesper/Features/Media/LocalFilesView.swift",
+            "Vesper/Features/Media/EmbyEpisodeCard.swift",
+            "Vesper/Features/Media/RecentEmbyPlaybackCard.swift",
+            "Vesper/Features/Media/EmbySeriesDetailView.swift",
+            "Vesper/Features/History/HistoryView.swift",
+        ):
+            source = (ROOT / relative_path).read_text()
+            self.assertIn("MediaGridCard(", source, relative_path)
+
+
+if __name__ == "__main__":
+    unittest.main()

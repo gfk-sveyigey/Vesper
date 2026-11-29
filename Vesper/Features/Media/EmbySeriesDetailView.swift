@@ -877,11 +877,38 @@ struct MediaDetailView: View {
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 shelf {
                     ForEach(similar) { item in
+                        let aspectRatio: CGFloat = 2.0 / 3.0
+                        let artworkRequest = MediaGridCardArtworkRequest(
+                            identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|recommendation",
+                            load: {
+                                await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                                       imageOrientation: .portrait)
+                            }
+                        )
                         Button { openedRecommendation = item } label: {
-                            MediaThumbnail(source: source, item: item, imageOrientation: .portrait)
-                                .frame(width: CGFloat(layout[.itemWidth]), height: CGFloat(layout[.itemHeight]))
+                            MediaGridCard(
+                                artworkRequest: artworkRequest,
+                                style: MediaGridCardStyle(
+                                    cardWidth: CGFloat(layout[.itemWidth]),
+                                    cardHeight: CGFloat(layout[.itemHeight]),
+                                    imageAspectRatio: aspectRatio,
+                                    fixedImageHeight: CGFloat(layout[.itemHeight]),
+                                    imageCornerRadius: 12
+                                ),
+                                artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: item.id,
+                                                                                              namespace: recommendationZoom),
+                                placeholder: { state in
+                                    if case .unavailable = state {
+                                        MediaCardBackdrop(showsMissingArtwork: true)
+                                    } else if case .failed(_) = state {
+                                        MediaCardBackdrop(showsMissingArtwork: true)
+                                    } else {
+                                        MediaCardBackdrop()
+                                    }
+                                },
+                                title: { EmptyView() }
+                            )
                                 .mediaArtworkBorder()
-                                .matchedTransitionSource(id: item.id, in: recommendationZoom)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(verbatim: item.title))
@@ -901,24 +928,34 @@ struct MediaDetailView: View {
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 shelf {
                     ForEach(credits) { credit in
-                        Button { openedPerson = credit.person } label: {
-                            VStack(spacing: 6) {
-                                Group {
-                                    if let image = credit.image {
-                                        MediaThumbnail(source: source, item: image, aspectRatio: 1,
-                                                       imageOrientation: .square,
-                                                       missingArtworkSymbol: "person.crop.circle.fill")
-                                    } else {
-                                        MediaCardBackdrop(showsMissingArtwork: true,
-                                                          missingArtworkSymbol: "person.crop.circle.fill")
-                                    }
-                                }
-                                .frame(width: 78, height: 78)
-                                .clipShape(Circle())
-                                Text(verbatim: credit.person.name).font(.subheadline).lineLimit(1)
-                                Text(verbatim: credit.role).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        let artworkRequest = MediaGridCardArtworkRequest(
+                            identity: "\(credit.person.id.localID)|\(credit.image?.id.localID ?? "no-image")",
+                            load: {
+                                guard let image = credit.image else { return nil }
+                                return await MediaThumbnailLoader.shared.load(image, source: source, aspectRatio: 1,
+                                                                               imageOrientation: .square)
                             }
-                            .frame(width: 104)
+                        )
+                        Button { openedPerson = credit.person } label: {
+                            MediaGridCard(
+                                artworkRequest: artworkRequest,
+                                style: MediaGridCardStyle(
+                                    cardWidth: 104,
+                                    artworkWidth: 78,
+                                    imageAspectRatio: 1,
+                                    fixedImageHeight: 78,
+                                    imageCornerRadius: 39,
+                                    titleFont: .subheadline,
+                                    metadataFont: .caption,
+                                    metadataColor: .secondary
+                                ),
+                                placeholder: { _ in
+                                    MediaCardBackdrop(showsMissingArtwork: true,
+                                                      missingArtworkSymbol: "person.crop.circle.fill")
+                                },
+                                title: { Text(verbatim: credit.person.name) },
+                                metadata: { Text(verbatim: credit.role) }
+                            )
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1202,25 +1239,28 @@ private struct MediaDetailScreenshotCard: View {
     let source: MediaSource
     let catalog: any SeriesMediaCatalogService
 
-    @State private var image: UIImage?
-    @State private var finishedLoading = false
+    private var artworkRequest: MediaGridCardArtworkRequest {
+        MediaGridCardArtworkRequest(identity: url.absoluteString) {
+            await catalog.screenshotData(at: url, source: source)
+        }
+    }
 
     var body: some View {
-        MediaCardBackdrop(showsMissingArtwork: finishedLoading && image == nil)
-            .overlay {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
+        MediaGridCard(
+            artworkRequest: artworkRequest,
+            style: MediaGridCardStyle(imageAspectRatio: 16.0 / 9.0,
+                                      artworkContentMode: .fill,
+                                      imageCornerRadius: 12),
+            placeholder: { state in
+                if case .unavailable = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else if case .failed(_) = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else {
+                    MediaCardBackdrop()
                 }
-            }
-            .clipped()
-            .task {
-                guard !finishedLoading else { return }
-                let data = await catalog.screenshotData(at: url, source: source)
-                guard !Task.isCancelled else { return }
-                image = data.flatMap { UIImage(data: $0) }
-                finishedLoading = true
-            }
+            },
+            title: { EmptyView() }
+        )
     }
 }

@@ -32,8 +32,9 @@ class TabHeaderNavigationTests(unittest.TestCase):
 
     def test_all_tab_roots_share_media_header_and_disable_native_edges(self):
         header = (ROOT.parent / 'Infrastructure/Navigation/VesperImmersiveTitle.swift').read_text()
-        root = header.split('struct VesperRootScrollView<', 1)[1].split('private struct VesperHeaderMotionEffect', 1)[0]
-        self.assertIn('usesMediaScrollEdges: Bool = true', root)
+        root = header.split('struct VesperRootScrollView<', 1)[1].split('private struct ScrollMetrics', 1)[0]
+        self.assertNotIn('usesCustomNavigationHeader', root)
+        self.assertIn('private var rootHeaderPresentation: VesperRootHeaderPresentation? {\n        VesperRootHeaderPresentation(header: AnyView(mediaHeader)', root)
         self.assertIn('.scrollEdgeEffectHidden(true, for: [.top, .bottom])', root)
         self.assertNotIn('.scrollEdgeEffectStyle(', root)
         for name, title in [('Settings/SettingsView.swift', '设置'),
@@ -41,7 +42,10 @@ class TabHeaderNavigationTests(unittest.TestCase):
                             ('Sources/SourcesView.swift', '来源')]:
             page = (ROOT / name).read_text()
             self.assertIn('VesperRootScrollView(title: "' + title + '")', page)
-            self.assertNotIn('usesMediaScrollEdges: false', page)
+        self.assertIn('VesperRootScrollView(title: showsRecentSearches ? "最近搜索" : "搜索"',
+                      (ROOT / 'Navigation/AppNavigationView.swift').read_text())
+        self.assertNotIn('usesCustomNavigationHeader', (ROOT / 'Media/MediaView.swift').read_text())
+        self.assertNotIn('usesCustomNavigationHeader', (ROOT / 'Media/LocalFilesView.swift').read_text())
 
     def test_search_has_one_root_scroll_and_tracks_detail_path(self):
         navigation = (ROOT / 'Navigation/AppNavigationView.swift').read_text()

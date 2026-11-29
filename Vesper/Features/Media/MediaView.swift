@@ -265,7 +265,7 @@ struct MediaView: View {
         let showsFeaturedRegion = library.selectedSource?.kind == .emby
         let title: LocalizedStringKey = library.selectedSource.map { LocalizedStringKey("\($0.name)") } ?? "媒体"
         return VesperRootScrollView(title: title, extendsContentUnderHeader: showsFeaturedRegion,
-                                   showsLoading: isLoadingMedia, usesMediaScrollEdges: true,
+                                   showsLoading: isLoadingMedia,
                                    scrollPosition: $mediaScrollPosition,
                                    onVerticalOffsetChange: updateMediaScrollOffset,
                                    onVerticalScrollPhaseChange: updateMediaScrollPhase,
@@ -467,40 +467,98 @@ struct MediaView: View {
         let size = groupCardSize(group)
         if group.id == EmbyMediaGroup.librariesID {
             let route = EmbyMediaRoute.library(source, id: item.id.localID, title: item.title)
+            let aspectRatio = size.width / size.height
+            let artworkRequest = MediaGridCardArtworkRequest(
+                identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|landscape",
+                load: {
+                    await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                           imageOrientation: .landscape)
+                }
+            )
             NavigationLink(value: route) {
-                MediaThumbnail(source: source, item: item, aspectRatio: size.width / size.height,
-                               imageOrientation: .landscape)
+                MediaGridCard(
+                    artworkRequest: artworkRequest,
+                    menuPresentation: .onCard,
+                    style: MediaGridCardStyle(
+                        cardWidth: size.width,
+                        cardHeight: size.height,
+                        imageAspectRatio: aspectRatio,
+                        fixedImageHeight: size.height,
+                        artworkContentMode: .fill,
+                        imageCornerRadius: 12
+                    ),
+                    menuPreview: { _ in
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                MediaThumbnail(source: source, item: item, aspectRatio: aspectRatio,
+                                               imageOrientation: .landscape, cacheOnly: true)
+                                    .mediaArtworkBorder()
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: item.title).font(.headline).lineLimit(2)
+                                    EmbyPreviewFacts(item: item)
+                                }
+                            }
+                            .frame(width: 280)
+                        }
+                        .padding(12)
+                    },
+                    menuItems: {
+                        Button("打开媒体库", systemImage: "arrow.right") { path.append(route) }
+                    },
+                    placeholder: { state in
+                        switch state {
+                        case .failed(_), .unavailable:
+                            MediaCardBackdrop(showsMissingArtwork: true)
+                        case .loading, .loaded(_):
+                            MediaCardBackdrop()
+                        }
+                    },
+                    title: { EmptyView() }
+                )
                     .frame(width: size.width, height: size.height)
                     .mediaArtworkBorder()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
-            .contextMenu {
-                Button("打开媒体库", systemImage: "arrow.right") { path.append(route) }
-            } preview: {
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        MediaThumbnail(source: source, item: item, aspectRatio: size.width / size.height,
-                                       imageOrientation: .landscape,
-                                       cacheOnly: true)
-                            .mediaArtworkBorder()
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: item.title).font(.headline).lineLimit(2)
-                            EmbyPreviewFacts(item: item)
-                        }
-                    }
-                    .frame(width: 280)
-                }
-                .padding(12)
-            }
         } else {
             let route = EmbyMediaRoute.detail(source, item, origin: .shelf(group.id))
+            let aspectRatio = size.width / size.height
+            let artworkRequest = MediaGridCardArtworkRequest(
+                identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
+                load: {
+                    await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                           imageOrientation: .portrait)
+                }
+            )
             NavigationLink(value: route) {
-                MediaThumbnail(source: source, item: item, playback: playback,
-                               aspectRatio: size.width / size.height, imageOrientation: .portrait)
+                MediaGridCard(
+                    artworkRequest: artworkRequest,
+                    showsStatusInfo: playback.resumePosition(for: item) > 0,
+                    style: MediaGridCardStyle(
+                        cardWidth: size.width,
+                        cardHeight: size.height,
+                        imageAspectRatio: aspectRatio,
+                        fixedImageHeight: size.height,
+                        artworkContentMode: .fill,
+                        imageCornerRadius: 12,
+                        artworkBackground: VesperTheme.mediaCardBackground
+                    ),
+                    artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: route, namespace: artworkZoom),
+                    placeholder: { state in
+                        switch state {
+                        case .failed(_), .unavailable:
+                            MediaCardBackdrop(showsMissingArtwork: true)
+                        case .loading, .loaded(_):
+                            MediaCardBackdrop()
+                        }
+                    },
+                    statusInfo: {
+                        ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+                    },
+                    title: { EmptyView() }
+                )
                     .frame(width: size.width, height: size.height)
                     .mediaArtworkBorder()
-                    .matchedTransitionSource(id: route, in: artworkZoom)
             }
             .buttonStyle(.plain)
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
@@ -851,22 +909,45 @@ struct MediaView: View {
         return DeviceMediaCollection(displayLayout: deviceBrowser.displayLayout, items: sorted,
                                      columnSpacing: CGFloat(layout[.itemSpacing]),
                                      rowSpacing: CGFloat(layout[.itemVerticalPadding]) * 2) { item in
-            Button {
-                playback.play(item, in: source, queue: sorted)
-            } label: {
-                if deviceBrowser.displayLayout == .grid {
-                    MediaThumbnail(source: source, item: item, playback: playback,
-                                   imageOrientation: .portrait, fixedHeight: layout.thumbnailHeight)
-                        .modifier(DeviceMediaCardBackground())
-                        .contentShape(Rectangle())
-                } else {
+            if deviceBrowser.displayLayout == .grid {
+                let aspectRatio: CGFloat = 2.0 / 3.0
+                let artworkRequest = MediaGridCardArtworkRequest(
+                    identity: "\(source.id)|\(item.id.localID)|\(layout.thumbnailHeight ?? 0)|portrait",
+                    load: {
+                        await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                               imageOrientation: .portrait)
+                    }
+                )
+                Button {
+                    playback.play(item, in: source, queue: sorted)
+                } label: {
+                    MediaGridCard(
+                        artworkRequest: artworkRequest,
+                        showsStatusInfo: playback.resumePosition(for: item) > 0,
+                        style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
+                                                  fixedImageHeight: layout.thumbnailHeight,
+                                                  imageCornerRadius: 12),
+                        placeholder: { _ in MediaCardBackdrop() },
+                        statusInfo: {
+                            ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+                        },
+                        title: { EmptyView() }
+                    )
+                    .modifier(DeviceMediaCardBackground())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .modifier(DeviceMediaContextMenu(source: source, item: item, playback: playback, isGrid: true))
+                .accessibilityLabel(Text(verbatim: item.title))
+            } else {
+                Button {
+                    playback.play(item, in: source, queue: sorted)
+                } label: {
                     MediaLibraryListRow(source: source, item: item, playback: playback)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: item.title))
             }
-            .buttonStyle(.plain)
-            .modifier(DeviceMediaContextMenu(source: source, item: item, playback: playback,
-                                             isGrid: deviceBrowser.displayLayout == .grid))
-            .accessibilityLabel(Text(verbatim: item.title))
         }
         .padding(.horizontal, CGFloat(layout[.endPadding]))
         .padding(.vertical, CGFloat(layout[.itemVerticalPadding] + layout[.scrollPadding]))
@@ -1459,17 +1540,43 @@ private struct EmbySeriesBrowserView: View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             let route = EmbyMediaRoute.detail(source, item, origin: detailOrigin)
             let transition = artworkZoom.map { (id: route, namespace: $0) }
-            Button { openDetail(route) } label: {
-                if displayLayout == .grid {
-                    MediaThumbnail(source: source, item: item, imageOrientation: .portrait,
-                                   fixedHeight: layout.thumbnailHeight)
-                        .mediaArtworkBorder()
-                        .modifier(ListArtworkTransition(transition: transition))
-                } else {
+            if displayLayout == .grid {
+                let aspectRatio: CGFloat = 2.0 / 3.0
+                let artworkRequest = MediaGridCardArtworkRequest(
+                    identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
+                    load: {
+                        await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                               imageOrientation: .portrait)
+                    }
+                )
+                Button { openDetail(route) } label: {
+                    MediaGridCard(
+                        artworkRequest: artworkRequest,
+                        style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
+                                                  fixedImageHeight: layout.thumbnailHeight,
+                                                  imageCornerRadius: 12),
+                        artworkTransitionSource: transition.map {
+                            MediaGridCardArtworkTransitionSource(id: $0.id, namespace: $0.namespace)
+                        },
+                        placeholder: { state in
+                            switch state {
+                            case .failed(_), .unavailable:
+                                MediaCardBackdrop(showsMissingArtwork: true)
+                            case .loading, .loaded(_):
+                                MediaCardBackdrop()
+                            }
+                        },
+                        title: { EmptyView() }
+                    )
+                    .mediaArtworkBorder()
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button { openDetail(route) } label: {
                     MediaLibraryListRow(source: source, item: item, transition: transition)
                 }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
                                          showsEmbyFacts: true, openEmbyDetails: { openDetail(route) }) { EmptyView() })

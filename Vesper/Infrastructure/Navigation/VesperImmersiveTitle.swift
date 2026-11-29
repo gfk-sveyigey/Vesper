@@ -99,14 +99,12 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
     private let extendsContentUnderHeader: Bool
     private let showsLoading: Bool
     private let usesSystemList: Bool
-    private let usesMediaScrollEdges: Bool
     private let scrollPosition: Binding<ScrollPosition>?
     private let onVerticalScrollPhaseChange: (ScrollPhase, CGFloat) -> Void
     private let onVerticalOffsetChange: (CGFloat) -> Void
     private let onTopPullChange: (CGFloat) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.vesperWindowTopInset) private var topInset
-    @ScaledMetric(relativeTo: .largeTitle) private var headerContentHeight: CGFloat = 60
     @ScaledMetric(relativeTo: .largeTitle) private var mediaTitleScale: CGFloat = 1
     @AppStorage("debug.mediaHeader.lightTint") private var lightTint = "#FFFFFF"
     @AppStorage("debug.mediaHeader.darkTint") private var darkTint = "#000000"
@@ -117,23 +115,14 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
     @State private var mediaHeaderSnap: MediaHeaderSnap?
     @State private var hidesMediaGlassForCollapse = false
     @State private var followsReleasedMediaHeaderSnap = false
-    @ScaledMetric(relativeTo: .largeTitle) private var titleLineHeight: CGFloat = 41
     @State private var pageTopOffset: CGFloat = 0
     @State private var scrollOffset: CGFloat = 0
     @State private var isInteracting = false
-    @State private var headerOffset: CGFloat = 0
     @State private var viewportHeight: CGFloat = 0
-    @State private var isSystemScrolling = false
-    @State private var isCollapsed = false
-    @State private var isSnapping = false
-    @State private var animationGeneration = 0
     @State private var contentFitsViewport = true
-    @State private var interactionStartOffset: CGFloat = 0
-    @State private var interactionStartHeaderOffset: CGFloat = 0
-    @State private var interactionStartedCollapsed = false
 
     init(title: LocalizedStringKey, extendsContentUnderHeader: Bool = false, showsLoading: Bool = false,
-         usesSystemList: Bool = false, usesMediaScrollEdges: Bool = true,
+         usesSystemList: Bool = false,
          scrollPosition: Binding<ScrollPosition>? = nil,
          onVerticalOffsetChange: @escaping (CGFloat) -> Void = { _ in },
          onVerticalScrollPhaseChange: @escaping (ScrollPhase, CGFloat) -> Void = { _, _ in },
@@ -143,7 +132,6 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         self.extendsContentUnderHeader = extendsContentUnderHeader
         self.showsLoading = showsLoading
         self.usesSystemList = usesSystemList
-        self.usesMediaScrollEdges = usesMediaScrollEdges
         self.scrollPosition = scrollPosition
         self.onVerticalScrollPhaseChange = onVerticalScrollPhaseChange
         self.onVerticalOffsetChange = onVerticalOffsetChange
@@ -152,20 +140,12 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         self.actions = actions()
     }
 
-    private var animation: Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.88)
-    }
-
     private var headerHeight: CGFloat {
         contentHeaderHeight + topInset
     }
 
     private var contentHeaderHeight: CGFloat {
-        usesMediaScrollEdges ? CGFloat(layout[.mediaHeaderHeight]) : headerContentHeight
-    }
-
-    private var contentReachesTitleOffset: CGFloat {
-        headerContentHeight - max(0, (headerContentHeight - titleLineHeight) / 2)
+        CGFloat(layout[.mediaHeaderHeight])
     }
 
     @ViewBuilder
@@ -226,40 +206,32 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
                 }
         )
         .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-            ScrollMetrics(geometry: geometry, includesTopInset: usesMediaScrollEdges)
+            ScrollMetrics(geometry: geometry)
         } action: { _, metrics in
             viewportHeight = metrics.viewportHeight
             contentFitsViewport = metrics.contentHeight <= metrics.viewportHeight + 1
             pageTopOffset = metrics.offset
             scrollOffset = max(0, metrics.offset)
-            if usesMediaScrollEdges {
-                if contentFitsViewport {
-                    mediaHeaderScroll = nil
-                    if mediaHeaderPosition != 0 || mediaHeaderSnap != nil {
-                        settleMediaHeader(at: 0)
-                    }
-                } else {
-                    updateMediaHeaderScroll(at: metrics.headerOffset)
+            if contentFitsViewport {
+                mediaHeaderScroll = nil
+                if mediaHeaderPosition != 0 || mediaHeaderSnap != nil {
+                    settleMediaHeader(at: 0)
                 }
-                restoreMediaHeaderAfterScrollToTop(offset: metrics.offset)
             } else {
-                updateHeader(at: scrollOffset)
+                updateMediaHeaderScroll(at: metrics.headerOffset)
             }
+            restoreMediaHeaderAfterScrollToTop(offset: metrics.offset)
             onVerticalOffsetChange(metrics.offset)
         }
         .onScrollPhaseChange { oldPhase, newPhase, context in
+            let metrics = ScrollMetrics(geometry: context.geometry)
+            let projectedOffset = oldPhase == .interacting && newPhase == .decelerating
+                ? metrics.projectedHeaderOffset(velocity: context.velocity) : nil
+            // Only upward swipes use a projected landing.
+            let landingOffset = (context.velocity?.dy ?? 0) > 0 ? projectedOffset : nil
+            updateMediaHeaderPhase(from: oldPhase, to: newPhase, offset: metrics.headerOffset,
+                                   projectedOffset: landingOffset)
             let offset = context.geometry.contentOffset.y + context.geometry.contentInsets.top
-            if usesMediaScrollEdges {
-                let metrics = ScrollMetrics(geometry: context.geometry, includesTopInset: true)
-                let projectedOffset = oldPhase == .interacting && newPhase == .decelerating
-                    ? metrics.projectedHeaderOffset(velocity: context.velocity) : nil
-                // Only upward swipes use a projected landing.
-                let landingOffset = (context.velocity?.dy ?? 0) > 0 ? projectedOffset : nil
-                updateMediaHeaderPhase(from: oldPhase, to: newPhase, offset: metrics.headerOffset,
-                                       projectedOffset: landingOffset)
-            } else {
-                updateLegacyHeaderPhase(from: oldPhase, to: newPhase)
-            }
             onVerticalScrollPhaseChange(newPhase, offset)
         }
     }
@@ -297,38 +269,6 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         @unknown default:
             finishMediaHeaderScroll(at: offset)
         }
-    }
-
-    private func updateLegacyHeaderPhase(from oldPhase: ScrollPhase, to newPhase: ScrollPhase) {
-        if newPhase == .animating {
-            isSystemScrolling = true
-            isInteracting = false
-        } else if newPhase == .interacting {
-            // A new drag can interrupt either snap direction.
-            animationGeneration += 1
-            isSnapping = false
-            isInteracting = true
-            isSystemScrolling = false
-            interactionStartOffset = scrollOffset
-            interactionStartHeaderOffset = headerOffset
-            interactionStartedCollapsed = isCollapsed
-        }
-
-        if oldPhase == .interacting, newPhase != .interacting {
-            isInteracting = false
-            if contentFitsViewport || scrollOffset <= 0.5 {
-                expandHeader()
-            } else if !isSystemScrolling {
-                if interactionStartedCollapsed {
-                    // No distance/velocity shortcut can bypass the top gate.
-                    settleHeader(collapsed: true)
-                } else {
-                    settleHeader(collapsed: headerOffset >= snapThreshold
-                        || scrollOffset > contentReachesTitleOffset)
-                }
-            }
-        }
-        if newPhase == .idle { isSystemScrolling = false }
     }
 
     var body: some View {
@@ -370,13 +310,7 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
     }
 
     private var rootHeaderPresentation: VesperRootHeaderPresentation? {
-        if usesMediaScrollEdges {
-            return VesperRootHeaderPresentation(header: AnyView(mediaHeader), showsStatusBarBlur: false)
-        }
-        return VesperRootHeaderPresentation(
-            header: AnyView(header),
-            showsStatusBarBlur: !contentFitsViewport && isCollapsed
-        )
+        VesperRootHeaderPresentation(header: AnyView(mediaHeader), showsStatusBarBlur: false)
     }
 
     private var mediaHeader: some View {
@@ -479,20 +413,22 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         updateMediaHeaderScroll(at: offset)
         guard var scroll = mediaHeaderScroll else { return }
         mediaHeaderScroll = nil
-        // Downward scrolling never snaps, including when inertia reaches idle.
-        guard scroll.lastDirection > 0 else { return }
+        // Snap in either direction so the expanded/collapsed thresholds both apply.
         let landingOffset = projectedOffset ?? offset
         let landingPosition = scroll.updatePosition(at: landingOffset, height: contentHeaderHeight,
                                                     currentPosition: mediaHeaderPosition)
-        let geometry = MediaHeaderGeometry(pageOffset: 0, travel: contentHeaderHeight)
-        let target = geometry.snapTarget(
-            for: landingPosition,
+        let target = headerSnapTarget(for: landingPosition, scrollDirection: scroll.lastDirection)
+        snapMediaHeader(to: reconciledMediaHeaderPosition(target, totalOffset: landingOffset) ?? target)
+    }
+
+    private func headerSnapTarget(for position: CGFloat, scrollDirection: CGFloat) -> CGFloat {
+        MediaHeaderGeometry(pageOffset: 0, travel: 1).snapTarget(
+            for: position,
             expandedThreshold: CGFloat(layout[.mediaSnapThreshold]) / 100,
             collapsedThreshold: CGFloat(layout[.mediaSnapCollapsedThreshold]) / 100,
             preferScrollDirection: layout[.mediaSnapConflict] == 0,
-            scrollDirection: scroll.lastDirection
+            scrollDirection: scrollDirection
         )
-        snapMediaHeader(to: reconciledMediaHeaderPosition(target, totalOffset: landingOffset) ?? target)
     }
 
     private func snapMediaHeader(to target: CGFloat) {
@@ -551,19 +487,8 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         }
     }
 
-    private var snapThreshold: CGFloat { headerHeight * 0.1125 }
-
-    private var headerProgress: CGFloat {
-        // The lower edge reaches the status bar's lower edge after travelling
-        // just the content-row height (the safe-area inset is not fade travel).
-        min(1, max(0, headerOffset / max(headerContentHeight, 1)))
-    }
-
     private var headerTitleFont: Font {
-        if usesMediaScrollEdges {
-            return .system(size: 34 * mediaTitleScale, weight: .bold)
-        }
-        return .largeTitle.bold()
+        .system(size: 34 * mediaTitleScale, weight: .bold)
     }
 
     private var headerContent: some View {
@@ -575,64 +500,10 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
             Spacer(minLength: 0)
             actions
         }
-        .padding(.horizontal, usesMediaScrollEdges ? 15 : 20)
-        .frame(height: contentHeaderHeight, alignment: usesMediaScrollEdges ? .top : .center)
+        .padding(.horizontal, 15)
+        .frame(height: contentHeaderHeight, alignment: .top)
         .padding(.top, topInset)
         .frame(maxWidth: .infinity)
-    }
-
-    private var header: some View {
-        headerContent
-        .modifier(VesperHeaderMotionEffect(
-            displacement: headerOffset,
-            fadeDistance: headerContentHeight,
-            reducesMotion: reduceMotion
-        ))
-        .allowsHitTesting(headerProgress < 1 && !isSnapping)
-        .accessibilityHidden(headerProgress >= 1)
-    }
-
-    private func updateHeader(at offset: CGFloat) {
-        if contentFitsViewport {
-            if headerOffset > 0 || isCollapsed || isSnapping { expandHeader() }
-            return
-        }
-        if offset <= 0.5 {
-            if headerOffset > 0 || isCollapsed || isSnapping { expandHeader() }
-            return
-        }
-        guard !isSystemScrolling, !isSnapping, isInteracting else { return }
-        let distance = offset - interactionStartOffset
-        if interactionStartedCollapsed {
-            // Content begins below the header's default lower edge only at
-            // offset zero. Keep the header hidden until that edge is reached.
-            return
-        } else {
-            // An expanded header follows the drag. Small movements settle
-            // back unless the content crossed the mandatory-collapse edge.
-            headerOffset = min(headerHeight, max(0, interactionStartHeaderOffset + distance))
-        }
-    }
-
-    private func expandHeader() {
-        animationGeneration += 1
-        isSnapping = false
-        isCollapsed = false
-        withAnimation(animation) { headerOffset = 0 }
-    }
-
-    private func settleHeader(collapsed: Bool) {
-        guard !isSnapping else { return }
-        isSnapping = true
-        isCollapsed = collapsed
-        animationGeneration += 1
-        let generation = animationGeneration
-        withAnimation(animation, completionCriteria: .logicallyComplete) {
-            headerOffset = collapsed ? headerHeight : 0
-        } completion: {
-            guard generation == animationGeneration else { return }
-            isSnapping = false
-        }
     }
 
     private struct ScrollMetrics: Equatable {
@@ -640,11 +511,11 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         let viewportHeight: CGFloat
         let contentHeight: CGFloat
 
-        init(geometry: ScrollGeometry, includesTopInset: Bool) {
+        init(geometry: ScrollGeometry) {
             let topInset = geometry.contentInsets.top
             offset = geometry.contentOffset.y + topInset
             viewportHeight = max(0, geometry.containerSize.height - geometry.contentInsets.bottom
-                                 - (includesTopInset ? topInset : 0))
+                                 - topInset)
             contentHeight = geometry.contentSize.height
         }
 
@@ -664,32 +535,6 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         }
     }
 
-}
-
-/// One interpolated position drives all header effects. Independently animating
-/// a clamped blur/opacity target would spread the fade over the entire snap
-/// distance, making the blur appear detached from the moving header.
-private struct VesperHeaderMotionEffect: AnimatableModifier {
-    nonisolated var displacement: CGFloat
-    let fadeDistance: CGFloat
-    let reducesMotion: Bool
-
-    nonisolated var animatableData: CGFloat {
-        get { displacement }
-        set { displacement = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        let progress = min(1, max(0, displacement / max(fadeDistance, 1)))
-        content
-            // Treat the header's foreground as one composited effect group,
-            // not a screen-sized backdrop or a separate stationary blur layer.
-            .compositingGroup()
-            .blur(radius: 8 * progress, opaque: false)
-            .clipped()
-            .opacity(1 - progress)
-            .offset(y: reducesMotion ? 0 : -displacement)
-    }
 }
 
 extension VesperRootScrollView where Actions == EmptyView {

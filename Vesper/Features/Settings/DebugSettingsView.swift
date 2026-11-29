@@ -58,6 +58,7 @@ struct DebugSettingsView: View {
     @AppStorage(PlaybackDiagnostics.controlBottomLandscapeSpacingKey) private var bottomLandscapeSpacing = PlaybackDiagnostics.defaultControlBottomLandscapeSpacing
     @AppStorage(PlaybackDiagnostics.controlScrimOpacityKey) private var controlScrimOpacity = PlaybackDiagnostics.defaultControlScrimOpacity
     @AppStorage(PlaybackDiagnostics.controlGlassClearKey) private var controlGlassClear = false
+    @AppStorage(MediaCardStatusMaterialLevel.storageKey) private var cardStatusMaterial = MediaCardStatusMaterialLevel.defaultValue.rawValue
 
     var body: some View {
         SettingsPage {
@@ -106,8 +107,14 @@ struct DebugSettingsView: View {
                 ForEach(Self.mediaCardMetrics, id: \.self) { metric in
                     layoutStepper(metric)
                 }
+                SettingsPicker("卡片状态材质", selection: $cardStatusMaterial) {
+                    ForEach(MediaCardStatusMaterialLevel.allCases) { level in
+                        Text(level.title).tag(level.rawValue)
+                    }
+                }
                 Button("恢复默认值", systemImage: "arrow.counterclockwise") {
                     layout.reset(Self.mediaCardMetrics)
+                    cardStatusMaterial = MediaCardStatusMaterialLevel.defaultValue.rawValue
                 }
             }
             DebugSettingsSection(title: "媒体页工具栏") {
@@ -132,7 +139,7 @@ struct DebugSettingsView: View {
                     layout.reset(Self.sourceListMetrics)
                 }
             }
-            DebugSettingsSection(title: "媒体页导航栏") {
+            DebugSettingsSection(title: "自定义导航栏") {
                 ForEach(Self.headerMetrics, id: \.self) { metric in
                     if metric == .mediaSnapConflict {
                         SettingsPicker(metric.label, selection: Binding(

@@ -32,19 +32,74 @@ struct RecentEmbyPlaybackCard: View {
         .detail(source, item, origin: .shelf("recent"))
     }
 
-    var body: some View {
-        cardArtwork
-            .matchedTransitionSource(id: detailRoute, in: artworkZoom)
-            .onTapGesture { open(detailRoute) }
-            .overlay(alignment: .bottomTrailing) {
-                episodeMenu.padding(.trailing, 10).padding(.bottom, 10)
+    private var artworkRequest: MediaGridCardArtworkRequest {
+        MediaGridCardArtworkRequest(
+            identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|recent-landscape",
+            load: {
+                await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: 1.5,
+                                                       imageOrientation: .landscape, allowsRemotePrimary: false,
+                                                       prefersLandscapeMovieArtwork: true)
             }
-            .contextMenu {
-                playbackActions
-            } preview: {
+        )
+    }
+
+    var body: some View {
+        MediaGridCard(
+            artworkRequest: artworkRequest,
+            showsStatusInfo: true,
+            menuPresentation: .buttonAndCard,
+            style: MediaGridCardStyle(
+                cardWidth: 246,
+                cardHeight: 164,
+                imageAspectRatio: 1.5,
+                fixedImageHeight: 164,
+                artworkContentMode: .fill,
+                imageCornerRadius: 12,
+                artworkTreatment: .recentArtwork,
+                overlayTrailingInset: 10,
+                overlayBottomInset: 10,
+                actionMenuWidth: 36,
+                actionMenuHeight: 30,
+                actionMenuSymbolSize: 18,
+                actionMenuSymbolWeight: .semibold,
+                actionMenuForeground: .secondary,
+                actionMenuUsesMaterialBackground: false,
+                showsTitle: false,
+                showsMetadata: false
+            ),
+            artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: detailRoute, namespace: artworkZoom),
+            menuPreview: { _ in
                 MediaThumbnailPreview(source: source, item: item, historyEntry: entry,
                                       previewTitle: title, usesLandscapeArtwork: true)
-            }
+            },
+            menuItems: { playbackActions },
+            statusInfo: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    MediaPlaybackStatus(position: entry.position, duration: entry.duration,
+                                        played: playback.effectivePlayed(for: item))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .shadow(color: Color(uiColor: .systemBackground).opacity(0.85), radius: 2)
+                .padding(.leading, 12)
+                .padding(.trailing, 50)
+                .padding(.bottom, 5)
+            },
+            placeholder: { state in
+                switch state {
+                case .failed(_), .unavailable:
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                case .loading, .loaded(_):
+                    MediaCardBackdrop()
+                }
+            },
+            title: { EmptyView() }
+        )
+            .mediaArtworkBorder()
+            .onTapGesture { open(detailRoute) }
             .task(id: "\(source.id)|\(entry.mediaID.localID)") {
                 do {
                     let details = try await library.seriesCatalog.detailMetadata(for: entry.item, source: source)
@@ -72,30 +127,6 @@ struct RecentEmbyPlaybackCard: View {
             }
     }
 
-    private var cardArtwork: some View {
-        MediaThumbnail(source: source, item: item, aspectRatio: 1.5, imageOrientation: .landscape,
-                       allowsRemotePrimary: false, prefersLandscapeMovieArtwork: true,
-                       bottomArtworkBlur: 4)
-            .frame(width: 246, height: 164)
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    MediaPlaybackStatus(position: entry.position, duration: entry.duration,
-                                        played: playback.effectivePlayed(for: item))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .shadow(color: Color(uiColor: .systemBackground).opacity(0.85), radius: 2)
-                .padding(.leading, 12)
-                .padding(.trailing, 50)
-                .padding(.bottom, 5)
-            }
-            .mediaArtworkBorder()
-            .contentShape(RoundedRectangle(cornerRadius: 12))
-    }
-
     @ViewBuilder
     private var playbackActions: some View {
         Button(item.embyItemType == "Episode" ? "前往单集" : "详情", systemImage: "info.circle") { open(detailRoute) }
@@ -109,17 +140,4 @@ struct RecentEmbyPlaybackCard: View {
         }
     }
 
-    private var episodeMenu: some View {
-        Menu {
-            playbackActions
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 36, height: 30)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("更多操作")
-    }
 }
