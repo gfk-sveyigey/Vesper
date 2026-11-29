@@ -96,8 +96,7 @@ jobs:
 
       - name: Build unsigned iOS app (Debug)
         run: |
-          mkdir -p build
-          set +e
+          set -e
           xcodebuild \
             -project Vesper.xcodeproj \
             -scheme Vesper \
@@ -112,19 +111,7 @@ jobs:
             IPHONEOS_DEPLOYMENT_TARGET=26.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee build/xcodebuild.log
-          BUILD_STATUS=${PIPESTATUS[0]}
-          set -e
-
-          if [ "$BUILD_STATUS" -ne 0 ]; then
-            while IFS= read -r line; do
-              line=${line//'%'/'%25'}
-              line=${line//$'\r'/'%0D'}
-              line=${line//$'\n'/'%0A'}
-              echo "::error::$line"
-            done < <(grep -E '(^| )error:|fatal error:' build/xcodebuild.log | tail -40)
-          fi
-          exit "$BUILD_STATUS"
+            build
 
       - name: Audit playback framework isolation
         run: |
