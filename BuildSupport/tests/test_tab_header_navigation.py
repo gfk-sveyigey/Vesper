@@ -86,6 +86,10 @@ class TabHeaderNavigationTests(unittest.TestCase):
         self.assertNotIn('.opacity(isExpanded', media_actions)
         self.assertIn('deviceBrowser.layoutMenuItems', local)
         self.assertIn('deviceBrowser.sortMenuButton', local)
+        folder_toolbar = local.split('} else {\n                ScrollView', 1)[1].split('\n                    }\n                }\n            }', 1)[0]
+        self.assertIn('font(.system(size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium))', folder_toolbar)
+        self.assertIn('.buttonStyle(.plain)', folder_toolbar)
+        self.assertIn('.glassEffect(.regular.interactive(), in: .circle)', folder_toolbar)
         self.assertIn('device.browser.photos.sort', media)
         self.assertIn('device.browser.sort', media)
         self.assertIn('private struct DeviceMediaContextMenu', media)
