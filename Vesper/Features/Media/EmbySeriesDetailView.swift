@@ -928,8 +928,9 @@ struct MediaDetailView: View {
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 shelf {
                     ForEach(credits) { credit in
+                        let artworkKey = credit.image.map { AppCacheStore.embyArtworkKey(for: $0, source: source) }
                         let artworkRequest = MediaGridCardArtworkRequest(
-                            identity: "\(credit.person.id.localID)|\(credit.image?.id.localID ?? "no-image")",
+                            identity: "\(source.id)|\(credit.id)|\(artworkKey ?? "no-image")",
                             load: {
                                 guard let image = credit.image else { return nil }
                                 return await MediaThumbnailLoader.shared.load(image, source: source, aspectRatio: 1,
