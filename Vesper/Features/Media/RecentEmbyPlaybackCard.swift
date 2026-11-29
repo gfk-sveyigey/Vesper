@@ -68,6 +68,14 @@ struct RecentEmbyPlaybackCard: View {
                 showsMetadata: false
             ),
             artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: detailRoute, namespace: artworkZoom),
+            placeholder: { state in
+                switch state {
+                case .failed(_), .unavailable:
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                case .loading, .loaded(_):
+                    MediaCardBackdrop()
+                }
+            },
             menuPreview: { _ in
                 MediaThumbnailPreview(source: source, item: item, historyEntry: entry,
                                       previewTitle: title, usesLandscapeArtwork: true)
@@ -87,14 +95,6 @@ struct RecentEmbyPlaybackCard: View {
                 .padding(.leading, 12)
                 .padding(.trailing, 50)
                 .padding(.bottom, 5)
-            },
-            placeholder: { state in
-                switch state {
-                case .failed(_), .unavailable:
-                    MediaCardBackdrop(showsMissingArtwork: true)
-                case .loading, .loaded(_):
-                    MediaCardBackdrop()
-                }
             },
             title: { EmptyView() }
         )

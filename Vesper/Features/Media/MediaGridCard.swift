@@ -218,7 +218,7 @@ struct MediaGridCardOverlay<Content: View>: View {
     init(
         alignment: Alignment,
         insets: EdgeInsets = EdgeInsets(),
-        @ViewBuilder content: () -> Content
+        @ViewBuilder content: @escaping () -> Content
     ) {
         self.alignment = alignment
         self.insets = insets

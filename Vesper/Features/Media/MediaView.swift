@@ -487,6 +487,14 @@ struct MediaView: View {
                         artworkContentMode: .fill,
                         imageCornerRadius: 12
                     ),
+                    placeholder: { state in
+                        switch state {
+                        case .failed(_), .unavailable:
+                            MediaCardBackdrop(showsMissingArtwork: true)
+                        case .loading, .loaded(_):
+                            MediaCardBackdrop()
+                        }
+                    },
                     menuPreview: { _ in
                         VStack(alignment: .leading, spacing: 10) {
                             VStack(alignment: .leading, spacing: 8) {
@@ -504,14 +512,6 @@ struct MediaView: View {
                     },
                     menuItems: {
                         Button("打开媒体库", systemImage: "arrow.right") { path.append(route) }
-                    },
-                    placeholder: { state in
-                        switch state {
-                        case .failed(_), .unavailable:
-                            MediaCardBackdrop(showsMissingArtwork: true)
-                        case .loading, .loaded(_):
-                            MediaCardBackdrop()
-                        }
                     },
                     title: { EmptyView() }
                 )
@@ -1540,16 +1540,16 @@ private struct EmbySeriesBrowserView: View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             let route = EmbyMediaRoute.detail(source, item, origin: detailOrigin)
             let transition = artworkZoom.map { (id: route, namespace: $0) }
-            if displayLayout == .grid {
-                let aspectRatio: CGFloat = 2.0 / 3.0
-                let artworkRequest = MediaGridCardArtworkRequest(
-                    identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
-                    load: {
-                        await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
-                                                               imageOrientation: .portrait)
-                    }
-                )
-                Button { openDetail(route) } label: {
+            Button { openDetail(route) } label: {
+                if displayLayout == .grid {
+                    let aspectRatio: CGFloat = 2.0 / 3.0
+                    let artworkRequest = MediaGridCardArtworkRequest(
+                        identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
+                        load: {
+                            await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                                   imageOrientation: .portrait)
+                        }
+                    )
                     MediaGridCard(
                         artworkRequest: artworkRequest,
                         style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
@@ -1569,14 +1569,11 @@ private struct EmbySeriesBrowserView: View {
                         title: { EmptyView() }
                     )
                     .mediaArtworkBorder()
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button { openDetail(route) } label: {
+                } else {
                     MediaLibraryListRow(source: source, item: item, transition: transition)
                 }
-                .buttonStyle(.plain)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
                                          showsEmbyFacts: true, openEmbyDetails: { openDetail(route) }) { EmptyView() })

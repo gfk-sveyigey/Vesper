@@ -58,6 +58,10 @@ struct EmbyEpisodeCard: View {
             overlays: {
                 MediaGridCardOverlay(alignment: .bottomLeading) { details }
             },
+            placeholder: { state in
+                let missing = if case .unavailable = state { true } else if case .failed(_) = state { true } else { false }
+                MediaCardBackdrop(showsMissingArtwork: missing, iconCenterY: 1.0 / 3)
+            },
             menuPreview: { state in
                 let previewImage: UIImage? = if case let .loaded(image) = state { image } else { nil }
                 let missing = if case .unavailable = state { true } else if case .failed(_) = state { true } else { false }
@@ -83,10 +87,6 @@ struct EmbyEpisodeCard: View {
                 playbackRow
                     .padding(.horizontal, 16)
                     .padding(.bottom, 10)
-            },
-            placeholder: { state in
-                let missing = if case .unavailable = state { true } else if case .failed(_) = state { true } else { false }
-                MediaCardBackdrop(showsMissingArtwork: missing, iconCenterY: 1.0 / 3)
             },
             title: { EmptyView() }
         )
