@@ -166,7 +166,7 @@ struct DebugSettingsView: View {
                     layout.reset(Self.headerMetrics)
                 }
             }
-            DebugSettingsSection(title: "轮播图底部模糊") {
+            DebugSettingsSection(title: "详情页海报底部模糊") {
                 ForEach(Self.carouselBlurMetrics, id: \.self) { metric in
                     layoutStepper(metric)
                 }

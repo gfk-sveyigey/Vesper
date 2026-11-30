@@ -697,7 +697,7 @@
 "标准" = "Normal";
 "通透" = "Transparente";
 "媒体页导航栏" = "Cabecera multimedia";
-"轮播图底部模糊" = "Desenfoque inferior del carrusel";
+"详情页海报底部模糊" = "Desenfoque inferior del póster de detalles";
 "选择缓存类别" = "Seleccionar tipos de caché";
 "剧集详细信息" = "Detalles de la serie";
 "管理播放缓存、自动跳过与默认音轨。" = "Configura el búfer, los saltos automáticos y las pistas preferidas.";
@@ -920,7 +920,7 @@
 "Header 大标题字号" = "Tamaño del título grande";
 "底部模糊主体高度" = "Altura del desenfoque inferior";
 "上沿渐隐高度" = "Altura del desvanecimiento superior";
-"轮播图底部颜色叠加强度" = "Opacidad del tinte inferior";
+"底部颜色叠加强度" = "Opacidad del tinte inferior";
 "毛玻璃效果强度" = "Intensidad del efecto cristal";
 "Emby 服务器地址无效。" = "La dirección del servidor Emby no es válida.";
 "Emby 服务器返回的数据无法识别。" = "No se reconoce la respuesta del servidor Emby.";

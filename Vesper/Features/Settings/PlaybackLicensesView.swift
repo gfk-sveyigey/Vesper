@@ -148,7 +148,7 @@ extension MediaLayoutSettings.Metric {
         case .carouselBlurHeight: "底部模糊主体高度"
         case .carouselBlurFadeHeight: "上沿渐隐高度"
         case .carouselBlurStrength: "毛玻璃效果强度"
-        case .carouselBlurTint: "轮播图底部颜色叠加强度"
+        case .carouselBlurTint: "底部颜色叠加强度"
         }
     }
 }

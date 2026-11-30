@@ -697,7 +697,7 @@
 "标准" = "Standard";
 "通透" = "Transparent";
 "媒体页导航栏" = "En-tête de la page Médias";
-"轮播图底部模糊" = "Flou sous le carrousel";
+"详情页海报底部模糊" = "Flou en bas de l’affiche de détail";
 "选择缓存类别" = "Choisir les catégories de cache";
 "剧集详细信息" = "Détails de la série";
 "管理播放缓存、自动跳过与默认音轨。" = "Gérez le tampon, les sauts automatiques et les pistes préférées.";
@@ -920,7 +920,7 @@
 "Header 大标题字号" = "Taille du grand titre";
 "底部模糊主体高度" = "Hauteur du flou inférieur";
 "上沿渐隐高度" = "Hauteur du fondu supérieur";
-"轮播图底部颜色叠加强度" = "Opacité de la teinte inférieure";
+"底部颜色叠加强度" = "Opacité de la teinte inférieure";
 "毛玻璃效果强度" = "Intensité de l’effet de verre";
 "Emby 服务器地址无效。" = "L’adresse du serveur Emby n’est pas valide.";
 "Emby 服务器返回的数据无法识别。" = "La réponse du serveur Emby est illisible.";

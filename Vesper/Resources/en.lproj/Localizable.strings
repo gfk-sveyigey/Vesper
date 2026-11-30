@@ -697,7 +697,7 @@
 "标准" = "Regular";
 "通透" = "Clear";
 "媒体页导航栏" = "Media page header";
-"轮播图底部模糊" = "Carousel bottom blur";
+"详情页海报底部模糊" = "Detail poster bottom blur";
 "选择缓存类别" = "Select cache categories";
 "剧集详细信息" = "Series details";
 "管理播放缓存、自动跳过与默认音轨。" = "Manage buffering, automatic skips, and preferred tracks.";
@@ -920,7 +920,7 @@
 "Header 大标题字号" = "Large header title size";
 "底部模糊主体高度" = "Bottom blur height";
 "上沿渐隐高度" = "Top fade height";
-"轮播图底部颜色叠加强度" = "Bottom tint opacity";
+"底部颜色叠加强度" = "Bottom tint opacity";
 "毛玻璃效果强度" = "Glass effect intensity";
 "Emby 服务器地址无效。" = "The Emby server address is invalid.";
 "Emby 服务器返回的数据无法识别。" = "The Emby server returned an unrecognized response.";
