@@ -698,6 +698,8 @@
 "通透" = "Klar";
 "媒体页导航栏" = "Kopfzeile der Medienseite";
 "详情页海报底部模糊" = "Unschärfe am unteren Rand des Detailposters";
+"轮播图" = "Karussell";
+"轮播图样式" = "Karussellstil";
 "选择缓存类别" = "Cache-Kategorien auswählen";
 "剧集详细信息" = "Seriendetails";
 "管理播放缓存、自动跳过与默认音轨。" = "Puffer, automatisches Überspringen und bevorzugte Spuren verwalten.";

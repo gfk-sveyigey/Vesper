@@ -698,6 +698,8 @@
 "通透" = "Transparente";
 "媒体页导航栏" = "Cabecera multimedia";
 "详情页海报底部模糊" = "Desenfoque inferior del póster de detalles";
+"轮播图" = "Carrusel";
+"轮播图样式" = "Estilo del carrusel";
 "选择缓存类别" = "Seleccionar tipos de caché";
 "剧集详细信息" = "Detalles de la serie";
 "管理播放缓存、自动跳过与默认音轨。" = "Configura el búfer, los saltos automáticos y las pistas preferidas.";

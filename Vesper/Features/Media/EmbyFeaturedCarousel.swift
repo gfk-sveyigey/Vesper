@@ -1,6 +1,14 @@
 import SwiftUI
 import UIKit
 import Network
+import ImageIO
+
+enum EmbyCarouselStyle: String {
+    case stage, flowcase
+
+    static let storageKey = "debug.embyCarousel.style"
+    static let defaultStyle = Self.flowcase
+}
 
 struct EmbyFeaturedCarousel: View {
     let source: MediaSource
@@ -9,13 +17,13 @@ struct EmbyFeaturedCarousel: View {
     let isMediaRoot: Bool
     let hidesInformation: Bool
     let openDetail: (EmbyMediaRoute) -> Void
-    var posterAppearance: ColorScheme? = nil
     @EnvironmentObject private var library: SourceLibrary
     @Environment(\.vesperRootHeaderHeight) private var headerHeight
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(EmbyCarouselStyle.storageKey) private var carouselStyle = EmbyCarouselStyle.defaultStyle
     @State private var selection: MediaID?
     @State private var incoming: MediaID?
     @State private var direction = 1
@@ -28,7 +36,7 @@ struct EmbyFeaturedCarousel: View {
 
     var body: some View {
         let hasPosters = !items.isEmpty
-        let appearance = posterAppearance ?? colorScheme
+        let appearance = colorScheme
 
         let pages = GeometryReader { geometry in
             let width = geometry.size.width
@@ -49,7 +57,7 @@ struct EmbyFeaturedCarousel: View {
                                              featuredArtworkIsPrepared: images != nil,
                                              showsInformation: isCurrent && !isTransitioning && !hidesInformation,
                                              mirroredEdgeFraction: (isCurrent || isIncoming) && isTransitioning && !reduceMotion ? mirrorFraction : 0,
-                                             carouselAppearance: appearance)
+                                             carouselStyle: carouselStyle)
                         }
                         .buttonStyle(EmbyCarouselButtonStyle())
                         .accessibilityLabel(Text(verbatim: item.title))
@@ -275,34 +283,86 @@ struct CarouselPosterBlur {
     let tintOpacity: Double
 }
 
-/// Layer values follow the supplied BlurCheck ImageHero reference carousel recipe.
+private struct EmbyCarouselPalette: Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    var tint: Color { Color(red: red, green: green, blue: blue) }
+    var isDark: Bool {
+        func linear(_ value: Double) -> Double {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue) < 0.18
+    }
+
+    static func sample(_ data: Data, aspectRatio: CGFloat) -> Self? {
+        guard aspectRatio.isFinite, aspectRatio > 0,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 64
+              ] as CFDictionary),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+
+        let side = 24
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        return pixels.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Self? in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side,
+                                          bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                              CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
+            let canvas = CGSize(width: CGFloat(side) * aspectRatio, height: CGFloat(side))
+            let scale = max(canvas.width / CGFloat(image.width), canvas.height / CGFloat(image.height))
+            let width = CGFloat(image.width) * scale / aspectRatio
+            let height = CGFloat(image.height) * scale
+            context.draw(image, in: CGRect(x: (CGFloat(side) - width) / 2,
+                                            y: (CGFloat(side) - height) / 2,
+                                            width: width, height: height))
+            var red = 0, green = 0, blue = 0, alpha = 0
+            // Bitmap rows start at the top. Weight the tint toward the lower poster area.
+            for offset in stride(from: side * 2 / 3 * side * 4, to: buffer.count, by: 4) {
+                red += Int(buffer[offset])
+                green += Int(buffer[offset + 1])
+                blue += Int(buffer[offset + 2])
+                alpha += Int(buffer[offset + 3])
+            }
+            guard alpha > 0 else { return nil }
+            return Self(red: Double(red) / Double(alpha), green: Double(green) / Double(alpha),
+                        blue: Double(blue) / Double(alpha))
+        }
+    }
+}
+
 private struct EmbyCarouselPosterGradients: View {
     let posterHeight: CGFloat
-    let metadataTop: CGFloat
-    let appearance: ColorScheme
+    let style: EmbyCarouselStyle
+    let tint: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let canvas: Color = appearance == .dark ? .black : .white
-        let bottomHeight = max(0, posterHeight - max(0, metadataTop))
         ZStack {
-            LinearGradient(colors: [.black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
+            if style == .stage && !reduceTransparency {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .clear, location: 0.65),
+                            .init(color: .white, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+            }
+            LinearGradient(stops: [
+                .init(color: tint.opacity(0), location: 0),
+                .init(color: tint.opacity(0), location: 0.45),
+                .init(color: tint.opacity(0.70), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.18), .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: min(120, posterHeight))
                 .frame(maxHeight: .infinity, alignment: .top)
-            ZStack {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: 0.49),
-                    .init(color: canvas.opacity(0.8), location: 0.63),
-                    .init(color: canvas, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: 0.63),
-                    .init(color: canvas, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .frame(height: bottomHeight)
-            .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .frame(height: posterHeight)
         .allowsHitTesting(false)
@@ -324,19 +384,29 @@ struct EmbyFeaturedPage: View {
     var seriesFooter: EmbySeriesHeroFooter? = nil
     var seriesFooterOpacity: Double = 1
     var mirroredEdgeFraction: CGFloat = 0
-    var carouselAppearance: ColorScheme? = nil
+    var carouselStyle: EmbyCarouselStyle? = nil
     @ObservedObject private var layout = MediaLayoutSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var loadedArtwork: EmbyFeaturedArtwork?
     @State private var loadedArtworkID: MediaID?
-    @State private var carouselMetadataTop: CGFloat?
+    @State private var fallbackPoster: Data?
+    @State private var paletteResult: (input: PaletteInput, palette: EmbyCarouselPalette?)?
+
+    private struct PaletteInput: Equatable {
+        let data: Data?
+        let aspectRatio: CGFloat
+    }
 
     var body: some View {
         let images = featuredArtworkIsPrepared
             ? featuredArtwork
             : loadedArtworkID == item.id ? loadedArtwork : initialHeroArtwork
-        let appearance = carouselAppearance ?? colorScheme
+        let paletteInput = PaletteInput(data: carouselStyle == nil ? nil : images?.poster ?? fallbackPoster,
+                                        aspectRatio: size.height > 0 ? size.width / size.height : EmbyPosterLayout.aspectRatio)
+        let sampledPalette = paletteResult?.input == paletteInput ? paletteResult?.palette : nil
+        let usesDarkArtwork = sampledPalette?.isDark ?? (colorScheme == .dark)
+        let tint = sampledPalette?.tint ?? .clear
         Group {
             if usesEpisodeArtwork {
                 MediaCardBackdrop(showsMissingArtwork: loadedArtwork != nil && images?.poster == nil, iconCenterY: 1.0 / 3)
@@ -358,23 +428,24 @@ struct EmbyFeaturedPage: View {
                                allowsRemotePrimary: false, cornerRadius: 0, fixedHeight: size.height,
                                preloadedData: images?.poster, artworkIsPrepared: images?.poster != nil,
                                mirroredEdgeFraction: mirroredEdgeFraction,
-                               showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil)
+                               showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil,
+                               onArtworkDataLoaded: carouselStyle == nil ? nil : { fallbackPoster = $0 })
             }
         }
             .frame(width: size.width, height: size.height)
             .overlay {
-                if let carouselAppearance {
+                if let carouselStyle {
                     EmbyCarouselPosterGradients(
                         posterHeight: size.height,
-                        metadataTop: carouselMetadataTop ?? initialCarouselMetadataTop,
-                        appearance: carouselAppearance
+                        style: carouselStyle,
+                        tint: tint
                     )
                     .frame(width: size.width * (1 + 2 * mirroredEdgeFraction))
                 }
             }
             .overlay(alignment: .bottom) {
                 ZStack(alignment: .bottom) {
-                    if carouselAppearance == nil && !usesEpisodeArtwork { bottomBlur }
+                    if carouselStyle == nil && !usesEpisodeArtwork { bottomBlur }
 
                     VStack(spacing: 0) {
                         VStack(spacing: 6) {
@@ -402,18 +473,13 @@ struct EmbyFeaturedPage: View {
                             .minimumScaleFactor(0.75)
                             .frame(height: size.height * 0.06)
                         }
-                        .foregroundStyle(appearance == .dark ? Color.white : Color.black)
-                        .shadow(color: (appearance == .dark ? Color.black : Color.white).opacity(0.65), radius: 3, y: 1)
+                        .foregroundStyle(usesDarkArtwork ? Color.white : Color.black)
+                        .shadow(color: (usesDarkArtwork ? Color.black : Color.white).opacity(0.65), radius: 3, y: 1)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 20)
                         .padding(.bottom, seriesFooter == nil ? EmbyPosterLayout.informationBottomInset : 16)
                         .offset(y: seriesFooter == nil ? -24 : 0)
                         .frame(maxWidth: .infinity)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.frame(in: .named("embyPoster")).minY
-                        } action: { top in
-                            if carouselAppearance != nil, top.isFinite { carouselMetadataTop = top }
-                        }
                         .opacity(showsInformation ? 1 : 0)
                         .animation(.easeInOut(duration: 0.16), value: showsInformation)
                         .accessibilityHidden(true)
@@ -431,8 +497,19 @@ struct EmbyFeaturedPage: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .coordinateSpace(.named("embyPoster"))
             .contentShape(Rectangle())
+            .task(id: paletteInput) {
+                guard let data = paletteInput.data else {
+                    paletteResult = nil
+                    return
+                }
+                let ratio = paletteInput.aspectRatio
+                let palette = await Task.detached(priority: .utility) {
+                    EmbyCarouselPalette.sample(data, aspectRatio: ratio)
+                }.value
+                guard !Task.isCancelled else { return }
+                paletteResult = (paletteInput, palette)
+            }
             .task(id: item.id) {
                 guard !featuredArtworkIsPrepared else { return }
                 if loadedArtworkID != item.id {
@@ -452,10 +529,6 @@ struct EmbyFeaturedPage: View {
                                                      logo: images.logo ?? initialHeroArtwork?.logo)
                 loadedArtworkID = item.id
             }
-    }
-
-    private var initialCarouselMetadataTop: CGFloat {
-        size.height * 0.8 - EmbyPosterLayout.informationBottomInset - 24 - 6
     }
 
     private var bottomBlur: some View {
