@@ -20,6 +20,7 @@ struct EmbyFeaturedCarousel: View {
     @State private var progress = 0.0
     @State private var isDragging = false
     @State private var transitionID: UUID?
+    @State private var resolvedArtwork: [MediaID: EmbyFeaturedArtwork] = [:]
 
     private let mirrorFraction: CGFloat = 0.25
     private let travelFraction: CGFloat = 0.25
@@ -31,6 +32,7 @@ struct EmbyFeaturedCarousel: View {
             let width = geometry.size.width
             if hasPosters {
                 let page = currentIndex
+                let currentImages = featuredArtwork?[items[page].id] ?? resolvedArtwork[items[page].id]
                 let isTransitioning = isDragging || transitionID != nil
                 ZStack {
                     // Keep adjacent artwork mounted so a pan can reveal it immediately.
@@ -38,14 +40,16 @@ struct EmbyFeaturedCarousel: View {
                         let isCurrent = item.id == items[page].id
                         let isIncoming = item.id == incoming
                         let shift = reduceMotion ? 0 : CGFloat(direction) * width * travelFraction
-                        let images = featuredArtwork?[item.id]
+                        let images = featuredArtwork?[item.id] ?? resolvedArtwork[item.id]
                         let route = EmbyMediaRoute.detail(source, item, origin: .carousel)
                         Button { openDetail(route) } label: {
                             EmbyFeaturedPage(source: source, item: item, size: geometry.size,
                                              featuredArtwork: images,
                                              featuredArtworkIsPrepared: images != nil,
-                                             showsInformation: isCurrent && !isTransitioning && !hidesInformation,
-                                             mirroredEdgeFraction: (isCurrent || isIncoming) && isTransitioning && !reduceMotion ? mirrorFraction : 0)
+                                             showsInformation: false,
+                                             usesSharedCarouselBlur: true,
+                                             mirroredEdgeFraction: (isCurrent || isIncoming) && isTransitioning && !reduceMotion ? mirrorFraction : 0,
+                                             onArtworkLoaded: { id, artwork in resolvedArtwork[id] = artwork })
                         }
                         .buttonStyle(EmbyCarouselButtonStyle())
                         .accessibilityLabel(Text(verbatim: item.title))
@@ -60,6 +64,16 @@ struct EmbyFeaturedCarousel: View {
                     }
                 }
                 .frame(width: width, height: geometry.size.height)
+                .overlay(alignment: .bottom) {
+                    EmbyCarouselBottomBlur(size: geometry.size, blur: MediaLayoutSettings.shared.carouselBlur)
+                }
+                .overlay(alignment: .bottom) {
+                    if !hidesInformation && !isTransitioning {
+                        EmbyCarouselInformation(item: items[page],
+                                                logoData: currentImages?.logo,
+                                                size: geometry.size)
+                    }
+                }
                 .clipped()
                 .contentShape(Rectangle())
                 .gesture(EmbyCarouselPan(enabled: items.count > 1 && transitionID == nil) { state, translation, velocity in
@@ -270,6 +284,123 @@ struct CarouselPosterBlur {
     let tintOpacity: Double
 }
 
+private struct EmbyCarouselBottomBlur: View {
+    let size: CGSize
+    let blur: CarouselPosterBlur
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let solidHeight = size.height * blur.heightFraction
+        let fadeHeight = min(blur.fadeHeight, max(0, size.height - solidHeight))
+        let totalHeight = solidHeight + fadeHeight
+        let fadeEnd = totalHeight > 0 ? fadeHeight / totalHeight : 0
+        let tint = colorScheme == .dark ? Color.black : Color.white
+        Rectangle()
+            .fill(.regularMaterial)
+            .opacity(blur.strength)
+            .overlay(tint.opacity(blur.tintOpacity))
+            .mask {
+                if fadeEnd > 0 {
+                    LinearGradient(stops: Self.maskStops(fadeEnd: fadeEnd), startPoint: .top, endPoint: .bottom)
+                } else {
+                    Rectangle()
+                }
+            }
+            .frame(height: totalHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private static func maskStops(fadeEnd: CGFloat) -> [Gradient.Stop] {
+        var stops: [Gradient.Stop] = [
+            .init(color: .clear, location: 0),
+            .init(color: .black.opacity(0.15625), location: fadeEnd * 0.25),
+            .init(color: .black.opacity(0.5), location: fadeEnd * 0.5),
+            .init(color: .black.opacity(0.84375), location: fadeEnd * 0.75),
+            .init(color: .black, location: fadeEnd)
+        ]
+        if fadeEnd < 1 { stops.append(.init(color: .black, location: 1)) }
+        return stops
+    }
+}
+
+private struct EmbyCarouselInformation: View {
+    let item: MediaItem
+    let logoData: Data?
+    let size: CGSize
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                if let logoData, let logo = UIImage(data: logoData) {
+                    Image(uiImage: logo)
+                        .resizable()
+                        .scaledToFit()
+                        .accessibilityLabel(Text(verbatim: item.title))
+                } else {
+                    Text(verbatim: item.title)
+                        .font(.largeTitle.weight(.semibold))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                }
+                .frame(maxWidth: size.width * 0.68)
+                .frame(height: size.height * 0.14)
+                VStack(spacing: 4) {
+                    Text(firstLine)
+                    if !secondLine.isEmpty { Text(secondLine) }
+                }
+                .font(.subheadline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(height: size.height * 0.06)
+            }
+            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
+            .shadow(color: (colorScheme == .dark ? Color.black : Color.white).opacity(0.65), radius: 3, y: 1)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 20)
+            .padding(.bottom, EmbyPosterLayout.informationBottomInset)
+            .offset(y: -24)
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var firstLine: String {
+        let kind: String
+        switch item.embyItemType {
+        case "Series": kind = VesperLocalization.string("剧集")
+        case "Movie": kind = VesperLocalization.string("电影")
+        default: kind = VesperLocalization.string("视频")
+        }
+        let genres = (item.embyPresentation?.genres ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return ([kind] + genres.prefix(3)).joined(separator: " · ")
+    }
+
+    private var secondLine: String {
+        let metadata = item.embyPresentation
+        let year = item.subtitle ?? metadata?.premiereDate.map {
+            String(Calendar(identifier: .gregorian).component(.year, from: $0))
+        }
+        let status: String?
+        switch metadata?.status {
+        case "Continuing": status = VesperLocalization.string("连载中")
+        case "Ended": status = VesperLocalization.string("已完结")
+        case "Upcoming": status = VesperLocalization.string("即将播出")
+        default: status = metadata?.status
+        }
+        let score = metadata?.communityRating.flatMap { rating -> String? in
+            guard rating > 0 else { return nil }
+            return String(format: "%.1f", rating)
+        }
+        return [year, status, score].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
 struct EmbyFeaturedPage: View {
     let source: MediaSource
     let item: MediaItem
@@ -281,9 +412,11 @@ struct EmbyFeaturedPage: View {
     var usesEpisodeArtwork = false
     var episodeContext = ""
     let showsInformation: Bool
+    var usesSharedCarouselBlur = false
     var seriesFooter: EmbySeriesHeroFooter? = nil
     var seriesFooterOpacity: Double = 1
     var mirroredEdgeFraction: CGFloat = 0
+    var onArtworkLoaded: ((MediaID, EmbyFeaturedArtwork) -> Void)? = nil
     @ObservedObject private var layout = MediaLayoutSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -322,7 +455,7 @@ struct EmbyFeaturedPage: View {
             .frame(width: size.width, height: size.height)
             .overlay(alignment: .bottom) {
                 ZStack(alignment: .bottom) {
-                    if !usesEpisodeArtwork { bottomBlur }
+                    if !usesEpisodeArtwork && !usesSharedCarouselBlur { bottomBlur }
 
                     VStack(spacing: 0) {
                         VStack(spacing: 6) {
@@ -390,46 +523,16 @@ struct EmbyFeaturedPage: View {
                 }
                 guard !Task.isCancelled else { return }
                 // Keep already-visible artwork if the refresh failed.
-                loadedArtwork = EmbyFeaturedArtwork(poster: images.poster ?? initialHeroArtwork?.poster,
-                                                     logo: images.logo ?? initialHeroArtwork?.logo)
+                let resolved = EmbyFeaturedArtwork(poster: images.poster ?? initialHeroArtwork?.poster,
+                                                   logo: images.logo ?? initialHeroArtwork?.logo)
+                loadedArtwork = resolved
                 loadedArtworkID = item.id
+                onArtworkLoaded?(item.id, resolved)
             }
     }
 
     private var bottomBlur: some View {
-        let blur = layout.carouselBlur
-        let solidHeight = size.height * blur.heightFraction
-        let fadeHeight = min(blur.fadeHeight, max(0, size.height - solidHeight))
-        let totalHeight = solidHeight + fadeHeight
-        let fadeEnd = totalHeight > 0 ? fadeHeight / totalHeight : 0
-        let strength = blur.strength
-        let tint = colorScheme == .dark ? Color.black : Color.white
-
-        return Rectangle()
-            .fill(.regularMaterial)
-            .opacity(strength)
-            .overlay(tint.opacity(blur.tintOpacity))
-            .mask {
-                if fadeEnd > 0 {
-                    LinearGradient(stops: blurMaskStops(fadeEnd: fadeEnd), startPoint: .top, endPoint: .bottom)
-                } else {
-                    Rectangle()
-                }
-            }
-            .frame(height: totalHeight)
-            .allowsHitTesting(false)
-    }
-
-    private func blurMaskStops(fadeEnd: CGFloat) -> [Gradient.Stop] {
-        var stops: [Gradient.Stop] = [
-            .init(color: .clear, location: 0),
-            .init(color: .black.opacity(0.15625), location: fadeEnd * 0.25),
-            .init(color: .black.opacity(0.5), location: fadeEnd * 0.5),
-            .init(color: .black.opacity(0.84375), location: fadeEnd * 0.75),
-            .init(color: .black, location: fadeEnd)
-        ]
-        if fadeEnd < 1 { stops.append(.init(color: .black, location: 1)) }
-        return stops
+        EmbyCarouselBottomBlur(size: size, blur: layout.carouselBlur)
     }
 
     private var firstLine: String {
