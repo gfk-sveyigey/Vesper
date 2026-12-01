@@ -59,7 +59,6 @@ struct DebugSettingsView: View {
     @AppStorage(PlaybackDiagnostics.controlScrimOpacityKey) private var controlScrimOpacity = PlaybackDiagnostics.defaultControlScrimOpacity
     @AppStorage(PlaybackDiagnostics.controlGlassClearKey) private var controlGlassClear = false
     @AppStorage(MediaCardStatusMaterialLevel.storageKey) private var cardStatusMaterial = MediaCardStatusMaterialLevel.defaultValue.rawValue
-    @AppStorage(EmbyCarouselStyle.storageKey) private var carouselStyle = EmbyCarouselStyle.defaultStyle
 
     var body: some View {
         SettingsPage {
@@ -167,13 +166,7 @@ struct DebugSettingsView: View {
                     layout.reset(Self.headerMetrics)
                 }
             }
-            DebugSettingsSection(title: "轮播图") {
-                SettingsPicker("轮播图样式", selection: $carouselStyle) {
-                    Text(verbatim: "Stage").tag(EmbyCarouselStyle.stage)
-                    Text(verbatim: "Flowcase").tag(EmbyCarouselStyle.flowcase)
-                }
-            }
-            DebugSettingsSection(title: "详情页海报底部模糊") {
+            DebugSettingsSection(title: "轮播图底部模糊") {
                 ForEach(Self.carouselBlurMetrics, id: \.self) { metric in
                     layoutStepper(metric)
                 }

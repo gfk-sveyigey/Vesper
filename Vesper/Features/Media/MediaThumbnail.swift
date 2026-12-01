@@ -25,7 +25,6 @@ struct MediaThumbnail: View {
     var usesMediaCardBackdrop = true
     var prefersLandscapeMovieArtwork = false
     var bottomArtworkBlur: CGFloat = 0
-    var onArtworkDataLoaded: ((Data?) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loadedArtwork: LoadedArtwork?
 
@@ -84,7 +83,6 @@ struct MediaThumbnail: View {
             }
             let image = data.flatMap { UIImage(data: $0) }
             loadedArtwork = LoadedArtwork(key: key, image: image)
-            onArtworkDataLoaded?(image == nil ? nil : data)
             if logsQueueDiagnostics { PlayerQueueDiagnostic.write("thumbnail.end item=\(item.id.localID) bytes=\(data?.count ?? 0) decoded=\(image != nil)") }
         }
     }

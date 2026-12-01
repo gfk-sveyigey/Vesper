@@ -697,9 +697,7 @@
 "标准" = "Standard";
 "通透" = "Klar";
 "媒体页导航栏" = "Kopfzeile der Medienseite";
-"详情页海报底部模糊" = "Unschärfe am unteren Rand des Detailposters";
-"轮播图" = "Karussell";
-"轮播图样式" = "Karussellstil";
+"轮播图底部模糊" = "Unschärfe unter dem Karussell";
 "选择缓存类别" = "Cache-Kategorien auswählen";
 "剧集详细信息" = "Seriendetails";
 "管理播放缓存、自动跳过与默认音轨。" = "Puffer, automatisches Überspringen und bevorzugte Spuren verwalten.";
@@ -922,7 +920,7 @@
 "Header 大标题字号" = "Schriftgröße des großen Titels";
 "底部模糊主体高度" = "Höhe der unteren Unschärfe";
 "上沿渐隐高度" = "Höhe des oberen Übergangs";
-"底部颜色叠加强度" = "Deckkraft der unteren Farbtönung";
+"轮播图底部颜色叠加强度" = "Deckkraft der unteren Farbtönung";
 "毛玻璃效果强度" = "Stärke des Glaseffekts";
 "Emby 服务器地址无效。" = "Die Emby-Serveradresse ist ungültig.";
 "Emby 服务器返回的数据无法识别。" = "Die Antwort des Emby-Servers konnte nicht gelesen werden.";
