@@ -20,6 +20,7 @@ struct EmbyFeaturedCarousel: View {
     @EnvironmentObject private var library: SourceLibrary
     @Environment(\.vesperRootHeaderHeight) private var headerHeight
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.scenePhase) private var scenePhase
@@ -57,7 +58,10 @@ struct EmbyFeaturedCarousel: View {
                                              featuredArtworkIsPrepared: images != nil,
                                              showsInformation: isCurrent && !isTransitioning && !hidesInformation,
                                              mirroredEdgeFraction: (isCurrent || isIncoming) && isTransitioning && !reduceMotion ? mirrorFraction : 0,
-                                             carouselStyle: carouselStyle)
+                                             carouselStyle: carouselStyle,
+                                             // The original single-case predicate also depends on private layout inputs.
+                                             isSingleCase: items.count == 1,
+                                             isRegularSizeClass: horizontalSizeClass == .regular)
                         }
                         .buttonStyle(EmbyCarouselButtonStyle())
                         .accessibilityLabel(Text(verbatim: item.title))
@@ -296,6 +300,8 @@ private struct EmbyCarouselPalette: Sendable {
         return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue) < 0.18
     }
 
+    // Vesper derives an appearance hint from the displayed lower crop. Apple
+    // uses theme metadata; this pixel sample is an app-side substitute.
     static func sample(_ data: Data, aspectRatio: CGFloat) -> Self? {
         guard aspectRatio.isFinite, aspectRatio > 0,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -314,24 +320,26 @@ private struct EmbyCarouselPalette: Sendable {
                                           space: colorSpace,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
                                               CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
-            let canvas = CGSize(width: CGFloat(side) * aspectRatio, height: CGFloat(side))
-            let scale = max(canvas.width / CGFloat(image.width), canvas.height / CGFloat(image.height))
-            let width = CGFloat(image.width) * scale / aspectRatio
-            let height = CGFloat(image.height) * scale
+            let height = CGFloat(side) / aspectRatio
+            let scale = max(CGFloat(side) / CGFloat(image.width), height / CGFloat(image.height))
+            let width = CGFloat(image.width) * scale
+            let scaledHeight = CGFloat(image.height) * scale
             context.draw(image, in: CGRect(x: (CGFloat(side) - width) / 2,
-                                            y: (CGFloat(side) - height) / 2,
-                                            width: width, height: height))
+                                            y: (CGFloat(side) - scaledHeight) / 2,
+                                            width: width, height: scaledHeight))
             var red = 0, green = 0, blue = 0, alpha = 0
-            // Bitmap rows start at the top. Weight the tint toward the lower poster area.
-            for offset in stride(from: side * 2 / 3 * side * 4, to: buffer.count, by: 4) {
+            // Core Graphics bitmap row zero is the lower edge; weight the palette toward poster text.
+            let bottomRows = side / 3
+            for offset in stride(from: 0, to: bottomRows * side * 4, by: 4) {
                 red += Int(buffer[offset])
                 green += Int(buffer[offset + 1])
                 blue += Int(buffer[offset + 2])
                 alpha += Int(buffer[offset + 3])
             }
             guard alpha > 0 else { return nil }
-            return Self(red: Double(red) / Double(alpha), green: Double(green) / Double(alpha),
-                        blue: Double(blue) / Double(alpha))
+            let divisor = Double(alpha) * 255
+            return Self(red: Double(red) / divisor, green: Double(green) / divisor,
+                        blue: Double(blue) / divisor)
         }
     }
 }
@@ -339,34 +347,66 @@ private struct EmbyCarouselPalette: Sendable {
 private struct EmbyCarouselPosterGradients: View {
     let posterHeight: CGFloat
     let style: EmbyCarouselStyle
-    let tint: Color
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let palette: EmbyCarouselPalette?
+    let isSingleCase: Bool
+    let isRegularSizeClass: Bool
+    let showsInformation: Bool
 
     var body: some View {
-        ZStack {
-            if style == .stage && !reduceTransparency {
-                Rectangle()
-                    .fill(.regularMaterial)
-                    .mask {
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .clear, location: 0.65),
-                            .init(color: .white, location: 1)
-                        ], startPoint: .top, endPoint: .bottom)
-                    }
-            }
-            LinearGradient(stops: [
-                .init(color: tint.opacity(0), location: 0),
-                .init(color: tint.opacity(0), location: 0.45),
-                .init(color: tint.opacity(0.70), location: 1)
-            ], startPoint: .top, endPoint: .bottom)
-            LinearGradient(colors: [.black.opacity(0.18), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: min(120, posterHeight))
-                .frame(maxHeight: .infinity, alignment: .top)
+        Group {
+            if style == .stage { stageGradients } else { flowcaseGradients }
         }
         .frame(height: posterHeight)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private var stageGradients: some View {
+        // Horizontal size class is this app's layout proxy, not Apple's unresolved override size input.
+        // The optional ProductGradientLayout material is omitted: its external activation inputs remain unknown,
+        // and the recovered default Stage mask is nil.
+        let darkTheme = palette?.isDark ?? false
+        let topAlpha = isRegularSizeClass ? 0.475 : 0.30
+        let locations: [CGFloat] = isSingleCase ? [0, 0.21, 0.34, 0.65, 1] : [0, 0.49, 0.63, 1]
+        let alphas: [Double] = isSingleCase
+            ? (darkTheme ? [0, 0, 0.05, 0.15, 0.20] : [0, 0, 0.14, 0.41, 0.55])
+            : (darkTheme ? [0, 0, 0.11, 0.20] : [0, 0, 0.29, 0.55])
+        let body = LinearGradient(
+            stops: zip(locations, alphas).map { .init(color: .black.opacity($0.1), location: $0.0) },
+            startPoint: isSingleCase ? UnitPoint(x: 0.65, y: 0.75) : .top,
+            endPoint: isSingleCase ? UnitPoint(x: 0, y: 1) : .bottom
+        )
+        return ZStack {
+            body
+            LinearGradient(colors: [.black.opacity(topAlpha), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: min(120, posterHeight))
+                .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    @ViewBuilder
+    private var flowcaseGradients: some View {
+        let darkTheme = palette?.isDark ?? false
+        if showsInformation {
+            // The pixel-derived tint is an app-supplied gradientColor substitute, not Apple's themeString parser.
+            let color = palette?.tint ?? .black
+            LinearGradient(stops: [
+                .init(color: color.opacity(0), location: 0),
+                .init(color: color.opacity(0), location: 0.49),
+                .init(color: color.opacity(0.53), location: 0.63),
+                .init(color: color, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+        } else if isSingleCase {
+            let locations: [CGFloat] = [0, 0.21, 0.34, 0.65, 1]
+            let alphas: [Double] = darkTheme ? [0, 0, 0.05, 0.15, 0.20] : [0, 0, 0.14, 0.41, 0.55]
+            LinearGradient(
+                stops: zip(locations, alphas).map { .init(color: .black.opacity($0.1), location: $0.0) },
+                startPoint: UnitPoint(x: 0.65, y: 0.75), endPoint: UnitPoint(x: 0, y: 1)
+            )
+        } else {
+            // In the static multi-item metadata branch both gradient views are hidden.
+            EmptyView()
+        }
     }
 }
 
@@ -385,6 +425,8 @@ struct EmbyFeaturedPage: View {
     var seriesFooterOpacity: Double = 1
     var mirroredEdgeFraction: CGFloat = 0
     var carouselStyle: EmbyCarouselStyle? = nil
+    var isSingleCase = false
+    var isRegularSizeClass = false
     @ObservedObject private var layout = MediaLayoutSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -394,7 +436,7 @@ struct EmbyFeaturedPage: View {
     @State private var paletteResult: (input: PaletteInput, palette: EmbyCarouselPalette?)?
 
     private struct PaletteInput: Equatable {
-        let data: Data?
+        let identity: String
         let aspectRatio: CGFloat
     }
 
@@ -402,11 +444,13 @@ struct EmbyFeaturedPage: View {
         let images = featuredArtworkIsPrepared
             ? featuredArtwork
             : loadedArtworkID == item.id ? loadedArtwork : initialHeroArtwork
-        let paletteInput = PaletteInput(data: carouselStyle == nil ? nil : images?.poster ?? fallbackPoster,
-                                        aspectRatio: size.height > 0 ? size.width / size.height : EmbyPosterLayout.aspectRatio)
+        let paletteData = carouselStyle == nil ? nil : images?.poster ?? fallbackPoster
+        let paletteInput = PaletteInput(
+            identity: "\(item.id.localID)|\(paletteData?.count ?? 0)|\(paletteData?.hashValue ?? 0)",
+            aspectRatio: size.height > 0 ? size.width / size.height : EmbyPosterLayout.aspectRatio
+        )
         let sampledPalette = paletteResult?.input == paletteInput ? paletteResult?.palette : nil
-        let usesDarkArtwork = sampledPalette?.isDark ?? (colorScheme == .dark)
-        let tint = sampledPalette?.tint ?? .clear
+        let usesDarkArtwork = sampledPalette?.isDark ?? true
         Group {
             if usesEpisodeArtwork {
                 MediaCardBackdrop(showsMissingArtwork: loadedArtwork != nil && images?.poster == nil, iconCenterY: 1.0 / 3)
@@ -438,7 +482,10 @@ struct EmbyFeaturedPage: View {
                     EmbyCarouselPosterGradients(
                         posterHeight: size.height,
                         style: carouselStyle,
-                        tint: tint
+                        palette: sampledPalette,
+                        isSingleCase: isSingleCase,
+                        isRegularSizeClass: isRegularSizeClass,
+                        showsInformation: showsInformation
                     )
                     .frame(width: size.width * (1 + 2 * mirroredEdgeFraction))
                 }
@@ -499,7 +546,7 @@ struct EmbyFeaturedPage: View {
             }
             .contentShape(Rectangle())
             .task(id: paletteInput) {
-                guard let data = paletteInput.data else {
+                guard let data = paletteData else {
                     paletteResult = nil
                     return
                 }

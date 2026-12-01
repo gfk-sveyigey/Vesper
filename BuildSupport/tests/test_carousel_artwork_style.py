@@ -14,13 +14,15 @@ class CarouselArtworkStyleTests(unittest.TestCase):
         self.assertIn("kCGImageSourceCreateThumbnailWithTransform: true", source)
         self.assertIn("Task.detached(priority: .utility)", source)
         self.assertIn("sampledPalette?.isDark", source)
-        self.assertIn("sampledPalette?.tint", source)
+        self.assertIn("let color = palette?.tint ?? .black", source)
 
-    def test_debug_presets_do_not_replace_detail_material(self):
+    def test_debug_presets_do_not_replace_detail_blur(self):
         source = (ROOT / "Media/EmbyFeaturedCarousel.swift").read_text()
         settings = (ROOT / "Settings/DebugSettingsView.swift").read_text()
         self.assertIn("static let defaultStyle = Self.flowcase", source)
-        self.assertIn("if style == .stage && !reduceTransparency", source)
+        self.assertIn("if style == .stage { stageGradients } else { flowcaseGradients }", source)
+        stage = source.split("private var stageGradients:", 1)[1].split("private var flowcaseGradients:", 1)[0]
+        self.assertNotIn(".regularMaterial", stage)
         self.assertIn("if carouselStyle == nil && !usesEpisodeArtwork { bottomBlur }", source)
         self.assertIn("@AppStorage(EmbyCarouselStyle.storageKey)", source)
         self.assertIn("@AppStorage(EmbyCarouselStyle.storageKey)", settings)
