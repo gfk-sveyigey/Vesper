@@ -333,19 +333,21 @@ private struct EmbyCarouselInformation: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
-                if let logoData, let logo = UIImage(data: logoData) {
-                    Image(uiImage: logo)
-                        .resizable()
-                        .scaledToFit()
-                        .accessibilityLabel(Text(verbatim: item.title))
-                } else {
-                    Text(verbatim: item.title)
-                        .font(.largeTitle.weight(.semibold))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.75)
-                }
-                .frame(maxWidth: size.width * 0.68)
-                .frame(height: size.height * 0.14)
+                    Group {
+                        if let logoData, let logo = UIImage(data: logoData) {
+                            Image(uiImage: logo)
+                                .resizable()
+                                .scaledToFit()
+                                .accessibilityLabel(Text(verbatim: item.title))
+                        } else {
+                            Text(verbatim: item.title)
+                                .font(.largeTitle.weight(.semibold))
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                    .frame(maxWidth: size.width * 0.68)
+                    .frame(height: size.height * 0.14)
                 VStack(spacing: 4) {
                     Text(firstLine)
                     if !secondLine.isEmpty { Text(secondLine) }
