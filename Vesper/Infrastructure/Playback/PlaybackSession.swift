@@ -736,6 +736,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
+        defer { updateNowPlaying() }
         core.setAppBackgrounded(phase == .background)
         switch phase {
         case .inactive:
@@ -1755,6 +1756,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         nowPlayingSession?.nowPlayingInfoCenter ?? .default()
     }
     private var nowPlayingCommandTargets: [(command: MPRemoteCommand, target: Any)] = []
+    private var lastNowPlayingCapabilities: String?
     private var lastNowPlayingUpdate = Date.distantPast
     private var lastNowPlayingRate: Float?
     private var lastNowPlayingDuration: TimeInterval = -1
@@ -1786,6 +1788,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         nowPlayingCommandTargets.removeAll()
         if lastNowPlayingRate != nil { nowPlayingInfoCenter.nowPlayingInfo = nil }
         lastNowPlayingRate = nil
+        lastNowPlayingCapabilities = nil
     }
 
     private func bindNowPlayingToCurrentPlayer() {
@@ -1828,17 +1831,26 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             nowPlayingArtwork = nil
             requestedNowPlayingArtwork = false
         }
-        let available = !hidesDetails && !isLoading && canControl
+        let available = !isLoading && canControl
+        let canStartPlayback = !appIsInBackground || PlaybackPreferences.backgroundEnabled
+        let seekable = available && canSeek
         if !hidesDetails && !requestedNowPlayingArtwork && !isLoading {
             loadNowPlayingArtwork(for: item)
         }
-        updateNowPlayingCommands(available: available)
+        updateNowPlayingCommands(available: available, canStartPlayback: canStartPlayback, seekable: seekable)
 
         let now = Date()
         let rate: Float = isPlaying && !isLoading && !isSeeking ? playbackRate : 0
         let position = currentTime.isFinite ? max(0, currentTime) : 0
         let total = duration.isFinite ? max(0, duration) : 0
-        guard force || privacyChanged || lastNowPlayingRate != rate || lastNowPlayingDuration != total
+        let route = nowPlayingSession == nil ? "shared" : "AVPlayer"
+        let capabilities = "engine=\(currentEngine.rawValue) route=\(route) redacted=\(hidesDetails) durationKnown=\(total > 0) controls=\(available) resume=\(available && canStartPlayback) seek=\(seekable)"
+        let capabilitiesChanged = lastNowPlayingCapabilities != capabilities
+        if capabilitiesChanged {
+            log("Now Playing \(capabilities)")
+            lastNowPlayingCapabilities = capabilities
+        }
+        guard force || capabilitiesChanged || privacyChanged || lastNowPlayingRate != rate || lastNowPlayingDuration != total
                 || abs(position - lastNowPlayingPosition) > 2
                 || (rate != 0 && now.timeIntervalSince(lastNowPlayingUpdate) >= 1) else { return }
 
@@ -1858,12 +1870,20 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 info[MPMediaItemPropertyArtist] = playbackSubtitle
             }
             info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
-            if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
+        }
+        if total > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = total
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = min(position, total)
         }
         nowPlayingInfoCenter.nowPlayingInfo = info
         if shouldActivateSession, let session = nowPlayingSession, !session.isActive {
-            session.becomeActiveIfPossible(completion: nil)
+            let registration = nowPlayingCommandRegistration
+            session.becomeActiveIfPossible { @Sendable [weak self] activated in
+                Task { @MainActor in
+                    guard let self, self.nowPlayingCommandRegistration == registration else { return }
+                    self.log("Now Playing AVPlayer active=\(activated)")
+                }
+            }
         }
     }
 
@@ -1898,7 +1918,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         case play, pause, toggle, seek, skipBackward, skipForward, next
     }
 
-    private func updateNowPlayingCommands(available: Bool) {
+    private func updateNowPlayingCommands(available: Bool, canStartPlayback: Bool, seekable: Bool) {
         let commands = nowPlayingSession?.remoteCommandCenter ?? .shared()
         if nowPlayingCommandTargets.isEmpty {
             let handlers: [(MPRemoteCommand, NowPlayingAction)] = [
@@ -1923,19 +1943,18 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             }
         }
 
-        let seekable = available && canSeek
         let intervals = [NSNumber(value: PlayerGesturePreferences.skipInterval)]
         if commands.skipBackwardCommand.preferredIntervals != intervals {
             commands.skipBackwardCommand.preferredIntervals = intervals
             commands.skipForwardCommand.preferredIntervals = intervals
         }
-        setNowPlayingCommand(commands.playCommand, enabled: available)
+        setNowPlayingCommand(commands.playCommand, enabled: available && canStartPlayback)
         setNowPlayingCommand(commands.pauseCommand, enabled: available)
-        setNowPlayingCommand(commands.togglePlayPauseCommand, enabled: available)
+        setNowPlayingCommand(commands.togglePlayPauseCommand, enabled: available && (isPlaying || canStartPlayback))
         setNowPlayingCommand(commands.changePlaybackPositionCommand, enabled: seekable)
         setNowPlayingCommand(commands.skipBackwardCommand, enabled: seekable)
         setNowPlayingCommand(commands.skipForwardCommand, enabled: seekable)
-        setNowPlayingCommand(commands.nextTrackCommand, enabled: available && hasNext)
+        setNowPlayingCommand(commands.nextTrackCommand, enabled: available && canStartPlayback && hasNext)
     }
 
     private func setNowPlayingCommand(_ command: MPRemoteCommand, enabled: Bool) {
@@ -1943,21 +1962,32 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func handleNowPlayingAction(_ action: NowPlayingAction, position: TimeInterval?, interval: TimeInterval?) {
-        guard let item = currentItem, !hidesNowPlayingDetails(for: item), !isLoading, canControl else { return }
+        guard currentItem != nil, !isLoading, canControl else { return }
+        let canStartPlayback = !appIsInBackground || PlaybackPreferences.backgroundEnabled
         switch action {
         case .play:
-            if !isPlaying && (!appIsInBackground || PlaybackPreferences.backgroundEnabled) { togglePlayback() }
+            if !isPlaying && canStartPlayback { resumeFromNowPlaying() }
         case .pause:
             pause()
         case .toggle:
-            if isPlaying || !appIsInBackground || PlaybackPreferences.backgroundEnabled { togglePlayback() }
+            if isPlaying { pause() }
+            else if canStartPlayback { resumeFromNowPlaying() }
         case .seek:
             if let position { seekManually(to: position) }
         case .skipBackward, .skipForward:
             let seconds = interval ?? PlayerGesturePreferences.skipInterval
             seekManually(to: currentTime + (action == .skipForward ? seconds : -seconds))
         case .next:
-            next()
+            if canStartPlayback { next() }
+        }
+    }
+
+    private func resumeFromNowPlaying() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            togglePlayback()
+        } catch {
+            log("Now Playing 恢复音频会话失败：\(error.localizedDescription)")
         }
     }
 
