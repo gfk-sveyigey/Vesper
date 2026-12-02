@@ -10,7 +10,7 @@ final class PlaybackLiveActivity {
     }
 
     private let logger = Logger(subsystem: "com.aholic.vesper", category: "PlaybackLiveActivity")
-    private var activity: Activity<PlaybackActivityAttributes>?
+    private var activityID: String?
     private var pending: Presentation?
     private var isUpdating = false
     private var didClearPreviousActivities = false
@@ -38,9 +38,10 @@ final class PlaybackLiveActivity {
             guard pending == nil else { return }
         }
 
+        let activity = Activity<PlaybackActivityAttributes>.activities.first { $0.id == activityID }
         guard let state = presentation.content, ActivityAuthorizationInfo().areActivitiesEnabled else {
+            activityID = nil
             if let activity {
-                self.activity = nil
                 await activity.end(nil, dismissalPolicy: .immediate)
             }
             return
@@ -52,11 +53,11 @@ final class PlaybackLiveActivity {
             }
         } else if presentation.canStart {
             do {
-                activity = try Activity.request(
+                activityID = try Activity.request(
                     attributes: PlaybackActivityAttributes(),
                     content: ActivityContent(state: state, staleDate: nil),
                     pushType: nil
-                )
+                ).id
             } catch {
                 logger.error("Unable to start playback Live Activity: \(error.localizedDescription, privacy: .public)")
             }
