@@ -119,9 +119,33 @@ struct AppNavigationView: View {
         .onChange(of: protectionEnabled) { _, _ in library.refreshProtectionScope() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             handleScenePhaseChange(phase)
+            syncPlaybackLiveActivity()
         }
-        .onChange(of: playbackActivityPresentation, initial: true) { _, presentation in
-            playbackLiveActivity.sync(presentation)
+        .onChange(of: playbackActivitySnapshot, initial: true) { _, snapshot in
+            PlaybackActivityIntent.handleAction = { [weak playback] action in
+                guard let playback, let snapshot, playback.currentItem?.id == snapshot.itemID,
+                      !snapshot.hidesTitle, !playback.isLoading else { return }
+                switch action {
+                case "toggle":
+                    guard playback.canControl else { return }
+                    playback.togglePlayback()
+                case "backward", "forward":
+                    guard playback.canSeek else { return }
+                    playback.seekManually(to: playback.currentTime + (action == "forward" ? 10 : -10))
+                default:
+                    break
+                }
+            }
+            syncPlaybackLiveActivity()
+        }
+        .onOpenURL { url in
+            if url == PlaybackActivityAttributes.playerURL {
+                if hasPlayableContent, !appLock.isLocked, appLock.authenticationRequest == nil {
+                    playback.isPresented = true
+                }
+            } else {
+                FileDeliveryRouter.receive(url, origin: "swiftui.open")
+            }
         }
         .task(id: incomingPresentationRequest) { await retryIncomingPresentation() }
         .onChange(of: incomingVideos.batches.map(\.id), initial: true) { _, _ in presentNextIncomingVideo() }
@@ -347,20 +371,55 @@ struct AppNavigationView: View {
 
     private var hasPlayableContent: Bool { playback.currentItem != nil }
 
-    private var playbackActivityPresentation: PlaybackLiveActivity.Presentation {
-        let canStart = scenePhase == .active
-        guard hasPlayableContent, let item = playback.currentItem else {
-            return .init(content: nil, canStart: canStart)
-        }
+    private struct PlaybackActivitySnapshot: Equatable {
+        let itemID: MediaID
+        let title: String
+        let hidesTitle: Bool
+        let isPlaying: Bool
+        let isLoading: Bool
+        let isSeeking: Bool
+        let canControl: Bool
+        let canSeek: Bool
+        let duration: TimeInterval
+        let rate: Double
+    }
+
+    private var playbackActivitySnapshot: PlaybackActivitySnapshot? {
+        guard hasPlayableContent, let item = playback.currentItem else { return nil }
         let hidesTitle = protectionEnabled && (
             protectionScope != "source" || library.protectedSourceIDs.contains(item.id.sourceID)
         )
-        let content = PlaybackActivityAttributes.ContentState(
-            title: hidesTitle ? nil : item.title,
+        return PlaybackActivitySnapshot(
+            itemID: item.id,
+            title: item.title,
+            hidesTitle: hidesTitle,
             isPlaying: playback.isPlaying,
-            isLoading: playback.isLoading
+            isLoading: playback.isLoading,
+            isSeeking: playback.isSeeking,
+            canControl: playback.canControl,
+            canSeek: playback.canSeek,
+            duration: playback.duration.isFinite ? max(0, playback.duration) : 0,
+            rate: playback.playbackRate.isFinite ? max(0, Double(playback.playbackRate)) : 0
         )
-        return .init(content: content, canStart: canStart)
+    }
+
+    private func syncPlaybackLiveActivity() {
+        let content = playbackActivitySnapshot.map { snapshot in
+            let position = playback.currentTime.isFinite ? playback.currentTime : 0
+            let isBusy = snapshot.isLoading || snapshot.isSeeking
+            return PlaybackActivityAttributes.ContentState(
+                title: snapshot.hidesTitle ? nil : snapshot.title,
+                isPlaying: snapshot.isPlaying,
+                isLoading: snapshot.isLoading,
+                canControl: snapshot.canControl && !snapshot.hidesTitle && !snapshot.isLoading,
+                canSeek: snapshot.canSeek && !snapshot.hidesTitle && !snapshot.isLoading,
+                duration: snapshot.duration,
+                position: min(max(0, position), snapshot.duration),
+                rate: snapshot.isPlaying && !isBusy ? snapshot.rate : 0,
+                sampledAt: .now
+            )
+        }
+        playbackLiveActivity.sync(.init(content: content, canStart: scenePhase == .active))
     }
 
     private func handleScenePhaseChange(_ phase: ScenePhase) {

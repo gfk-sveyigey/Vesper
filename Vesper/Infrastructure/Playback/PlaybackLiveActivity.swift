@@ -52,7 +52,7 @@ final class PlaybackLiveActivity {
 
         if let activity, activity.activityState == .active || activity.activityState == .stale {
             if activity.content.state != state {
-                await activity.update(ActivityContent(state: state, staleDate: nil))
+                await activity.update(ActivityContent(state: state, staleDate: nil, relevanceScore: state.isPlaying ? 100 : 0))
             }
             return activity.id
         }
@@ -61,7 +61,7 @@ final class PlaybackLiveActivity {
         do {
             return try Activity.request(
                 attributes: PlaybackActivityAttributes(),
-                content: ActivityContent(state: state, staleDate: nil),
+                content: ActivityContent(state: state, staleDate: nil, relevanceScore: state.isPlaying ? 100 : 0),
                 pushType: nil
             ).id
         } catch {

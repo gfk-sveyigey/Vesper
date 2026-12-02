@@ -45,6 +45,27 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertIn("library.continueWatching(for: source)", media)
         self.assertGreaterEqual(media.count(".id(library.refreshGeneration)"), 2)
 
+    def test_emby_episode_end_reports_completion_before_advancing(self):
+        source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        sync = source.split("private func syncCoreState()", 1)[1]
+        completion = [
+            "currentTime = duration; saveProgress(); recordPlaybackHistory()",
+            "embySession?.update(position: currentTime",
+            "traktReporter.update(",
+            "if state.phase == .ended {\n            embySession?.finish()",
+            "if advanceAfterEpisodeEnd() { return }",
+            "if applySkipMarkers()",
+        ]
+        order = [sync.index(step) for step in completion]
+        self.assertEqual(order, sorted(order))
+
+        advance = source.split("private func advanceAfterEpisodeEnd()", 1)[1].split("private func endEpisodeHandoff", 1)[0]
+        self.assertIn('currentItem.embyItemType == "Episode"', advance)
+        self.assertIn('nextQueueItem.embyItemType == "Episode"', advance)
+        self.assertIn("nextQueueItem.id.sourceID == source.id", advance)
+        self.assertIn("!appIsInBackground || PlaybackPreferences.backgroundEnabled", advance)
+        self.assertIn("playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)", advance)
+
 
 if __name__ == "__main__":
     unittest.main()

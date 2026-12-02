@@ -281,11 +281,12 @@ import Foundation
         self.assertIn('Task { await IncomingVideoReceiver.shared.receiveSharedBatches() }', delivery)
 
     def test_external_document_delivery_uses_swiftui_scene_routing(self):
-        app = (ROOT / 'Vesper/App/VesperApp.swift').read_text()
+        navigation = (ROOT / 'Vesper/Features/Navigation/AppNavigationView.swift').read_text()
         source = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
         delegate = source.split('final class VesperAppDelegate:', 1)[1].split('enum PlayerGestureRegion:', 1)[0]
         file_delivery = (ROOT / 'Vesper/App/VesperFileDelivery.swift').read_text()
-        self.assertIn('.onOpenURL { FileDeliveryRouter.receive($0, origin: "swiftui.open") }', app)
+        self.assertIn('.onOpenURL { url in', navigation)
+        self.assertIn('FileDeliveryRouter.receive(url, origin: "swiftui.open")', navigation)
         self.assertIn('private let fileDelivery = VesperFileDeliveryDelegate()', delegate)
         self.assertIn('fileDelivery.application(application, didFinishLaunchingWithOptions: launchOptions)', delegate)
         self.assertIn('fileDelivery.application(application, open: url, options: options)', delegate)
