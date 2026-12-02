@@ -45,6 +45,26 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertIn("library.continueWatching(for: source)", media)
         self.assertGreaterEqual(media.count(".id(library.refreshGeneration)"), 2)
 
+    def test_outgoing_video_is_recorded_before_source_changes_and_teardown(self):
+        source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        play = source.split("func play(_ item:", 1)[1].split("private func trackPreference", 1)[0]
+        external = source.split("func playExternal(", 1)[1].split("func setCurrentDecoder", 1)[0]
+        load = source.split("private func load(_ item:", 1)[1].split("func togglePlayback", 1)[0]
+        stop = source.split("private func stop(savePlaybackRecord:", 1)[1].split("private func tearDownPlayer", 1)[0]
+        for body, boundary in [(play, "self.source = source"), (external, "externalFile = file"),
+                               (stop, "tearDownPlayer(")]:
+            self.assertLess(body.index("recordPlaybackHistory(finalizing: true)"), body.index(boundary))
+        self.assertLess(load.index("recordPlaybackHistory(finalizing: currentItem?.id != item.id)"),
+                        load.index("tearDownPlayer("))
+
+    def test_skipping_credits_marks_current_video_before_either_transition(self):
+        source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        skip = source.split("if EmbySkipSettings.outroEnabled, !skippedCredits", 1)[1]
+        self.assertLess(skip.index("recordPlaybackHistory(skippingCredits: true)"), skip.index("if hasNext"))
+        record = source.split("private func recordPlaybackHistory(", 1)[1].split("private func saveProgress", 1)[0]
+        self.assertIn("currentTime >= duration * 0.9", record)
+        self.assertIn("priorPlayed || reachedWatchedThreshold || skippingCredits", record)
+
     def test_emby_episode_end_reports_completion_before_advancing(self):
         source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         sync = source.split("private func syncCoreState()", 1)[1]

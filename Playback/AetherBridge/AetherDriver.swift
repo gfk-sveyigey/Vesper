@@ -20,6 +20,7 @@ internal import AetherEngine
     private weak var pipSampleLayer: AVSampleBufferDisplayLayer?
     public var restoreUI: ((@escaping (Bool) -> Void) -> Void)?
     public var view: UIView { surface }
+    public var nowPlayingAVPlayer: AVPlayer? { engine?.currentAVPlayer }
     public init() {}
 
     /// Process-wide sink: do not capture a driver or reinstall for every load.
