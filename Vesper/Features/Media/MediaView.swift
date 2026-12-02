@@ -1313,7 +1313,7 @@ struct DeviceMediaBrowserPreferences: DynamicProperty {
         Menu { sortMenuItems } label: {
             Image(systemName: "arrow.up.arrow.down")
                 .font(iconSize.map { .system(size: $0, weight: .medium) })
-                .frame(width: iconSize == nil ? nil : 44, height: iconSize == nil ? nil : 44)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

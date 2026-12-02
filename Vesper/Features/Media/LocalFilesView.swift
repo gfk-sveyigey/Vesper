@@ -70,8 +70,7 @@ struct LocalFilesView<SourceMenu: View>: View {
                                         .font(source.kind == .local ? nil : .system(
                                             size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium
                                         ))
-                                        .frame(width: source.kind == .local ? nil : 44,
-                                               height: source.kind == .local ? nil : 44)
+                                        .frame(width: 44, height: 44)
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)

@@ -93,7 +93,7 @@ class TabHeaderNavigationTests(unittest.TestCase):
         folder_toolbar = local.split('} else {\n                ScrollView', 1)[1].split('\n                    }\n                }\n            }', 1)[0]
         self.assertIn('iconSize: source.kind == .local ? nil : CGFloat(layout[.mediaToolbarIconSize])', folder_toolbar)
         self.assertIn('.font(source.kind == .local ? nil : .system(', folder_toolbar)
-        self.assertIn('width: source.kind == .local ? nil : 44', folder_toolbar)
+        self.assertIn('.frame(width: 44, height: 44)', folder_toolbar)
         self.assertIn('.buttonStyle(.plain)', folder_toolbar)
         self.assertIn('.glassEffect(.regular.interactive(), in: .circle)', folder_toolbar)
         self.assertIn('ToolbarItem(placement: .topBarTrailing)', folder_toolbar)
