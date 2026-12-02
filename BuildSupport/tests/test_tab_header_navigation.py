@@ -89,15 +89,13 @@ class TabHeaderNavigationTests(unittest.TestCase):
         self.assertNotIn('.frame(width: isExpanded', media_actions)
         self.assertNotIn('.opacity(isExpanded', media_actions)
         self.assertIn('deviceBrowser.layoutMenuItems', local)
-        self.assertIn('deviceBrowser.sortMenuButton', local)
-        folder_toolbar = local.split('} else {\n                ScrollView', 1)[1].split('\n                    }\n                }\n            }', 1)[0]
-        self.assertIn('iconSize: source.kind == .local ? nil : CGFloat(layout[.mediaToolbarIconSize])', folder_toolbar)
-        self.assertIn('.font(source.kind == .local ? nil : .system(', folder_toolbar)
-        self.assertIn('.frame(width: 44, height: 44)', folder_toolbar)
-        self.assertIn('.buttonStyle(.plain)', folder_toolbar)
-        self.assertIn('.glassEffect(.regular.interactive(), in: .circle)', folder_toolbar)
-        self.assertIn('ToolbarItem(placement: .topBarTrailing)', folder_toolbar)
-        self.assertIn('.sharedBackgroundVisibility(.hidden)', folder_toolbar)
+        folder_toolbar = local.split('.vesperNavigationStyle(.inline)', 1)[1].split('\n            }', 1)[0]
+        self.assertIn('deviceBrowser.sortMenuItems', folder_toolbar)
+        self.assertEqual(folder_toolbar.count('ToolbarItem(placement: .topBarTrailing)'), 2)
+        self.assertIn('ToolbarSpacer(.fixed, placement: .topBarTrailing)', folder_toolbar)
+        self.assertNotIn('.font(', folder_toolbar)
+        self.assertNotIn('.frame(', folder_toolbar)
+        self.assertNotIn('.glassEffect(', folder_toolbar)
         self.assertIn('device.browser.photos.sort', media)
         self.assertIn('device.browser.sort', media)
         self.assertIn('private struct DeviceMediaContextMenu', media)
@@ -112,12 +110,12 @@ class TabHeaderNavigationTests(unittest.TestCase):
         media = (ROOT / 'Media/MediaView.swift').read_text()
         source_menu = media.split('private func mediaSourceMenu', 1)[1].split('private func localImportButton', 1)[0]
         selector = media.split('private func sourceMenuButton(iconSize:', 1)[1].split('private func deviceMedia', 1)[0]
-        sort_button = media.split('func sortMenuButton(iconSize: CGFloat?)', 1)[1].split('func sorted<', 1)[0]
+        sort_button = media.split('func sortMenuButton(iconSize: CGFloat)', 1)[1].split('func sorted<', 1)[0]
         self.assertIn('font(.system(size: CGFloat(layout[.mediaToolbarIconSize])', source_menu)
         self.assertIn('sourceMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))', source_menu)
         self.assertIn('sourceMenuIcon(source, size: 40, inMenu: false)', selector)
         self.assertIn('font(.system(size: iconSize, weight: .medium))', selector)
-        self.assertIn('.font(iconSize.map { .system(size: $0, weight: .medium) })', sort_button)
+        self.assertIn('.font(.system(size: iconSize, weight: .medium))', sort_button)
         settings = (ROOT / 'Settings/DebugSettingsView.swift').read_text()
         self.assertIn('DebugSettingsSection(title: "媒体页工具栏")', settings)
         self.assertIn('layoutStepper(.mediaToolbarIconSize)', settings)

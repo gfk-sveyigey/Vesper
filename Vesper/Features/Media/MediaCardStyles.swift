@@ -42,13 +42,17 @@ struct MediaArtworkBorder: ViewModifier {
     let cornerRadius: CGFloat
     var isSelected = false
 
+    static func color(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
+    }
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
-        let stroke = colorScheme == .dark ? Color.white : Color.black
+        let stroke = isSelected ? Color.accentColor.opacity(0.5) : Self.color(for: colorScheme)
         content
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder((isSelected ? Color.accentColor : stroke).opacity(0.5), lineWidth: 1)
+                shape.strokeBorder(stroke, lineWidth: 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

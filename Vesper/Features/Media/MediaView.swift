@@ -1309,10 +1309,10 @@ struct DeviceMediaBrowserPreferences: DynamicProperty {
         }
     }
 
-    func sortMenuButton(iconSize: CGFloat?) -> some View {
+    func sortMenuButton(iconSize: CGFloat) -> some View {
         Menu { sortMenuItems } label: {
             Image(systemName: "arrow.up.arrow.down")
-                .font(iconSize.map { .system(size: $0, weight: .medium) })
+                .font(.system(size: iconSize, weight: .medium))
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }

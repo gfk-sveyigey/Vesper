@@ -14,7 +14,6 @@ struct EmbyEpisodeCard: View {
     let setPlayed: (Bool) -> Void
 
     @EnvironmentObject private var playback: PlaybackSession
-    @Environment(\.colorScheme) private var colorScheme
 
     private var artworkKey: String {
         "\(AppCacheStore.embyArtworkKey(for: episode.item, source: source))|landscape"
@@ -43,7 +42,6 @@ struct EmbyEpisodeCard: View {
                 fixedImageHeight: height,
                 artworkContentMode: .fitTop,
                 imageCornerRadius: 16,
-                borderColor: (colorScheme == .dark ? Color.white : Color.black).opacity(0.5),
                 borderWidth: 1,
                 artworkTreatment: .episodeArtwork,
                 overlayTrailingInset: 10,

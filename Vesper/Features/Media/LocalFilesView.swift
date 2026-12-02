@@ -55,31 +55,24 @@ struct LocalFilesView<SourceMenu: View>: View {
                     .vesperNavigationStyle(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            HStack(spacing: 8) {
-                                if source.kind == .local || source.kind == .photos {
-                                    deviceBrowser.sortMenuButton(
-                                        iconSize: source.kind == .local ? nil : CGFloat(layout[.mediaToolbarIconSize])
-                                    )
-                                }
-                                Menu {
-                                    Section { deviceBrowser.layoutMenuItems }
-                                    Button("新建文件夹", systemImage: "folder.badge.plus", action: createFolder)
-                                        .disabled(busy)
-                                } label: {
-                                    Image(systemName: "ellipsis")
-                                        .font(source.kind == .local ? nil : .system(
-                                            size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium
-                                        ))
-                                        .frame(width: 44, height: 44)
-                                        .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.primary)
-                                .glassEffect(.regular.interactive(), in: .circle)
-                                .accessibilityLabel("更多操作")
+                            Menu {
+                                deviceBrowser.sortMenuItems
+                            } label: {
+                                Image(systemName: "arrow.up.arrow.down")
                             }
+                            .accessibilityLabel("排序方式")
                         }
-                        .sharedBackgroundVisibility(.hidden)
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                Section { deviceBrowser.layoutMenuItems }
+                                Button("新建文件夹", systemImage: "folder.badge.plus", action: createFolder)
+                                    .disabled(busy)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .accessibilityLabel("更多操作")
+                        }
                     }
             }
         }

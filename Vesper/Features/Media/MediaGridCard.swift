@@ -276,7 +276,7 @@ struct MediaGridCardStyle {
     var backgroundCornerRadius: CGFloat = 16
     var borderColor: Color? = nil
     var borderWidth: CGFloat = 0
-    var selectedBorderColor: Color = .accentColor
+    var selectedBorderColor: Color = .accentColor.opacity(0.5)
     var detailsSpacing: CGFloat = 6
     var artworkTreatment: MediaGridCardArtworkTreatment = .none
     var overlayTrailingInset: CGFloat = 8
@@ -481,7 +481,7 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
 
     private var artworkBorderColor: Color {
         if isSelected { return style.selectedBorderColor }
-        return style.borderColor ?? (colorScheme == .dark ? Color.white : Color.black).opacity(0.5)
+        return style.borderColor ?? MediaArtworkBorder.color(for: colorScheme)
     }
 
     private var configuredStatusMaterial: Material {
