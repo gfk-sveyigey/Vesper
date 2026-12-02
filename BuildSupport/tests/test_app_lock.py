@@ -43,7 +43,7 @@ class AppLockTests(unittest.TestCase):
         self.assertIn("error.code == .biometryLockout", lock)
         self.assertIn("return Self.biometricType(for: context.biometryType)", lock)
         self.assertIn("appLock.biometricType != .none", settings)
-        self.assertIn('if appLock.authenticationRequest != .appUnlock {', settings)
+        self.assertIn('if appLock.authenticationRequest != .appUnlock || appLock.canCancelPlaybackReauthentication {', settings)
         self.assertNotIn('appLock.authenticationRequest != .settingsAccess {', settings)
         self.assertIn('case .resetPassword: "输入旧密码以重置"', settings)
         self.assertIn("if failures >= 2 { showPassword = true }", settings)

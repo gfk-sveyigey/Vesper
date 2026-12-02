@@ -147,7 +147,7 @@ struct AppLockScreen: View {
                 }
                 .disabled(isAuthenticating)
             }
-            if appLock.authenticationRequest != .appUnlock {
+            if appLock.authenticationRequest != .appUnlock || appLock.canCancelPlaybackReauthentication {
                 Button("取消", systemImage: "xmark") { appLock.cancelAuthentication() }
             }
         }
@@ -196,6 +196,7 @@ struct AppLockScreen: View {
         else {
             pin = ""
             errorMessage = VesperLocalization.string("密码错误，请重试。")
+            appLock.reportAuthenticationFailure()
         }
     }
 
@@ -227,6 +228,7 @@ struct AppLockScreen: View {
         case .passwordFallback:
             showPassword = true
         case .failure:
+            appLock.reportAuthenticationFailure()
             failures += 1
             if failures >= 2 { showPassword = true }
         }

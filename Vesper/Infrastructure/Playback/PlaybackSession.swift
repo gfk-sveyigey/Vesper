@@ -142,6 +142,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var appliedBackgroundPolicy = ""
     private var restorePiPCompletion: ((Bool) -> Void)?
     private var restoringPiP = false
+    // Both AVKit and SwiftVLC ask before the app scene necessarily becomes active.
+    var requiresSourceAuthenticationForPiPRestoration: ((UUID) -> Bool)?
+    @Published private(set) var awaitingSourceAuthentication = false
+    @Published private(set) var hasDeferredProtectedPlayerRestoration = false
     private var replacingPictureInPictureItem = false
     private var pendingSeek: (time: TimeInterval, resume: Bool, fast: Bool)?
     private var seekInFlight = false
@@ -188,9 +192,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         core.restoreUI = { [weak self] completion in
             guard let self else { completion(false); return }
-            self.restoringPiP = true
-            if self.isPresented { completion(true) }
-            else { self.restorePiPCompletion = completion; self.isPresented = true }
+            self.restorePictureInPictureInterface(completion)
         }
     }
 
@@ -229,7 +231,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     var queueSource: MediaSource? { source }
 
     private var nextQueueItem: MediaItem? {
-        guard let currentItem, let index = queue.firstIndex(where: { $0.id == currentItem.id }),
+        guard !awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration,
+              let currentItem, let index = queue.firstIndex(where: { $0.id == currentItem.id }),
               index + 1 < queue.count else { return nil }
         return queue[index + 1]
     }
@@ -466,7 +469,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.generation == token else { return }
-                if replacesInPictureInPicture { self.isPresented = true }
+                if replacesInPictureInPicture && !self.awaitingSourceAuthentication { self.isPresented = true }
                 self.tearDownPlayer()
                 self.isLoading = false
                 if let requested = self.requestedDecoder {
@@ -678,7 +681,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             return
         }
         restoreVideoContentMode()
-        if !restoringPiP && !isPresented && !(appIsInBackground && PlaybackPreferences.backgroundEnabled && PlaybackPreferences.backgroundMode == "audio") { pause() }
+        if shouldPauseAfterPictureInPicture { pause() }
         restoringPiP = false
     }
 
@@ -693,9 +696,40 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         guard controller === pipController else { completionHandler(false); return }
+        restorePictureInPictureInterface(completionHandler)
+    }
+
+    private func restorePictureInPictureInterface(_ completion: @escaping (Bool) -> Void) {
+        guard let currentItem else { completion(false); return }
+        if awaitingSourceAuthentication || requiresSourceAuthenticationForPiPRestoration?(currentItem.id.sourceID) == true {
+            hasDeferredProtectedPlayerRestoration = true
+            // Do not hold AVKit's restoration callback for the duration of a password prompt.
+            completion(false)
+            return
+        }
         restoringPiP = true
-        if isPresented { completionHandler(true) }
-        else { restorePiPCompletion = completionHandler; isPresented = true }
+        if isPresented { completion(true) }
+        else { restorePiPCompletion = completion; isPresented = true }
+    }
+
+    func beginSourceAuthentication() {
+        awaitingSourceAuthentication = true
+        isPresented = false
+        cancelNextPreparation()
+        updateNowPlaying()
+    }
+
+    func finishSourceAuthentication() {
+        let openPlayer = hasDeferredProtectedPlayerRestoration
+        hasDeferredProtectedPlayerRestoration = false
+        awaitingSourceAuthentication = false
+        if openPlayer, currentItem != nil { isPresented = true }
+        updateNowPlaying()
+    }
+
+    private var shouldPauseAfterPictureInPicture: Bool {
+        !awaitingSourceAuthentication && !hasDeferredProtectedPlayerRestoration && !restoringPiP && !isPresented
+            && !(appIsInBackground && PlaybackPreferences.backgroundEnabled && PlaybackPreferences.backgroundMode == "audio")
     }
 
     private var backgroundPolicyID: String {
@@ -758,6 +792,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             appIsInBackground = false
             appIsInactive = false
             pruneUnavailableHistory()
+            guard !awaitingSourceAuthentication else { return }
             if restoreReleasedAetherSession(resume: false) { return }
             if isPictureInPictureActive { isPresented = false }
             else if core.driver != nil {
@@ -775,7 +810,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     /// the current resource at its last position, keeping Aether as the preferred engine.
     @discardableResult
     private func restoreReleasedAetherSession(resume: Bool) -> Bool {
-        guard !appIsInBackground, !appIsInactive, !core.isTransitioning, !isLoading,
+        guard !awaitingSourceAuthentication, !appIsInBackground, !appIsInactive, !core.isTransitioning, !isLoading,
               core.engineID == .aether, let item = currentItem,
               core.snapshot.requiresForegroundReload else { return false }
         let position = currentTime.isFinite ? max(0, currentTime) : 0
@@ -1476,7 +1511,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     /// Automatic actions never run while scrubbing, paused, loading or on a non-Emby source.
     private func applySkipMarkers() -> Bool {
-        guard source?.kind == .emby, isPlaying, !isLoading, !isSeeking, !seekInFlight, duration > 0 else { return false }
+        guard !awaitingSourceAuthentication, source?.kind == .emby, isPlaying, !isLoading,
+              !isSeeking, !seekInFlight, duration > 0 else { return false }
         if EmbySkipSettings.introEnabled, canSeek,
            let interval = skipMarkers.intros.first(where: { currentTime >= $0.start && currentTime < $0.end && !skippedIntroEnds.contains($0.end) }),
            interval.end < duration {
@@ -1506,7 +1542,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     private func prepareNextEpisodeIfNeeded() {
         if UserDefaults.standard.bool(forKey: EmbySkipSettings.bodyPreloadKey), skipLookupTask != nil { return }
-        guard isPlaying, !isLoading, !isSeeking, currentEngine == .aether,
+        guard !awaitingSourceAuthentication, isPlaying, !isLoading, !isSeeking, currentEngine == .aether,
               duration > 0, currentTime >= nextEpisodePreloadPosition,
               let source, source.kind == .emby, let item = currentItem, item.embyItemType == "Episode",
               let index = queue.firstIndex(where: { $0.id == item.id }), index + 1 < queue.count,
@@ -1662,6 +1698,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         endEpisodeHandoff()
         tearDownPlayer(reportStop: savePlaybackRecord)
         currentItem = nil
+        awaitingSourceAuthentication = false
+        hasDeferredProtectedPlayerRestoration = false
         resetNowPlaying(releaseSession: true)
         source = nil
         externalFile = nil
@@ -2021,7 +2059,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         let loading = core.isTransitioning || state.phase == .loading
         if replacingPictureInPictureItem && !core.isTransitioning {
             replacingPictureInPictureItem = false
-            if !state.pipActive { isPresented = true }
+            if !state.pipActive && !awaitingSourceAuthentication { isPresented = true }
         }
         if isLoading != loading { isLoading = loading }
         let playing = state.phase == .playing
@@ -2057,7 +2095,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if state.phase == .ended {
             embySession?.finish()
             if advanceAfterEpisodeEnd() { return }
-            if currentItem?.embyItemType == "Episode", !hasNext {
+            if awaitingSourceAuthentication || (currentItem?.embyItemType == "Episode" && !hasNext) {
                 stop()
                 return
             }
@@ -2074,7 +2112,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             previouslyActivePiP = state.pipActive
             isPictureInPictureActive = state.pipActive
             if state.pipActive { isPresented = false }
-            else if !restoringPiP && !isPresented && !(appIsInBackground && PlaybackPreferences.backgroundEnabled && PlaybackPreferences.backgroundMode == "audio") { pause() }
+            else if shouldPauseAfterPictureInPicture { pause() }
         }
         restoreProgressIfNeeded()
         if Date().timeIntervalSince(lastProgressSave) >= 5 && !isSeeking { saveProgress() }

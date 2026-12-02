@@ -221,7 +221,8 @@ import Foundation
 
     def test_presentation_guards(self):
         source = (ROOT / 'Vesper/Features/Navigation/AppNavigationView.swift').read_text()
-        self.assertIn('guard scenePhase == .active, videoPickerDismissed', source)
+        self.assertIn('guard scenePhase == .active, appLock.authenticationRequest == nil,', source)
+        self.assertIn('videoPickerDismissed, !incomingVideos.isSelectingVideo', source)
         self.assertIn('.onChange(of: scenePhase, initial: true)', source)
         self.assertIn('.onChange(of: incomingVideos.batches.map(\\.id), initial: true)', source)
         self.assertIn('.onChange(of: incomingVideos.nonVideoCount, initial: true)', source)

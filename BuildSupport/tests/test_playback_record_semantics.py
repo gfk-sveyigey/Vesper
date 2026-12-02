@@ -74,7 +74,7 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
             "traktReporter.update(",
             "if state.phase == .ended {\n            embySession?.finish()",
             "if advanceAfterEpisodeEnd() { return }",
-            'if currentItem?.embyItemType == "Episode", !hasNext {\n                stop()\n                return',
+            'if awaitingSourceAuthentication || (currentItem?.embyItemType == "Episode" && !hasNext) {\n                stop()\n                return',
             "if applySkipMarkers()",
         ]
         order = [sync.index(step) for step in completion]

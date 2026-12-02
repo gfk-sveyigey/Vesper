@@ -84,6 +84,11 @@ struct AppNavigationView: View {
             if appLock.authenticationRequest != nil, !playback.isPresented {
                 AppLockScreen()
                     .environmentObject(appLock)
+                    .background {
+                        if playback.awaitingSourceAuthentication {
+                            Color(uiColor: .systemBackground).ignoresSafeArea()
+                        }
+                    }
                     .transition(.identity)
                     .transaction { $0.disablesAnimations = true; $0.animation = nil }
                     .zIndex(100)
@@ -107,7 +112,6 @@ struct AppNavigationView: View {
         }
         .onChange(of: library.isPrivacyModeEnabled) { _, enabled in
             guard !enabled else { return }
-            stopProtectedSourcePlayback()
             // Discard detail/search routes that may retain a protected source.
             mediaPath = NavigationPath()
             sourcesPath = NavigationPath()
@@ -120,7 +124,21 @@ struct AppNavigationView: View {
             playback.updateNowPlayingProtectedSources(sourceIDs)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            playback.requiresSourceAuthenticationForPiPRestoration = { [weak library = library, weak appLock = appLock] sourceID in
+                guard let library, let appLock else { return false }
+                return appLock.protectsSources && library.isPrivacyModeEnabled
+                    && library.protectedSourceIDs.contains(sourceID) && appLock.backgroundGraceExpired
+            }
             handleScenePhaseChange(phase)
+        }
+        .onChange(of: playback.hasDeferredProtectedPlayerRestoration) { _, deferred in
+            if deferred, scenePhase == .active, !playback.awaitingSourceAuthentication,
+               hasProtectedPlayback, library.isPrivacyModeEnabled {
+                beginProtectedPlaybackReauthentication()
+            }
+        }
+        .onChange(of: appLock.authenticationRequest) { _, request in
+            if request == nil { presentNextIncomingVideo() }
         }
         .onOpenURL { url in
             FileDeliveryRouter.receive(url, origin: "swiftui.open")
@@ -364,10 +382,36 @@ struct AppNavigationView: View {
     private func updateAppLock(for phase: ScenePhase) {
         if phase == .active, appLock.protectsSources, library.isPrivacyModeEnabled,
            appLock.backgroundGraceExpired {
-            stopProtectedSourcePlayback()
-            library.setPrivacyMode(false)
+            if hasProtectedPlayback && (playback.isPictureInPictureActive || playback.hasDeferredProtectedPlayerRestoration) {
+                beginProtectedPlaybackReauthentication()
+            } else {
+                stopProtectedSourcePlayback()
+                library.setPrivacyMode(false)
+            }
         }
         appLock.sceneChanged(phase)
+    }
+
+    private var hasProtectedPlayback: Bool {
+        guard let item = playback.currentItem else { return false }
+        return appLock.protectsSources && library.protectedSourceIDs.contains(item.id.sourceID)
+    }
+
+    private func beginProtectedPlaybackReauthentication() {
+        let previousSourceID = library.selectedID
+        playback.beginSourceAuthentication()
+        library.setPrivacyMode(false)
+        appLock.reauthenticateProtectedPlayback(onSuccess: { [weak library = library, weak playback = playback] in
+            guard let library, let playback else { return }
+            library.setPrivacyMode(true)
+            if let previousSourceID, library.selectedID != previousSourceID {
+                library.select(previousSourceID)
+            }
+            library.testProtectedRouteLatencies()
+            playback.finishSourceAuthentication()
+        }, onFailure: { [weak playback = playback] in
+            playback?.stop()
+        })
     }
 
     private func stopProtectedSourcePlayback() {
@@ -378,13 +422,15 @@ struct AppNavigationView: View {
     }
 
     private var shouldShowMiniPlayer: Bool {
-        miniPlayerEnabled && (miniPlayerAlwaysVisible || hasPlayableContent)
+        !playback.awaitingSourceAuthentication && !playback.hasDeferredProtectedPlayerRestoration
+            && miniPlayerEnabled && (miniPlayerAlwaysVisible || hasPlayableContent)
     }
 
     private func presentNextIncomingVideo() {
         startNextAutomaticImport()
 
-        guard scenePhase == .active, videoPickerDismissed, !incomingVideos.isSelectingVideo,
+        guard scenePhase == .active, appLock.authenticationRequest == nil,
+              videoPickerDismissed, !incomingVideos.isSelectingVideo,
               previewBatch == nil, !isShowingImportNotice, !isSavingIncomingBatch,
               playAfterPreviewDismiss == nil else { return }
         let batch = incomingVideos.batches.first
@@ -457,14 +503,14 @@ struct AppNavigationView: View {
     /// sheets owned by child pages, whose dismissal the root cannot observe.
     private func retryIncomingPresentation() async {
         startNextAutomaticImport()
-        guard scenePhase == .active else { return }
+        guard scenePhase == .active, appLock.authenticationRequest == nil else { return }
         if let reserved = previewBatch,
            incomingVideos.batches.contains(where: { $0.id == reserved.id }) {
             // onAppear normally acknowledges immediately. If SwiftUI rejected
             // the request because another presenter won the race, release the
             // reservation and retry without removing the queued file.
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            guard scenePhase == .active, previewBatch?.id == reserved.id,
+            guard scenePhase == .active, appLock.authenticationRequest == nil, previewBatch?.id == reserved.id,
                   incomingVideos.batches.contains(where: { $0.id == reserved.id }) else { return }
             FileDeliveryLog.write("导入面板尚未显示，保留文件并等待重新展示")
             previewBatch = nil
@@ -478,6 +524,7 @@ struct AppNavigationView: View {
               videoPickerDismissed else { return }
         guard !playback.isPresented else { return }
         while !Task.isCancelled,
+              appLock.authenticationRequest == nil,
               !incomingVideos.batches.isEmpty || !pendingImportFailures.isEmpty
                 || incomingVideos.nonVideoCount > acknowledgedNonVideoCount {
             presentNextIncomingVideo()

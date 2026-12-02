@@ -53,8 +53,16 @@ class SourcePrivacyModeTests(unittest.TestCase):
         update_lock = scene_change.split("private func updateAppLock", 1)[1]
         self.assertIn("if phase == .active, appLock.protectsSources, library.isPrivacyModeEnabled,", update_lock)
         self.assertIn("appLock.backgroundGraceExpired", update_lock)
+        self.assertIn("playback.isPictureInPictureActive || playback.hasDeferredProtectedPlayerRestoration", update_lock)
+        self.assertIn("beginProtectedPlaybackReauthentication()", update_lock)
         self.assertLess(update_lock.index("stopProtectedSourcePlayback()"), update_lock.index("library.setPrivacyMode(false)"))
         self.assertLess(update_lock.index("library.setPrivacyMode(false)"), update_lock.index("appLock.sceneChanged(phase)"))
+        reauth = update_lock.split("private func beginProtectedPlaybackReauthentication", 1)[1]
+        self.assertLess(reauth.index("playback.beginSourceAuthentication()"), reauth.index("library.setPrivacyMode(false)"))
+        self.assertLess(reauth.index("library.setPrivacyMode(true)"), reauth.index("playback.finishSourceAuthentication()"))
+        self.assertIn("playback?.stop()", reauth.split("onFailure:", 1)[1])
+        privacy_change = navigation.split(".onChange(of: library.isPrivacyModeEnabled)", 1)[1].split(".onChange", 1)[0]
+        self.assertNotIn("stopProtectedSourcePlayback()", privacy_change)
         grace = lock.split("var backgroundGraceExpired: Bool", 1)[1].split("private static var", 1)[0]
         self.assertIn("guard let lastBackgroundDate else { return false }", grace)
         self.assertIn("Self.timeoutKey", grace)
@@ -68,6 +76,26 @@ class SourcePrivacyModeTests(unittest.TestCase):
         self.assertIn('await appLock.authenticateBiometrically(reason: biometricReason)', screen)
         self.assertIn('failures >= 2', screen)
         self.assertIn('biometricType != .none', screen)
+
+    def test_both_pip_backends_defer_restoration_and_next_episode(self):
+        playback = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        self.assertIn("self.restorePictureInPictureInterface(completion)", playback)
+        self.assertIn("restorePictureInPictureInterface(completionHandler)", playback)
+        restore = playback.split("private func restorePictureInPictureInterface", 1)[1].split("func beginSourceAuthentication", 1)[0]
+        self.assertLess(restore.index("hasDeferredProtectedPlayerRestoration = true"), restore.index("restoringPiP = true"))
+        self.assertIn("completion(false)", restore.split("hasDeferredProtectedPlayerRestoration = true", 1)[1])
+        next_item = playback.split("private var nextQueueItem", 1)[1].split("var hasNext", 1)[0]
+        self.assertIn("!awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration", next_item)
+
+    def test_combined_unlock_uses_one_request_without_unlocking_on_failure(self):
+        lock = (ROOT / "Vesper/Infrastructure/Security/AppLock.swift").read_text()
+        reauth = lock.split("func reauthenticateProtectedPlayback", 1)[1].split("func reportAuthenticationFailure", 1)[0]
+        self.assertIn('scope == "both" && !Self.isSystemAuthenticationEnabled', reauth)
+        self.assertIn("? .appUnlock : .sourcePrivacy", reauth)
+        self.assertEqual(reauth.count("requestAuthentication(purpose)"), 1)
+        cancel = lock.split("func cancelAuthentication", 1)[1].split("func setPassword", 1)[0]
+        self.assertLess(cancel.index("reportAuthenticationFailure()"), cancel.index("guard authenticationRequest != .appUnlock else"))
+        self.assertNotIn("didUnlock()", cancel)
 
 
 
