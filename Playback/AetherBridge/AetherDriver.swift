@@ -187,9 +187,6 @@ internal import AetherEngine
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
     public func load(url: URL, configuration: EngineConfiguration) async throws {
-        localPreview = url.isFileURL ? FrameExtractor(url: url) : nil
-        measuresNetworkInput = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-        downloadSessionID = UUID().uuidString
         let engine = try AetherEngine()
         self.engine = engine
         engine.deactivatesAudioSessionOnStop = false
@@ -198,6 +195,25 @@ internal import AetherEngine
         // pipelines still use the existing foreground/error recovery paths.
         engine.retainsVideoPipelineWhenBackgrounded = true
         engine.bind(view: surface)
+        try await load(url: url, configuration: configuration, on: engine)
+    }
+
+    public var canReplaceMediaInPictureInPicture: Bool {
+        pip?.isPictureInPictureActive == true && pipLayer != nil && pipLayer === engine?.nativePlayerLayer
+    }
+
+    public func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws {
+        guard let engine else { throw PlaybackCoreError.failed("画中画播放器已关闭。") }
+        engine.prepareForItemReplacement()
+        try await load(url: url, configuration: configuration, on: engine)
+    }
+
+    private func load(url: URL, configuration: EngineConfiguration, on engine: AetherEngine) async throws {
+        await localPreview?.shutdown()
+        try Task.checkCancellation()
+        localPreview = url.isFileURL ? FrameExtractor(url: url) : nil
+        measuresNetworkInput = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        downloadSessionID = UUID().uuidString
         self.configuration = configuration
         lastUsableSnapshot = nil
         configure(configuration)

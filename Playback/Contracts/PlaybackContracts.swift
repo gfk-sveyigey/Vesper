@@ -163,8 +163,10 @@ public struct EngineExternalSubtitle: Sendable {
     /// Changes when the video output advances; nil when the driver cannot report it.
     var renderedFrameMarker: Double? { get }
     var nativePiPController: AVPictureInPictureController? { get }
+    var canReplaceMediaInPictureInPicture: Bool { get }
     var restoreUI: ((@escaping (Bool) -> Void) -> Void)? { get set }
     func load(url: URL, configuration: EngineConfiguration) async throws
+    func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws
     func play() throws
     func pause()
     func seek(to seconds: Double) async throws
@@ -180,6 +182,10 @@ public struct EngineExternalSubtitle: Sendable {
     func stopPiP()
 }
 extension PlaybackDriver {
+    public var canReplaceMediaInPictureInPicture: Bool { false }
+    public func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws {
+        throw PlaybackCoreError.failed("当前播放引擎不支持在画中画中替换视频。")
+    }
     public var diagnosticMetrics: [EngineDiagnosticMetric] { [] }
     public var downloadSample: EngineDownloadSample? { nil }
     public var mediaInformation: MediaProbe? { nil }

@@ -1595,7 +1595,8 @@ private struct EmbySeriesBrowserView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
-                                         showsEmbyFacts: true, openEmbyDetails: { openDetail(route) }) { EmptyView() })
+                                         showsEmbyFacts: true, showsSeriesSeasonFacts: scope == .titles,
+                                         openEmbyDetails: { openDetail(route) }) { EmptyView() })
             .onAppear {
                 if didLoadFirstPage, index >= items.count - 5, errorMessage == nil {
                     Task { await loadPage() }

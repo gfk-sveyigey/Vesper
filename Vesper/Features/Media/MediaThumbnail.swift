@@ -469,6 +469,7 @@ struct MediaThumbnailMenu<Actions: View>: ViewModifier {
     var artworkItem: MediaItem? = nil
     var previewTitle: String? = nil
     var showsEmbyFacts = false
+    var showsSeriesSeasonFacts = false
     var openEmbyDetails: (() -> Void)? = nil
     @ViewBuilder let actions: () -> Actions
     @State private var shareResource: ResolvedPlaybackResource?
@@ -548,7 +549,8 @@ struct MediaThumbnailMenu<Actions: View>: ViewModifier {
             } preview: {
                 MediaThumbnailPreview(source: source, item: item, historyEntry: historyEntry,
                                       artworkItem: artworkItem, previewTitle: previewTitle,
-                                      showsEmbyFacts: showsEmbyFacts)
+                                      showsEmbyFacts: showsEmbyFacts,
+                                      seriesFactsPlayback: showsSeriesSeasonFacts ? playback : nil)
             }
             .sheet(isPresented: $showingShare, onDismiss: {
                 shareResource?.release()
@@ -616,8 +618,10 @@ struct MediaThumbnailPreview: View {
     var showsEmbyFacts = false
     var usesLandscapeArtwork = false
     var serverResume: EmbyResumeEntry? = nil
+    var seriesFactsPlayback: PlaybackSession? = nil
     @AppStorage("language.code") private var languageCode = "system"
     @State private var duration: Double = 0
+    @State private var seasonFacts: [String] = []
     private var displayName: String {
         previewTitle ?? (VideoImporter.isVideoType(URL(fileURLWithPath: item.title)) ? (item.title as NSString).deletingPathExtension : item.title)
     }
@@ -651,7 +655,7 @@ struct MediaThumbnailPreview: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 } else if showsEmbyFacts {
-                    EmbyPreviewFacts(item: item)
+                    EmbyPreviewFacts(item: item, seasonFacts: seasonFacts)
                 } else if duration > 0 {
                     Text(verbatim: mediaTimeLabel(duration))
                         .font(.subheadline)
@@ -662,8 +666,20 @@ struct MediaThumbnailPreview: View {
         .padding(14)
         .frame(width: 228)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
-        .task {
-            if historyEntry == nil && serverResume == nil && !showsEmbyFacts {
+        .task(id: item.id) {
+            seasonFacts = []
+            guard historyEntry == nil, serverResume == nil else { return }
+            if showsEmbyFacts {
+                guard source.kind == .emby, item.isEmbySeries, let seriesFactsPlayback,
+                      let episodes = try? await MediaSourceServices.seriesCatalog.seriesEpisodes(for: item, source: source),
+                      !Task.isCancelled,
+                      let selected = EmbySeriesSeasonFacts.initialEpisode(in: episodes, playback: seriesFactsPlayback) else { return }
+                seasonFacts = EmbySeriesSeasonFacts.labels(
+                    season: selected.season,
+                    seasonCount: Set(episodes.map(\.season)).count,
+                    episodeCount: episodes.filter { $0.season == selected.season }.count
+                )
+            } else {
                 duration = await MediaThumbnailLoader.shared.duration(item, source: source)
             }
         }

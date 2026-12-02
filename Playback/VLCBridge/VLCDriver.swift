@@ -158,11 +158,25 @@ internal import SwiftVLC
         ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
     public func load(url: URL, configuration: EngineConfiguration) async throws {
+        try await load(url: url, configuration: configuration, reusingPlayer: nil)
+    }
+
+    public var canReplaceMediaInPictureInPicture: Bool {
+        player != nil && pip?.isActive == true
+    }
+
+    public func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws {
+        guard let player else { throw PlaybackCoreError.failed("画中画播放器已关闭。") }
+        try await load(url: url, configuration: configuration, reusingPlayer: player)
+    }
+
+    private func load(url: URL, configuration: EngineConfiguration, reusingPlayer: Player?) async throws {
         resetSeekAudio()
         isOpeningMedia = true
         defer { isOpeningMedia = false }
         measuresNetworkInput = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
         downloadSessionID = UUID().uuidString
+        previousDiagnosticSample = nil
         let supportedHeaders = Set(["user-agent", "referer", "referrer", "cookie"])
         let unsupportedHeaders = configuration.requestHeaders.keys.filter { !supportedHeaders.contains($0.lowercased()) }
         guard unsupportedHeaders.isEmpty else {
@@ -171,7 +185,7 @@ internal import SwiftVLC
         self.configuration = configuration
         let instance = try Self.playbackInstance.get()
         Self.startLoggingIfNeeded(instance: instance)
-        let player = Player(instance: instance)
+        let player = reusingPlayer ?? Player(instance: instance)
         player.mixMode = configuration.headphoneSpatialAudio ? .binaural : .unset
         self.player = player
         timelineEvents?.cancel()
@@ -206,7 +220,7 @@ internal import SwiftVLC
                 }
             }
         }
-        installSurface(player)
+        if reusingPlayer == nil { installSurface(player) }
         let media = try Media(url: url)
         localPreviewMedia = url.isFileURL ? media : nil
         for subtitle in configuration.externalSubtitles {
@@ -236,7 +250,13 @@ internal import SwiftVLC
         // Restore progress with a normal absolute seek after input readiness.
         if !configuration.autoplay || configuration.position > 0 { media.addOption(":start-paused") }
         if url.isFileURL { try await prepareLocalPlaybackSurface() }
-        try player.play(media)
+        if reusingPlayer != nil {
+            // Keep the native drawable attachment on the same player handle.
+            player.load(media)
+            try player.play()
+        } else {
+            try player.play(media)
+        }
         // Readiness is asynchronous. Do not report success merely on play().
         // A large network buffer must be allowed to fill before the open timeout.
         let openTimeout = max(40.0, Double(networkCachingMilliseconds ?? 0) / 1_000 + 15)

@@ -200,9 +200,34 @@ struct PlaybackTrackRestoration {
     var view: UIView? { driver?.view }
     var nativePiPController: AVPictureInPictureController? { driver?.nativePiPController }
 
+    func beginPictureInPictureReplacement() -> Bool {
+        guard !isTransitioning, decoderPreparation == nil,
+              driver?.canReplaceMediaInPictureInPicture == true else { return false }
+        monitor?.cancel()
+        monitor = nil
+        seekTask?.cancel()
+        isTransitioning = true
+        snapshot.phase = .loading
+        return true
+    }
+
     func load(_ url: URL, preferred: EngineID, configuration: EngineConfiguration, audio: PlaybackTrackIntent,
-              subtitle: PlaybackTrackIntent, server: (any PlaybackTranscodingProvider)? = nil) async throws {
-        let barrier = shutdown()
+              subtitle: PlaybackTrackIntent, server: (any PlaybackTranscodingProvider)? = nil,
+              replacingInPictureInPicture: Bool = false) async throws {
+        let reusableDriver = replacingInPictureInPicture && driver?.id == preferred ? driver : nil
+        let barrier: Task<Void, Never>?
+        if reusableDriver != nil {
+            let previous = transition
+            let seeking = seekTask
+            seeking?.cancel()
+            seekTask = nil
+            barrier = Task {
+                await previous?.value
+                await seeking?.value
+            }
+        } else {
+            barrier = shutdown()
+        }
         audioIntent = audio
         subtitleIntent = subtitle
         beginTrackRestoration()
@@ -214,11 +239,15 @@ struct PlaybackTrackRestoration {
         serverAttemptCount = 0
         timelineOffset = 0; originalDuration = 0
         engineID = preferred
-        isTransitioning = true; snapshot.phase = .loading; onChange?()
+        isTransitioning = true
+        snapshot = EngineSnapshot()
+        snapshot.phase = .loading
+        snapshot.pipActive = reusableDriver?.snapshot.pipActive == true
+        onChange?()
         let operation = Task { [weak self] in
-            await barrier.value
+            await barrier?.value
             guard let self, self.token == generation, !Task.isCancelled else { return }
-            await self.open(url, preferred: preferred, generation: generation)
+            await self.open(url, preferred: preferred, generation: generation, reusing: reusableDriver)
         }
         transition = operation
         await withTaskCancellationHandler { await operation.value } onCancel: { operation.cancel() }
@@ -333,7 +362,8 @@ struct PlaybackTrackRestoration {
             onCancel: { operation.cancel() }
     }
 
-    private func open(_ url: URL, preferred: EngineID, generation: UUID) async {
+    private func open(_ url: URL, preferred: EngineID, generation: UUID,
+                      reusing reusableDriver: (any PlaybackDriver)? = nil) async {
         var order = [preferred] + EngineID.allCases.filter { $0 != preferred }
         order.removeAll { attempted.contains($0) }
         for id in order {
@@ -342,7 +372,13 @@ struct PlaybackTrackRestoration {
                 onEngineFallback?(engineID, id)
             }
             attempted.insert(id); engineID = id
-            let candidate: any PlaybackDriver = id == .aether ? AetherDriver() : VLCDriver()
+            let reused = reusableDriver?.id == id ? reusableDriver : nil
+            let candidate: any PlaybackDriver
+            if let reused {
+                candidate = reused
+            } else {
+                candidate = id == .aether ? AetherDriver() : VLCDriver()
+            }
             candidate.restoreUI = { [weak self] completion in
                 guard let restore = self?.restoreUI else { completion(false); return }; restore(completion)
             }
@@ -357,7 +393,11 @@ struct PlaybackTrackRestoration {
                     self.configuration.preloadCacheLimitBytes = localConfiguration.preloadCacheLimitBytes
                 }
                 localConfiguration.position = max(0, configuration.position - timelineOffset)
-                try await candidate.load(url: url, configuration: localConfiguration)
+                if reused != nil {
+                    try await candidate.replaceMediaInPictureInPicture(url: url, configuration: localConfiguration)
+                } else {
+                    try await candidate.load(url: url, configuration: localConfiguration)
+                }
                 try Task.checkCancellation()
                 guard token == generation else { await candidate.shutdown(); return }
                 localConfiguration = self.configuration

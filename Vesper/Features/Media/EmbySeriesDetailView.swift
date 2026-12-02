@@ -3,6 +3,7 @@ import UIKit
 
 struct EmbyPreviewFacts: View {
     let item: MediaItem
+    var seasonFacts: [String] = []
 
     var body: some View {
         let metadata = item.embyPresentation
@@ -18,7 +19,8 @@ struct EmbyPreviewFacts: View {
         case "Movie": VesperLocalization.string("电影")
         default: nil
         }
-        let tags = ([kind].compactMap { $0 } + (metadata?.genres ?? []).prefix(3))
+        let genres = (metadata?.genres ?? []).prefix(3)
+        let tags = ([kind].compactMap { $0 } + seasonFacts + genres)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: " · ")
         let details = [date, tags.isEmpty ? nil : tags].compactMap { $0 }.joined(separator: "  ")
@@ -28,6 +30,20 @@ struct EmbyPreviewFacts: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
+    }
+}
+
+enum EmbySeriesSeasonFacts {
+    @MainActor
+    static func initialEpisode(in episodes: [EmbyEpisode], playback: PlaybackSession) -> EmbyEpisode? {
+        episodes.first { !playback.effectivePlayed(for: $0.item) } ?? episodes.last
+    }
+
+    static func labels(season: Int?, seasonCount: Int, episodeCount: Int) -> [String] {
+        guard let season else { return [] }
+        let count = VesperLocalization.localized("\(episodeCount)集")
+        guard seasonCount > 1 else { return [count] }
+        return [VesperLocalization.localized("\(embySeasonName(season))/共\(seasonCount)季"), count]
     }
 }
 
@@ -116,12 +132,7 @@ struct EmbySeriesHeroFooter: View {
         if let mediaFacts { return mediaFacts }
         var facts = [series.subtitle].compactMap { $0 }
         if let runtime { facts.append(runtime) }
-        if let season {
-            if seasonCount > 1 {
-                facts.append(VesperLocalization.localized("\(embySeasonName(season))/共\(seasonCount)季"))
-            }
-            facts.append(VesperLocalization.localized("\(episodes.count)集"))
-        }
+        facts += EmbySeriesSeasonFacts.labels(season: season, seasonCount: seasonCount, episodeCount: episodes.count)
         return facts
     }
 
@@ -1141,22 +1152,13 @@ struct MediaDetailView: View {
             try Task.checkCancellation()
             episodes = fetched
             seasonNumbers = Array(Set(fetched.map(\.season))).sorted()
-            let target = fetched.first(where: shouldResume) ?? fetched.last
+            let target = EmbySeriesSeasonFacts.initialEpisode(in: fetched, playback: playback)
             selectedSeason = target?.season ?? seasonNumbers.first
             selectedEpisodeID = nil
             pendingInitialEpisodeID = target?.id
         } catch {
             if !Task.isCancelled { loadError = error.localizedDescription }
         }
-    }
-
-    private func shouldResume(_ episode: EmbyEpisode) -> Bool {
-        if playback.effectivePlayed(for: episode.item) { return false }
-        let position = resumePosition(episode)
-        if position > 0, let duration = episode.item.duration, duration > 0, position < duration * 0.95 {
-            return true
-        }
-        return !playback.effectivePlayed(for: episode.item)
     }
 
     private func commitSelectedEpisode(_ id: MediaID?) {
