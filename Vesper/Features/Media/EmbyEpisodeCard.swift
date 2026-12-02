@@ -44,6 +44,7 @@ struct EmbyEpisodeCard: View {
                 imageCornerRadius: 16,
                 borderWidth: 1,
                 artworkTreatment: .episodeArtwork,
+                showsStatusBackground: false,
                 overlayTrailingInset: 10,
                 overlayBottomInset: 10,
                 actionMenuWidth: 36,

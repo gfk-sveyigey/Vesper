@@ -48,8 +48,27 @@ class MediaGridCardContractTests(unittest.TestCase):
 
     def test_status_material_is_debug_configurable(self):
         self.assertIn("if showsStatusInfo", self.card)
+        self.assertIn("var showsStatusBackground = true", self.card)
+        self.assertIn("if style.showsStatusBackground", self.card)
         self.assertIn("MediaCardStatusMaterialLevel.storageKey", self.debug)
         self.assertIn("SettingsPicker(\"卡片状态材质\"", self.debug)
+
+    def test_always_visible_status_cards_disable_only_the_status_background(self):
+        for relative_path, artwork_treatment in (
+            ("Vesper/Features/Media/EmbyEpisodeCard.swift", ".episodeArtwork"),
+            ("Vesper/Features/Media/RecentEmbyPlaybackCard.swift", ".recentArtwork"),
+            ("Vesper/Features/History/HistoryView.swift", None),
+        ):
+            with self.subTest(card=relative_path):
+                source = (ROOT / relative_path).read_text()
+                card = source.split("MediaGridCard(", 1)[1].split("title: {", 1)[0]
+                self.assertIn("showsStatusInfo: true", card)
+                self.assertIn("showsStatusBackground: false", card)
+                self.assertIn("statusInfo: {", card)
+                if artwork_treatment is None:
+                    self.assertNotIn("artworkTreatment:", card)
+                else:
+                    self.assertIn(f"artworkTreatment: {artwork_treatment}", card)
 
     def test_existing_media_card_surfaces_use_the_shared_component(self):
         self.assertIn("struct MediaGridCard<", self.card)

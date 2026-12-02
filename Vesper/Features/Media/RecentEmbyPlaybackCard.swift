@@ -56,6 +56,7 @@ struct RecentEmbyPlaybackCard: View {
                 imageCornerRadius: 12,
                 borderWidth: 1,
                 artworkTreatment: .recentArtwork,
+                showsStatusBackground: false,
                 overlayTrailingInset: 10,
                 overlayBottomInset: 10,
                 actionMenuWidth: 36,

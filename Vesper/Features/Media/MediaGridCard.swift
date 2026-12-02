@@ -279,6 +279,7 @@ struct MediaGridCardStyle {
     var selectedBorderColor: Color = .accentColor.opacity(0.5)
     var detailsSpacing: CGFloat = 6
     var artworkTreatment: MediaGridCardArtworkTreatment = .none
+    var showsStatusBackground = true
     var overlayTrailingInset: CGFloat = 8
     var overlayBottomInset: CGFloat = 8
     var actionMenuWidth: CGFloat = 32
@@ -469,11 +470,13 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background {
-                    Rectangle()
-                        .fill(configuredStatusMaterial)
-                        .mask {
-                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                        }
+                    if style.showsStatusBackground {
+                        Rectangle()
+                            .fill(configuredStatusMaterial)
+                            .mask {
+                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            }
+                    }
                 }
             }
         }

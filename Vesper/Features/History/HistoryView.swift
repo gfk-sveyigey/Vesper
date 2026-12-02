@@ -128,6 +128,7 @@ private struct HistoryMediaCard: View {
                     imageAspectRatio: 2.0 / 3.0,
                     fixedImageHeight: 198,
                     imageCornerRadius: 12,
+                    showsStatusBackground: false,
                     showsTitle: false,
                     showsMetadata: false
                 ),
