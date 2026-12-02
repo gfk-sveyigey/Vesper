@@ -20,7 +20,8 @@ enum MediaGridCardMenuPresentation: Equatable {
 
 struct MediaGridCardArtworkTreatment {
     enum BottomEffect {
-        case blurredRegion(radius: CGFloat, heightFraction: CGFloat)
+        case blurredRegion(radius: CGFloat, heightFraction: CGFloat,
+                           lightTintOpacity: CGFloat, darkTintOpacity: CGFloat)
         case blendedStrip(sourceFraction: CGFloat, radius: CGFloat, startFraction: CGFloat,
                          fadeLength: CGFloat, lightTintOpacity: CGFloat, darkTintOpacity: CGFloat)
     }
@@ -29,11 +30,12 @@ struct MediaGridCardArtworkTreatment {
 
     static let none = MediaGridCardArtworkTreatment(bottomEffect: nil)
     static let recentArtwork = MediaGridCardArtworkTreatment(
-        bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.25)
+        bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.25,
+                                     lightTintOpacity: 0.25, darkTintOpacity: 0.20)
     )
     static let episodeArtwork = MediaGridCardArtworkTreatment(
         bottomEffect: .blendedStrip(sourceFraction: 1.0 / 6.0, radius: 22, startFraction: 0.38,
-                                    fadeLength: 45, lightTintOpacity: 0.74, darkTintOpacity: 0.66)
+                                    fadeLength: 45, lightTintOpacity: 0.40, darkTintOpacity: 0.35)
     )
 }
 
@@ -90,8 +92,9 @@ struct MediaGridCardArtworkSurface: View {
     @ViewBuilder
     private func bottomEffect(_ effect: MediaGridCardArtworkTreatment.BottomEffect, size: CGSize) -> some View {
         switch effect {
-        case let .blurredRegion(radius, heightFraction):
+        case let .blurredRegion(radius, heightFraction, lightTintOpacity, darkTintOpacity):
             let height = min(size.height, max(1, size.height * heightFraction))
+            let tint = colorScheme == .dark ? Color.black.opacity(darkTintOpacity) : Color.white.opacity(lightTintOpacity)
             Image(uiImage: image).resizable().scaledToFill()
                 .frame(width: size.width, height: size.height)
                 .clipped()
@@ -101,6 +104,7 @@ struct MediaGridCardArtworkSurface: View {
                 .offset(y: radius * 2)
                 .frame(height: height)
                 .clipped()
+                .overlay { tint }
                 .mask {
                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                 }

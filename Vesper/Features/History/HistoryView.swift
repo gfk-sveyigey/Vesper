@@ -132,6 +132,7 @@ private struct HistoryMediaCard: View {
                     showsTitle: false,
                     showsMetadata: false
                 ),
+                artworkTreatment: .recentArtwork,
                 placeholder: { _ in Rectangle().fill(.regularMaterial) },
                 statusInfo: {
                     MediaPlaybackStatus(position: entry.position, duration: entry.duration,

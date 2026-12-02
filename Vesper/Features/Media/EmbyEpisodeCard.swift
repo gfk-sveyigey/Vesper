@@ -142,7 +142,7 @@ struct EmbyEpisodeCard: View {
 }
 
 
-// Shared image fill and bottom-edge extension for episode cards and detail heroes.
+// Image fill and bottom-edge extension for the episode detail hero.
 struct EmbyEpisodeArtworkSurface: View {
     let image: UIImage?
     let size: CGSize
@@ -173,7 +173,7 @@ struct EmbyEpisodeArtworkSurface: View {
                             .frame(width: size.width + 44, height: blurHeight + 44)
                             .blur(radius: 22)
                     }
-                    (colorScheme == .dark ? Color.black.opacity(0.66) : Color.white.opacity(0.74))
+                    (colorScheme == .dark ? Color.black.opacity(0.35) : Color.white.opacity(0.40))
                 }
                 .frame(width: size.width, height: blurHeight)
                 .clipped()

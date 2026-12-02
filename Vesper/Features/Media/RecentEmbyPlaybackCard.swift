@@ -92,7 +92,6 @@ struct RecentEmbyPlaybackCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .shadow(color: Color(uiColor: .systemBackground).opacity(0.85), radius: 2)
                 .padding(.leading, 12)
                 .padding(.trailing, 50)
                 .padding(.bottom, 5)
