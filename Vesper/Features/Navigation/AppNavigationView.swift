@@ -699,7 +699,6 @@ private struct MediaSearchResultsView: View {
     let refreshID: UUID
     let openDetail: (MediaSource, MediaItem) -> Void
     @Environment(\.vesperEmptyContentHeight) private var emptyHeight
-    @Environment(\.vesperRootHeaderHeight) private var rootHeaderHeight
     @EnvironmentObject private var library: SourceLibrary
     @EnvironmentObject private var playback: PlaybackSession
     @State private var items: [MediaItem] = []
@@ -735,7 +734,6 @@ private struct MediaSearchResultsView: View {
                         .foregroundStyle(Color(uiColor: .label))
                 }
                 .frame(maxWidth: .infinity, minHeight: emptyHeight)
-                .offset(y: -rootHeaderHeight / 2)
             } else if let errorMessage {
                 ContentUnavailableView {
                     Label("搜索失败", systemImage: "exclamationmark.magnifyingglass")

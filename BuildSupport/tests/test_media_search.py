@@ -38,7 +38,10 @@ class MediaSearchTests(unittest.TestCase):
         search = navigation.split('struct MediaSearchResultsView:', 1)[1].split('private func resultList', 1)[0]
         self.assertIn('ProgressView()\n                        .controlSize(.large)', search)
         self.assertIn('Text("正在搜索")\n                        .font(.title3.weight(.semibold))', search)
-        self.assertIn('.offset(y: -rootHeaderHeight / 2)', search)
+        loading = search.split('} else if loading {', 1)[1].split('} else if let errorMessage', 1)[0]
+        self.assertIn('@Environment(\\.vesperEmptyContentHeight) private var emptyHeight', search)
+        self.assertIn('.frame(maxWidth: .infinity, minHeight: emptyHeight)', loading)
+        self.assertNotIn('.offset(', loading)
         self.assertNotIn('symbol: "magnifyingglass"', search)
 
     @unittest.skipUnless(SWIFTC, 'Swift compiler is required')
