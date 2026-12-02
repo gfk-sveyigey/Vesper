@@ -86,11 +86,12 @@ struct RecentEmbyPlaybackCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: title)
                         .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(uiColor: .label))
                         .lineLimit(1)
                     MediaPlaybackStatus(position: entry.position, duration: entry.item.duration,
                                         played: entry.item.isPlayed == true)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 50)

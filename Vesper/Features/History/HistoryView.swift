@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct HistoryView: View {
     @EnvironmentObject private var library: SourceLibrary
@@ -138,6 +139,7 @@ private struct HistoryMediaCard: View {
                     MediaPlaybackStatus(position: entry.position, duration: entry.duration,
                                         played: entry.isFullyWatched)
                         .font(.caption2)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
                         .frame(maxWidth: .infinity, minHeight: 32, alignment: .bottomLeading)
