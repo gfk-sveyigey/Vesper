@@ -91,6 +91,7 @@ class TabHeaderNavigationTests(unittest.TestCase):
         self.assertIn('deviceBrowser.layoutMenuItems', local)
         folder_toolbar = local.split('.vesperNavigationStyle(.inline)', 1)[1].split('\n            }', 1)[0]
         self.assertIn('deviceBrowser.sortMenuItems', folder_toolbar)
+        self.assertIn('deviceBrowser.sortMenuIcon(size: CGFloat(layout[.mediaToolbarIconSize]))', folder_toolbar)
         self.assertEqual(folder_toolbar.count('ToolbarItem(placement: .topBarTrailing)'), 2)
         self.assertIn('ToolbarSpacer(.fixed, placement: .topBarTrailing)', folder_toolbar)
         self.assertNotIn('.font(', folder_toolbar)
@@ -111,11 +112,13 @@ class TabHeaderNavigationTests(unittest.TestCase):
         source_menu = media.split('private func mediaSourceMenu', 1)[1].split('private func localImportButton', 1)[0]
         selector = media.split('private func sourceMenuButton(iconSize:', 1)[1].split('private func deviceMedia', 1)[0]
         sort_button = media.split('func sortMenuButton(iconSize: CGFloat)', 1)[1].split('func sorted<', 1)[0]
+        sort_icon = media.split('func sortMenuIcon(size: CGFloat)', 1)[1].split('func sortMenuButton', 1)[0]
         self.assertIn('font(.system(size: CGFloat(layout[.mediaToolbarIconSize])', source_menu)
         self.assertIn('sourceMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))', source_menu)
         self.assertIn('sourceMenuIcon(source, size: 40, inMenu: false)', selector)
         self.assertIn('font(.system(size: iconSize, weight: .medium))', selector)
-        self.assertIn('.font(.system(size: iconSize, weight: .medium))', sort_button)
+        self.assertIn('sortMenuIcon(size: iconSize)', sort_button)
+        self.assertIn('.font(.system(size: size, weight: .medium))', sort_icon)
         settings = (ROOT / 'Settings/DebugSettingsView.swift').read_text()
         self.assertIn('DebugSettingsSection(title: "媒体页工具栏")', settings)
         self.assertIn('layoutStepper(.mediaToolbarIconSize)', settings)

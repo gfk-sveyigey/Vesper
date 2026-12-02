@@ -1309,10 +1309,14 @@ struct DeviceMediaBrowserPreferences: DynamicProperty {
         }
     }
 
+    func sortMenuIcon(size: CGFloat) -> some View {
+        Image(systemName: "arrow.up.arrow.down")
+            .font(.system(size: size, weight: .medium))
+    }
+
     func sortMenuButton(iconSize: CGFloat) -> some View {
         Menu { sortMenuItems } label: {
-            Image(systemName: "arrow.up.arrow.down")
-                .font(.system(size: iconSize, weight: .medium))
+            sortMenuIcon(size: iconSize)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
@@ -1445,6 +1449,28 @@ private struct EmbySeriesBrowserView: View {
         Array(repeating: GridItem(.flexible(), spacing: CGFloat(layout[.itemSpacing])), count: 3)
     }
 
+    private var layoutAndSortMenu: some View {
+        Menu {
+            Picker("布局方式", selection: $displayLayout) {
+                ForEach(MediaBrowserLayout.allCases) { value in
+                    Label(value.title, systemImage: value.symbol).tag(value)
+                }
+            }
+            Picker("排序方式", selection: $ascending) {
+                Label("正序", systemImage: "arrow.up").tag(true)
+                Label("倒序", systemImage: "arrow.down").tag(false)
+            }
+            Picker("排序依据", selection: $sortField) {
+                ForEach(EmbyBrowserSort.allCases) { value in
+                    Label(value.title, systemImage: value.symbol).tag(value)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("布局与排序")
+    }
+
     var body: some View {
         ScrollView {
             Group {
@@ -1488,25 +1514,11 @@ private struct EmbySeriesBrowserView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("布局方式", selection: $displayLayout) {
-                        ForEach(MediaBrowserLayout.allCases) { value in
-                            Label(value.title, systemImage: value.symbol).tag(value)
-                        }
-                    }
-                    Picker("排序方式", selection: $ascending) {
-                        Label("正序", systemImage: "arrow.up").tag(true)
-                        Label("倒序", systemImage: "arrow.down").tag(false)
-                    }
-                    Picker("排序依据", selection: $sortField) {
-                        ForEach(EmbyBrowserSort.allCases) { value in
-                            Label(value.title, systemImage: value.symbol).tag(value)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
+                if scope == .titles {
+                    layoutAndSortMenu.tint(Color.primary)
+                } else {
+                    layoutAndSortMenu
                 }
-                .accessibilityLabel("布局与排序")
             }
         }
         .task(id: queryIdentity) {

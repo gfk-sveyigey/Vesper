@@ -58,7 +58,7 @@ struct LocalFilesView<SourceMenu: View>: View {
                             Menu {
                                 deviceBrowser.sortMenuItems
                             } label: {
-                                Image(systemName: "arrow.up.arrow.down")
+                                deviceBrowser.sortMenuIcon(size: CGFloat(layout[.mediaToolbarIconSize]))
                             }
                             .tint(Color.primary)
                             .accessibilityLabel("排序方式")
