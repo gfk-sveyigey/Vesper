@@ -57,7 +57,9 @@ struct LocalFilesView<SourceMenu: View>: View {
                         ToolbarItem(placement: .topBarTrailing) {
                             HStack(spacing: 8) {
                                 if source.kind == .local || source.kind == .photos {
-                                    deviceBrowser.sortMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))
+                                    deviceBrowser.sortMenuButton(
+                                        iconSize: source.kind == .local ? nil : CGFloat(layout[.mediaToolbarIconSize])
+                                    )
                                 }
                                 Menu {
                                     Section { deviceBrowser.layoutMenuItems }
@@ -65,8 +67,11 @@ struct LocalFilesView<SourceMenu: View>: View {
                                         .disabled(busy)
                                 } label: {
                                     Image(systemName: "ellipsis")
-                                        .font(.system(size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium))
-                                        .frame(width: 44, height: 44)
+                                        .font(source.kind == .local ? nil : .system(
+                                            size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium
+                                        ))
+                                        .frame(width: source.kind == .local ? nil : 44,
+                                               height: source.kind == .local ? nil : 44)
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
