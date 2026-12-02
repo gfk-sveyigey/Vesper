@@ -107,18 +107,21 @@ class TabHeaderNavigationTests(unittest.TestCase):
         self.assertIn('queue: sorted', media)
         self.assertIn('sorted.filter { !$0.isDirectory && isVideo($0) }', local)
 
-    def test_media_root_toolbar_uses_system_symbol_sizes_except_emby_icon(self):
+    def test_media_root_toolbar_icon_sizes(self):
         media = (ROOT / 'Media/MediaView.swift').read_text()
         source_menu = media.split('private func mediaSourceMenu', 1)[1].split('private func localImportButton', 1)[0]
-        selector = media.split('private func sourceMenuButton(iconSize:', 1)[1].split('private func deviceMedia', 1)[0]
+        selector = media.split('private func sourceMenuButton()', 1)[1].split('private func deviceMedia', 1)[0]
         sort_button = media.split('func sortMenuButton(iconSize: CGFloat)', 1)[1].split('func sorted<', 1)[0]
-        sort_icon = media.split('func sortMenuIcon(size: CGFloat)', 1)[1].split('func sortMenuButton', 1)[0]
+        sort_icon = media.split('func sortMenuIcon(size: CGFloat) -> Image', 1)[1].split('func sortMenuButton', 1)[0]
         self.assertIn('font(.system(size: CGFloat(layout[.mediaToolbarIconSize])', source_menu)
-        self.assertIn('sourceMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))', source_menu)
+        self.assertEqual(source_menu.count('sourceMenuButton()'), 2)
         self.assertIn('sourceMenuIcon(source, size: 40, inMenu: false)', selector)
-        self.assertIn('font(.system(size: iconSize, weight: .medium))', selector)
+        self.assertIn('let iconFont = Font.system(size: 17, weight: .medium)', selector)
+        self.assertEqual(selector.count('.font(iconFont)'), 2)
         self.assertIn('sortMenuIcon(size: iconSize)', sort_button)
-        self.assertIn('.font(.system(size: size, weight: .medium))', sort_icon)
+        self.assertIn('UIImage.SymbolConfiguration(pointSize: size, weight: .medium)', sort_icon)
+        self.assertIn('UIGraphicsImageRenderer(size: symbol.size)', sort_icon)
+        self.assertIn('Image(uiImage: artwork).renderingMode(.template)', sort_icon)
         settings = (ROOT / 'Settings/DebugSettingsView.swift').read_text()
         self.assertIn('DebugSettingsSection(title: "媒体页工具栏")', settings)
         self.assertIn('layoutStepper(.mediaToolbarIconSize)', settings)

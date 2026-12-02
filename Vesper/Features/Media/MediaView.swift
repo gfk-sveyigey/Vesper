@@ -686,7 +686,7 @@ struct MediaView: View {
                                 .glassEffectID("media-source-origin", in: mediaSourceGlass)
                                 .glassEffectTransition(.matchedGeometry)
                         }
-                        sourceMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))
+                        sourceMenuButton()
                             .transaction { transaction in transaction.animation = nil }
                             .glassEffect(.regular.interactive(), in: .circle)
                             .glassEffectID(showsEmbyShortcuts ? "media-source-selector" : "media-source-origin",
@@ -700,7 +700,7 @@ struct MediaView: View {
                                           createLocalFolder: createLocalFolder)
                         .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                sourceMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))
+                sourceMenuButton()
                     .transaction { transaction in transaction.animation = nil }
                     .glassEffect(.regular.interactive(), in: .circle)
             }
@@ -833,8 +833,9 @@ struct MediaView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func sourceMenuButton(iconSize: CGFloat) -> some View {
-        Menu {
+    private func sourceMenuButton() -> some View {
+        let iconFont = Font.system(size: 17, weight: .medium)
+        return Menu {
             if library.selectedSource?.kind == .local || library.selectedSource?.kind == .photos {
                 Section { deviceBrowser.layoutMenuItems }
             }
@@ -885,12 +886,12 @@ struct MediaView: View {
                         .clipShape(Circle())
                 } else if let source = library.selectedSource, source.kind == .local || source.kind == .photos {
                     Image(systemName: sourceSymbol(source))
-                        .font(.system(size: iconSize, weight: .medium))
+                        .font(iconFont)
                         .foregroundStyle(.primary)
                         .contentTransition(.symbolEffect(.replace))
                 } else {
                     Image(systemName: sourceSymbol(library.selectedSource))
-                        .font(.system(size: iconSize, weight: .medium))
+                        .font(iconFont)
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
@@ -1309,9 +1310,18 @@ struct DeviceMediaBrowserPreferences: DynamicProperty {
         }
     }
 
-    func sortMenuIcon(size: CGFloat) -> some View {
-        Image(systemName: "arrow.up.arrow.down")
-            .font(.system(size: size, weight: .medium))
+    func sortMenuIcon(size: CGFloat) -> Image {
+        let name = "arrow.up.arrow.down"
+        let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
+        guard let symbol = UIImage(systemName: name, withConfiguration: configuration),
+              symbol.size.width > 0, symbol.size.height > 0 else {
+            return Image(systemName: name)
+        }
+        // Give the native toolbar a template image with intrinsic dimensions.
+        let artwork = UIGraphicsImageRenderer(size: symbol.size).image { _ in
+            symbol.withTintColor(.black, renderingMode: .alwaysOriginal).draw(at: .zero)
+        }
+        return Image(uiImage: artwork).renderingMode(.template)
     }
 
     func sortMenuButton(iconSize: CGFloat) -> some View {
