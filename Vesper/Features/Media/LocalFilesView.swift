@@ -60,6 +60,7 @@ struct LocalFilesView<SourceMenu: View>: View {
                             } label: {
                                 Image(systemName: "arrow.up.arrow.down")
                             }
+                            .tint(Color.primary)
                             .accessibilityLabel("排序方式")
                         }
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
@@ -71,6 +72,7 @@ struct LocalFilesView<SourceMenu: View>: View {
                             } label: {
                                 Image(systemName: "ellipsis")
                             }
+                            .tint(Color.primary)
                             .accessibilityLabel("更多操作")
                         }
                     }
