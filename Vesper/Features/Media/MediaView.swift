@@ -360,9 +360,7 @@ struct MediaView: View {
 
     @ViewBuilder
     private func recentPlaybackGroup(source: MediaSource) -> some View {
-        let entries = playback.history
-            .filter { $0.source.id == source.id && $0.hiddenFromHistory != true }
-            .sorted { $0.watchedAt > $1.watchedAt }
+        let entries = library.continueWatching(for: source)
         if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("继续播放")
@@ -373,7 +371,7 @@ struct MediaView: View {
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
-                        ForEach(entries.prefix(20)) { entry in
+                        ForEach(entries) { entry in
                             RecentEmbyPlaybackCard(source: source, entry: entry, artworkZoom: artworkZoom,
                                                    open: { route in
                                                        path.append(route)

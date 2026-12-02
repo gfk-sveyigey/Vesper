@@ -4,18 +4,17 @@ import Network
 
 struct RecentEmbyPlaybackCard: View {
     let source: MediaSource
-    let entry: PlaybackHistoryEntry
+    let entry: EmbyResumeEntry
     let artworkZoom: Namespace.ID
     let open: (EmbyMediaRoute) -> Void
     let clear: (MediaItem) -> Void
     let setPlayed: (MediaItem, Bool) -> Void
 
-    @EnvironmentObject private var playback: PlaybackSession
     @EnvironmentObject private var library: SourceLibrary
     @State private var item: MediaItem
     @State private var title: String
 
-    init(source: MediaSource, entry: PlaybackHistoryEntry, artworkZoom: Namespace.ID,
+    init(source: MediaSource, entry: EmbyResumeEntry, artworkZoom: Namespace.ID,
          open: @escaping (EmbyMediaRoute) -> Void, clear: @escaping (MediaItem) -> Void,
          setPlayed: @escaping (MediaItem, Bool) -> Void) {
         self.source = source
@@ -25,7 +24,7 @@ struct RecentEmbyPlaybackCard: View {
         self.clear = clear
         self.setPlayed = setPlayed
         _item = State(initialValue: entry.item)
-        _title = State(initialValue: entry.title)
+        _title = State(initialValue: entry.item.title)
     }
 
     private var detailRoute: EmbyMediaRoute {
@@ -78,8 +77,8 @@ struct RecentEmbyPlaybackCard: View {
                 }
             },
             menuPreview: { _ in
-                MediaThumbnailPreview(source: source, item: item, historyEntry: entry,
-                                      previewTitle: title, usesLandscapeArtwork: true)
+                MediaThumbnailPreview(source: source, item: item, previewTitle: title,
+                                      usesLandscapeArtwork: true, serverResume: entry)
             },
             menuItems: { playbackActions },
             statusInfo: {
@@ -87,8 +86,8 @@ struct RecentEmbyPlaybackCard: View {
                     Text(verbatim: title)
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
-                    MediaPlaybackStatus(position: entry.position, duration: entry.duration,
-                                        played: playback.effectivePlayed(for: item))
+                    MediaPlaybackStatus(position: entry.position, duration: entry.item.duration,
+                                        played: entry.item.isPlayed == true)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -100,7 +99,7 @@ struct RecentEmbyPlaybackCard: View {
             title: { EmptyView() }
         )
             .onTapGesture { open(detailRoute) }
-            .task(id: "\(source.id)|\(entry.mediaID.localID)") {
+            .task(id: entry.id) {
                 do {
                     let details = try await library.seriesCatalog.detailMetadata(for: entry.item, source: source)
                     guard !Task.isCancelled else { return }
@@ -133,7 +132,7 @@ struct RecentEmbyPlaybackCard: View {
         if entry.position > 0 {
             Button("清除播放进度", systemImage: "clock.arrow.circlepath") { clear(item) }
         }
-        let played = playback.effectivePlayed(for: item)
+        let played = entry.item.isPlayed == true
         Button(played ? "标记为未观看" : "标记为已观看",
                systemImage: played ? "circle" : "checkmark.circle") {
             setPlayed(item, !played)

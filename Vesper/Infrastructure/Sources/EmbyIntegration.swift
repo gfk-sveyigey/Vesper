@@ -69,6 +69,25 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         return map(values, source: source, client: client).filter { $0.isContainer && seen.insert($0.id).inserted }
     }
 
+    func resumablePlayback(for source: MediaSource) async throws -> [EmbyResumeEntry] {
+        let client = try await clientProvider(source)
+        guard let userID = client.userID else { throw EmbyError.missingAccount }
+        let response = try await client.get("Users/\(userID)/Items/Resume", query: [
+            "Recursive": "true", "MediaTypes": "Video", "Limit": "20", "EnableUserData": "true"
+        ])
+        try Task.checkCancellation()
+        guard let values = response["Items"] as? [[String: Any]] else { throw EmbyError.invalidResponse }
+        var seen = Set<MediaID>()
+        return values.compactMap { row in
+            guard let item = map([row], source: source, client: client).first,
+                  !item.isContainer, let position = item.resumePosition, position.isFinite, position > 0,
+                  seen.insert(item.id).inserted else { return nil }
+            let userData = row["UserData"] as? [String: Any]
+            return EmbyResumeEntry(item: item, position: position,
+                                   lastPlayedAt: Self.parseDate(userData?["LastPlayedDate"] as? String))
+        }
+    }
+
     func latestMedia(for source: MediaSource, libraryID: String) async throws -> [MediaItem] {
         try await latestMedia(for: source, parentID: libraryID, limit: 20).items
     }

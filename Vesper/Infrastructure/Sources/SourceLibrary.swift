@@ -146,6 +146,12 @@ final class SourceLibrary: ObservableObject {
 
     @Published private(set) var embyHome: EmbyHome?
     @Published private(set) var isLoadingEmbyHome = false
+    private struct EmbyResumeSnapshot {
+        let scope: String
+        let entries: [EmbyResumeEntry]
+    }
+    @Published private var embyResumeSnapshot: EmbyResumeSnapshot?
+    private var embyResumeRequest: Task<Void, Never>?
     private static var didRunColdStartRouteTest = false
 
     var selectedSource: MediaSource? { sources.first { $0.id == selectedID } }
@@ -519,10 +525,14 @@ final class SourceLibrary: ObservableObject {
 
     func reload() {
         refreshGeneration += 1
-        if selectedSource?.kind == .emby {
+        if let source = selectedSource, source.kind == .emby {
+            reloadEmbyContinueWatching(for: source)
             loadEmbyMediaGroups(fullRendering: defaults.bool(forKey: EmbyBrowsingSettings.fullRenderingKey))
             return
         }
+        embyResumeRequest?.cancel()
+        embyResumeRequest = nil
+        embyResumeSnapshot = nil
         request?.cancel()
         let token = UUID()
         generation = token
@@ -542,6 +552,24 @@ final class SourceLibrary: ObservableObject {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
                 self.content = .failed(error as? SourceFailure ?? .message(error.localizedDescription))
             }
+        }
+    }
+
+    func continueWatching(for source: MediaSource) -> [EmbyResumeEntry] {
+        guard let snapshot = embyResumeSnapshot,
+              snapshot.scope == AppCacheStore.scope(for: source) else { return [] }
+        return snapshot.entries
+    }
+
+    private func reloadEmbyContinueWatching(for source: MediaSource) {
+        embyResumeRequest?.cancel()
+        let scope = AppCacheStore.scope(for: source)
+        if embyResumeSnapshot?.scope != scope { embyResumeSnapshot = nil }
+        embyResumeRequest = Task { [weak self] in
+            guard let entries = try? await EmbyRepository.shared.resumablePlayback(for: source),
+                  !Task.isCancelled, let self, let selectedSource = self.selectedSource,
+                  AppCacheStore.scope(for: selectedSource) == scope else { return }
+            self.embyResumeSnapshot = EmbyResumeSnapshot(scope: scope, entries: entries)
         }
     }
 

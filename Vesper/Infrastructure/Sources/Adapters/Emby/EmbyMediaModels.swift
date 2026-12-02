@@ -146,6 +146,13 @@ struct EmbyEpisode: Identifiable, Sendable {
     var id: MediaID { item.id }
 }
 
+struct EmbyResumeEntry: Identifiable, Sendable {
+    let item: MediaItem
+    let position: Double
+    let lastPlayedAt: Date?
+    var id: MediaID { item.id }
+}
+
 struct EmbyPerson: Hashable, Sendable {
     let id: String?
     let name: String

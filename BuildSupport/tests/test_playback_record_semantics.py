@@ -35,6 +35,16 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertIn("setPlayed(false, for: item, source: source)", clear)
         self.assertNotIn("PlaybackPositionTicks", clear)
 
+    def test_emby_home_reload_refreshes_continue_watching_data(self):
+        library = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
+        media = (ROOT / "Vesper/Features/Media/MediaView.swift").read_text()
+        reload = library.split("func reload()", 1)[1].split("private func persist()", 1)[0]
+        self.assertIn("reloadEmbyContinueWatching(for: source)", reload)
+        self.assertIn('client.get("Users/\\(userID)/Items/Resume"',
+                      (ROOT / "Vesper/Infrastructure/Sources/EmbyIntegration.swift").read_text())
+        self.assertIn("library.continueWatching(for: source)", media)
+        self.assertGreaterEqual(media.count(".id(library.refreshGeneration)"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

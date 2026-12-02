@@ -615,6 +615,7 @@ struct MediaThumbnailPreview: View {
     var previewTitle: String? = nil
     var showsEmbyFacts = false
     var usesLandscapeArtwork = false
+    var serverResume: EmbyResumeEntry? = nil
     @AppStorage("language.code") private var languageCode = "system"
     @State private var duration: Double = 0
     private var displayName: String {
@@ -632,12 +633,15 @@ struct MediaThumbnailPreview: View {
                 .mediaArtworkBorder()
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: displayName).lineLimit(previewTitle == nil ? 2 : nil)
-                if let historyEntry {
+                if historyEntry != nil || serverResume != nil {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(historyEntry.watchedAt, format: .dateTime.hour().minute()
-                            .locale(VesperLocalization.locale(for: languageCode)))
-                        if historyEntry.duration.isFinite && historyEntry.duration > 0 {
-                            let minutes = (historyEntry.duration / 60).rounded()
+                        if let watchedAt = historyEntry?.watchedAt ?? serverResume?.lastPlayedAt {
+                            Text(watchedAt, format: .dateTime.hour().minute()
+                                .locale(VesperLocalization.locale(for: languageCode)))
+                        }
+                        if let runtime = historyEntry?.duration ?? serverResume?.item.duration,
+                           runtime.isFinite, runtime > 0 {
+                            let minutes = (runtime / 60).rounded()
                             Text(verbatim: Measurement(value: max(1, minutes), unit: UnitDuration.minutes)
                                 .formatted(.measurement(width: .wide, usage: .asProvided,
                                                         numberFormatStyle: .number.precision(.fractionLength(0)))
@@ -659,7 +663,7 @@ struct MediaThumbnailPreview: View {
         .frame(width: 228)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
         .task {
-            if historyEntry == nil && !showsEmbyFacts {
+            if historyEntry == nil && serverResume == nil && !showsEmbyFacts {
                 duration = await MediaThumbnailLoader.shared.duration(item, source: source)
             }
         }
