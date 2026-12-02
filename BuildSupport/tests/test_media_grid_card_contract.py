@@ -57,7 +57,7 @@ class MediaGridCardContractTests(unittest.TestCase):
         for relative_path, artwork_treatment in (
             ("Vesper/Features/Media/EmbyEpisodeCard.swift", ".episodeArtwork"),
             ("Vesper/Features/Media/RecentEmbyPlaybackCard.swift", ".recentArtwork"),
-            ("Vesper/Features/History/HistoryView.swift", None),
+            ("Vesper/Features/History/HistoryView.swift", ".recentArtwork"),
         ):
             with self.subTest(card=relative_path):
                 source = (ROOT / relative_path).read_text()
@@ -65,10 +65,7 @@ class MediaGridCardContractTests(unittest.TestCase):
                 self.assertIn("showsStatusInfo: true", card)
                 self.assertIn("showsStatusBackground: false", card)
                 self.assertIn("statusInfo: {", card)
-                if artwork_treatment is None:
-                    self.assertNotIn("artworkTreatment:", card)
-                else:
-                    self.assertIn(f"artworkTreatment: {artwork_treatment}", card)
+                self.assertIn(f"artworkTreatment: {artwork_treatment}", card)
 
     def test_existing_media_card_surfaces_use_the_shared_component(self):
         self.assertIn("struct MediaGridCard<", self.card)

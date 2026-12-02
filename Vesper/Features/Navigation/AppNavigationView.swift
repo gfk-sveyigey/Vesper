@@ -21,6 +21,7 @@ struct AppNavigationView: View {
     @State private var selection: NavigationTab
     @StateObject private var library = SourceLibrary()
     @StateObject private var playback = PlaybackSession()
+    @State private var playbackLiveActivity = PlaybackLiveActivity()
     @StateObject private var appLock = AppLock.shared
     @AppStorage(AppLock.scopeKey) private var protectionScope = "launch"
     @AppStorage(AppLock.enabledKey) private var protectionEnabled = false
@@ -118,6 +119,9 @@ struct AppNavigationView: View {
         .onChange(of: protectionEnabled) { _, _ in library.refreshProtectionScope() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             handleScenePhaseChange(phase)
+        }
+        .onChange(of: playbackActivityPresentation, initial: true) { _, presentation in
+            playbackLiveActivity.sync(presentation)
         }
         .task(id: incomingPresentationRequest) { await retryIncomingPresentation() }
         .onChange(of: incomingVideos.batches.map(\.id), initial: true) { _, _ in presentNextIncomingVideo() }
@@ -342,6 +346,22 @@ struct AppNavigationView: View {
     }
 
     private var hasPlayableContent: Bool { playback.currentItem != nil }
+
+    private var playbackActivityPresentation: PlaybackLiveActivity.Presentation {
+        let canStart = scenePhase == .active
+        guard hasPlayableContent, let item = playback.currentItem else {
+            return .init(content: nil, canStart: canStart)
+        }
+        let hidesTitle = protectionEnabled && (
+            protectionScope != "source" || library.protectedSourceIDs.contains(item.id.sourceID)
+        )
+        let content = PlaybackActivityAttributes.ContentState(
+            title: hidesTitle ? nil : item.title,
+            isPlaying: playback.isPlaying,
+            isLoading: playback.isLoading
+        )
+        return .init(content: content, canStart: canStart)
+    }
 
     private func handleScenePhaseChange(_ phase: ScenePhase) {
         isInBackground = phase != .active

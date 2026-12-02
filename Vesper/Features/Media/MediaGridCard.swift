@@ -31,7 +31,7 @@ struct MediaGridCardArtworkTreatment {
     static let none = MediaGridCardArtworkTreatment(bottomEffect: nil)
     static let recentArtwork = MediaGridCardArtworkTreatment(
         bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.25,
-                                     lightTintOpacity: 0.25, darkTintOpacity: 0.20)
+                                     lightTintOpacity: 0.55, darkTintOpacity: 0.50)
     )
     static let episodeArtwork = MediaGridCardArtworkTreatment(
         bottomEffect: .blendedStrip(sourceFraction: 1.0 / 6.0, radius: 22, startFraction: 0.38,
