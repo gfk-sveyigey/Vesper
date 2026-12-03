@@ -51,6 +51,8 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertRegex(row, r'\.contentShape\(Capsule\(\)\)\s*\.gesture\(PlayerTimelinePress')
         self.assertIn('recognizer.allowableMovement = .greatestFiniteMagnitude', source)
         self.assertNotIn('Text(timeLabel(scrubTime))', bottom)
+        progress_content = bottom.split('private var progressRowContent:', 1)[1].split('private var progressBar:', 1)[0]
+        self.assertNotIn('.animation(.easeInOut(duration: 0.18), value: isScrubbing)', progress_content)
         self.assertIn('recognizer.minimumPressDuration = 0', source)
         layer = source.split('bottomControls(landscape: landscape, availableWidth:', 1)[1].split('}', 1)[0]
         self.assertIn('.opacity(controlsVisible ? 1 : 0)', layer)
@@ -201,6 +203,9 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertNotIn('updateScrubbing(Double(x /', gesture)
         preview = source.split('private func updateScrubPreview()', 1)[1].split('private func waitForScrubHandoff()', 1)[0]
         self.assertIn('target != scrubStart', preview)
+        self.assertIn('Task.sleep(for: .milliseconds(120))', preview)
+        self.assertIn('var deferredInitialPreview = false', preview)
+        self.assertLess(preview.index('Task.sleep(for: .milliseconds(120))'), preview.index('session.scrubPreview(at: target)'))
         self.assertIn('session.pauseForScrubbing()', source)
 
     def test_precise_seek_preference_applies_to_manual_jumps(self):

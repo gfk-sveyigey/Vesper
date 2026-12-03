@@ -655,7 +655,6 @@ struct PlayerScreen: View {
                 .frame(minWidth: 40, alignment: .trailing)
         }
         .font(.caption.monospacedDigit())
-        .animation(.easeInOut(duration: 0.18), value: isScrubbing)
     }
 
     private var progressBar: some View {
@@ -1045,9 +1044,16 @@ struct PlayerScreen: View {
     private func updateScrubPreview() async {
         guard let id = scrubID else { return }
         var lastTarget: Double?
+        var deferredInitialPreview = false
         while !Task.isCancelled && scrubID == id {
             let target = scrubTime
             if target != scrubStart, lastTarget != target {
+                if !deferredInitialPreview {
+                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                    guard !Task.isCancelled, scrubID == id else { return }
+                    deferredInitialPreview = true
+                    continue
+                }
                 lastTarget = target
                 let image = await session.scrubPreview(at: target)
                 guard !Task.isCancelled, scrubID == id else { return }

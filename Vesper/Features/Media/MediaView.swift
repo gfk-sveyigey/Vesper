@@ -1596,9 +1596,14 @@ private struct EmbySeriesBrowserView: View {
                 } else {
                     MediaLibraryListRow(source: source, item: item, transition: transition)
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .clipped()
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
                                          showsEmbyFacts: true, showsSeriesSeasonFacts: scope == .titles,
                                          openEmbyDetails: { openDetail(route) }) { EmptyView() })

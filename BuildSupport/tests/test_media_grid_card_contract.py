@@ -46,6 +46,13 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertNotIn("MediaGridCardActionMenu(", artwork_content)
         self.assertLess(artwork_area.index("transitionedArtwork"), artwork_area.index("MediaGridCardActionMenu("))
 
+    def test_emby_browser_grid_menu_hit_region_is_confined_to_each_cell(self):
+        browser = self.media.split("private var browserItems:", 1)[1].split("private func loadPage()", 1)[0]
+        self.assertIn(".frame(maxWidth: .infinity, alignment: .topLeading)", browser)
+        self.assertIn(".contentShape(Rectangle())", browser)
+        self.assertIn(".clipped()", browser)
+        self.assertLess(browser.index(".contentShape(Rectangle())"), browser.index(".modifier(MediaThumbnailMenu"))
+
     def test_status_material_is_debug_configurable(self):
         self.assertIn("if showsStatusInfo", self.card)
         self.assertIn("var showsStatusBackground = true", self.card)
