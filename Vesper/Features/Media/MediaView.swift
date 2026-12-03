@@ -1566,35 +1566,37 @@ private struct EmbySeriesBrowserView: View {
             let route = EmbyMediaRoute.detail(source, item, origin: detailOrigin)
             let transition = artworkZoom.map { (id: route, namespace: $0) }
             Button { openDetail(route) } label: {
-                if displayLayout == .grid {
-                    let aspectRatio: CGFloat = 2.0 / 3.0
-                    let artworkRequest = MediaGridCardArtworkRequest(
-                        identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
-                        load: {
-                            await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
-                                                                   imageOrientation: .portrait)
-                        }
-                    )
-                    MediaGridCard(
-                        artworkRequest: artworkRequest,
-                        style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
-                                                  fixedImageHeight: layout.thumbnailHeight,
-                                                  borderWidth: 1),
-                        artworkTransitionSource: transition.map {
-                            MediaGridCardArtworkTransitionSource(id: $0.id, namespace: $0.namespace)
-                        },
-                        placeholder: { state in
-                            switch state {
-                            case .failed(_), .unavailable:
-                                MediaCardBackdrop(showsMissingArtwork: true)
-                            case .loading, .loaded(_):
-                                MediaCardBackdrop()
+                Group {
+                    if displayLayout == .grid {
+                        let aspectRatio: CGFloat = 2.0 / 3.0
+                        let artworkRequest = MediaGridCardArtworkRequest(
+                            identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
+                            load: {
+                                await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                                       imageOrientation: .portrait)
                             }
-                        },
-                        title: { EmptyView() }
-                    )
-                } else {
-                    MediaLibraryListRow(source: source, item: item, transition: transition)
+                        )
+                        MediaGridCard(
+                            artworkRequest: artworkRequest,
+                            style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
+                                                      fixedImageHeight: layout.thumbnailHeight,
+                                                      borderWidth: 1),
+                            artworkTransitionSource: transition.map {
+                                MediaGridCardArtworkTransitionSource(id: $0.id, namespace: $0.namespace)
+                            },
+                            placeholder: { state in
+                                switch state {
+                                case .failed(_), .unavailable:
+                                    MediaCardBackdrop(showsMissingArtwork: true)
+                                case .loading, .loaded(_):
+                                    MediaCardBackdrop()
+                                }
+                            },
+                            title: { EmptyView() }
+                        )
+                    } else {
+                        MediaLibraryListRow(source: source, item: item, transition: transition)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
