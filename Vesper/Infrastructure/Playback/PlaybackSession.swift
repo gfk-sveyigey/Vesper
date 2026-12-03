@@ -390,22 +390,18 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 let startPosition: Double
                 if let position { startPosition = position }
                 else if self.effectivePlayed(for: item) || automaticEpisodeAdvance {
-                    warmed?.resumePosition.cancel()
                     startPosition = 0
                 } else if !PlaybackPreferences.remembersProgress {
-                    warmed?.resumePosition.cancel()
                     startPosition = 0
                 } else if let source, source.kind == .emby {
                     if let warmed, warmed.progressPriority == EmbyProgressPriority.sources {
                         startPosition = warmed.resumePosition
                     } else {
-                        warmed?.resumePosition.cancel()
                         startPosition = await self.embyResumePosition(for: item, source: source,
                                                                      serverPosition: resolved.resumePosition,
                                                                      duration: resolved.duration ?? item.duration)
                     }
                 } else {
-                    warmed?.resumePosition.cancel()
                     startPosition = self.savedProgress(for: item)
                 }
                 guard !Task.isCancelled, self.generation == token else { resolved.release(); return }
