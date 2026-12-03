@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import AVKit
 
-public enum EngineID: String, Sendable, CaseIterable { case aether, vlc }
 public enum DecodePreference: String, Sendable { case hardware, software }
 public enum EnginePhase: Sendable, Equatable { case idle, loading, playing, paused, ended, failed(String) }
 
@@ -114,7 +113,6 @@ public struct EngineConfiguration: Sendable {
     public var backgroundEnabled = true
     public var automaticPiP = false
     public var subtitleFontSize: Double = 22
-    public var subtitleDelay: Double = 0
     /// Optional Emby compressed-media cache budget, in bytes.
     public var preloadCacheLimitBytes: Int? = nil
     public var requestHeaders: [String: String] = [:]
@@ -132,7 +130,7 @@ public struct EngineExternalSubtitle: Sendable {
         self.url = url; self.name = name; self.language = language; self.format = format; self.headers = headers
     }
 }
-/// Value-only state; no FFmpeg/VLC pointers or upstream Swift types cross a bridge.
+/// Value-only state shared between the driver and playback UI.
 @MainActor public struct EngineSnapshot {
     public var phase: EnginePhase = .idle
     public var time: Double = 0
@@ -144,59 +142,12 @@ public struct EngineExternalSubtitle: Sendable {
     public var actualDecoder: DecodePreference?
     public var audio: [EngineTrack] = []
     public var subtitles: [EngineTrack] = []
-    public var subtitleText = ""
-    public var subtitleImage: UIImage?
     public var pipPossible = false
     public var pipActive = false
     /// The source is retained but its background video pipeline was released.
     /// The host must rebuild before seeking or sending another play command.
     public var requiresForegroundReload = false
     public init() {}
-}
-@MainActor public protocol PlaybackDriver: AnyObject {
-    var id: EngineID { get }
-    var view: UIView { get }
-    var snapshot: EngineSnapshot { get }
-    var diagnosticMetrics: [EngineDiagnosticMetric] { get }
-    var downloadSample: EngineDownloadSample? { get }
-    var mediaInformation: MediaProbe? { get }
-    /// Changes when the video output advances; nil when the driver cannot report it.
-    var renderedFrameMarker: Double? { get }
-    var nativePiPController: AVPictureInPictureController? { get }
-    var nowPlayingAVPlayer: AVPlayer? { get }
-    var canReplaceMediaInPictureInPicture: Bool { get }
-    var restoreUI: ((@escaping (Bool) -> Void) -> Void)? { get set }
-    func load(url: URL, configuration: EngineConfiguration) async throws
-    func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws
-    func play() throws
-    func pause()
-    func seek(to seconds: Double) async throws
-    func seek(to seconds: Double, fast: Bool) async throws
-    func scrubPreview(at seconds: Double) async -> UIImage?
-    func shutdown() async
-    func configure(_ configuration: EngineConfiguration)
-    func selectAudio(_ id: String)
-    func selectSubtitle(_ id: String?)
-    func setPiPActive(_ active: Bool)
-    func preparePiP()
-    func startPiP()
-    func stopPiP()
-}
-extension PlaybackDriver {
-    public var nowPlayingAVPlayer: AVPlayer? { nil }
-    public var canReplaceMediaInPictureInPicture: Bool { false }
-    public func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws {
-        throw PlaybackCoreError.failed("当前播放引擎不支持在画中画中替换视频。")
-    }
-    public var diagnosticMetrics: [EngineDiagnosticMetric] { [] }
-    public var downloadSample: EngineDownloadSample? { nil }
-    public var mediaInformation: MediaProbe? { nil }
-    public var renderedFrameMarker: Double? { nil }
-    public func preparePiP() {}
-    public func scrubPreview(at seconds: Double) async -> UIImage? { nil }
-    public func seek(to seconds: Double, fast: Bool) async throws {
-        try await seek(to: seconds)
-    }
 }
 public enum PlaybackCoreError: LocalizedError {
     case failed(String), cancelled

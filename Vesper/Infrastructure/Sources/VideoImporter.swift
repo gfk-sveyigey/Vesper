@@ -1,9 +1,6 @@
 import Foundation
 import AVFoundation
 import UniformTypeIdentifiers
-import PlaybackContracts
-import VesperAetherBridge
-import VesperVLCBridge
 import UIKit
 
 /// Serializes imports and keeps potentially large file copies off the main actor.
@@ -54,7 +51,6 @@ actor VideoImporter {
         guard url.isFileURL else { return .unreadable }
         defer { withExtendedLifetime(access) {} }
         var result = Inspection.unreadable
-        var fallbackCopy: IncomingFileAccess?
         var error: NSError?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readable in
             guard (try? readable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
@@ -64,18 +60,7 @@ actor VideoImporter {
             do { _ = try handle.read(upToCount: 1) }
             catch { return }
             guard Self.isVideoType(readable) else { result = .notVideo; return }
-            // Metadata comes through the isolated Aether FFmpeg boundary.
             guard let probe = try? AetherMediaProbe.inspect(readable), probe.hasVideo else {
-                // libVLC parsing is async. Copy while the coordinator's read lease
-                // is held; never carry its provider URL beyond this accessor.
-                let manager = FileManager.default
-                let directory = manager.temporaryDirectory.appendingPathComponent("Vesper-probe-\(UUID().uuidString)", isDirectory: true)
-                do {
-                    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-                    let copy = directory.appendingPathComponent(readable.lastPathComponent)
-                    try manager.copyItem(at: readable, to: copy)
-                    fallbackCopy = IncomingFileAccess(url: copy, temporaryDirectory: directory)
-                } catch { try? manager.removeItem(at: directory) }
                 result = .notVideo
                 return
             }
@@ -85,14 +70,6 @@ actor VideoImporter {
                 width: probe.width, height: probe.height, byteCount: size.map(Int64.init)))
         }
         guard error == nil else { return .unreadable }
-        if let copy = fallbackCopy {
-            defer { withExtendedLifetime(copy) {} }
-            guard !Task.isCancelled, let probe = try? await VLCMediaProbe.inspect(copy.url), probe.hasVideo else { return .notVideo }
-            let size = try? copy.url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            return .video(IncomingVideo(access: access,
-                duration: probe.duration.isFinite && probe.duration > 0 ? probe.duration : nil,
-                width: probe.width, height: probe.height, byteCount: size.map(Int64.init)))
-        }
         return result
     }
 
@@ -102,9 +79,7 @@ actor VideoImporter {
     }
 
     func probeDuration(at url: URL) async -> Double {
-        if let probe = try? AetherMediaProbe.inspect(url), probe.hasVideo,
-           probe.duration.isFinite, probe.duration > 0 { return probe.duration }
-        guard !Task.isCancelled, let probe = try? await VLCMediaProbe.inspect(url), probe.hasVideo,
+        guard !Task.isCancelled, let probe = try? AetherMediaProbe.inspect(url), probe.hasVideo,
               probe.duration.isFinite, probe.duration > 0 else { return 0 }
         return probe.duration
     }
@@ -118,10 +93,9 @@ actor VideoImporter {
             let result = try await generator.image(at: .zero)
             return UIImage(cgImage: result.image).jpegData(compressionQuality: 0.85)
         } catch {
-            // The fallback probe/thumbnail path creates no UI playback session.
+            guard !Task.isCancelled, let image = await AetherMediaProbe.thumbnail(url) else { return nil }
+            return image.jpegData(compressionQuality: 0.85)
         }
-        if Task.isCancelled { return nil }
-        return try? await VLCMediaProbe.thumbnail(url)
     }
 
     enum ImportFailure: LocalizedError {

@@ -13,7 +13,7 @@ SWIFTC = shutil.which(os.environ.get('SWIFTC', 'swiftc'))
 @unittest.skipUnless(SWIFTC, 'Swift compiler is required')
 class PlaybackTrackRestorationTests(unittest.TestCase):
     def test_switch_restore_override_and_ambiguous_tracks(self):
-        contracts = (ROOT / 'Playback/Contracts/PlaybackContracts.swift').read_text()
+        contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         track = contracts.split('public struct EngineTrack', 1)[1].split('public struct EngineDiagnosticMetric', 1)[0]
         core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
         state_machine = core.split('enum PlaybackTrackIntent', 1)[1].split('/// The UI talks', 1)[0]
@@ -66,11 +66,11 @@ class PlaybackTrackRestorationTests(unittest.TestCase):
         assert(Match.match(japanese, in: [jpn, otherJapanese]) == nil)
         assert(Match.match(hans, in: [hant, EngineTrack(id: "generic", name: "Chinese", language: "zh")]) == nil)
         let surround = EngineTrack(id: "old", name: "Track 2 (aac)", language: "jpn", codec: "aac", channels: 6)
-        let stereo = EngineTrack(id: "vlc-stereo", name: "Japanese", language: "ja", codec: "mp4a", channels: 2)
-        let surroundMatch = EngineTrack(id: "vlc-surround", name: "Japanese", language: "ja", codec: "mp4a", channels: 6)
+        let stereo = EngineTrack(id: "stereo", name: "Japanese", language: "ja", codec: "mp4a", channels: 2)
+        let surroundMatch = EngineTrack(id: "surround", name: "Japanese", language: "ja", codec: "mp4a", channels: 6)
         assert(Match.match(surround, in: [stereo, surroundMatch]) == surroundMatch)
-        let vlcSubtitle = EngineTrack(id: "vlc-sub", name: "Track 3", language: "chi", sourceTitle: "简体中文")
-        assert(Match.match(vlcSubtitle, in: [hant, hans]) == hans)
+        let matchedSubtitle = EngineTrack(id: "matched-sub", name: "Track 3", language: "chi", sourceTitle: "简体中文")
+        assert(Match.match(matchedSubtitle, in: [hant, hans]) == hans)
     }
 }
 '''

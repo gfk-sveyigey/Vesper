@@ -138,7 +138,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Audit playback framework isolation
+      - name: Verify App Group configuration
         if: steps.check.outputs.exists == 'false'
         run: |
           set -e
@@ -149,7 +149,6 @@ jobs:
           }
           test "$(plutil -extract VesperAppGroupIdentifier raw "$APP/Info.plist")" = \
                "$(plutil -extract VesperAppGroupIdentifier raw "$APP/PlugIns/VesperShare.appex/Info.plist")"
-          python3 BuildSupport/audit_playback_isolation.py "$APP"
 
       - name: Package unsigned IPA
         if: steps.check.outputs.exists == 'false'

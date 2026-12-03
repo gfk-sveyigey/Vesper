@@ -6,28 +6,26 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class HeadphoneSpatialAudioTests(unittest.TestCase):
-    def test_default_on_preference_reaches_both_engines(self):
+    def test_default_on_preference_reaches_aether(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
-        contracts = (ROOT / 'Playback/Contracts/PlaybackContracts.swift').read_text()
+        contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
-        aether = (ROOT / 'Playback/AetherBridge/AetherDriver.swift').read_text()
-        vlc = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
+        aether = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
         self.assertIn('private var headphoneSpatialAudio = true', settings)
         self.assertIn('Toggle("耳机空间音效", isOn: $headphoneSpatialAudio)', settings)
         self.assertIn('public var headphoneSpatialAudio = true', contracts)
         self.assertIn('value.headphoneSpatialAudio = PlaybackPreferences.headphoneSpatialAudio', session)
         self.assertIn('AudioShaping(binaural: configuration.headphoneSpatialAudio)', aether)
-        self.assertIn('configuration.headphoneSpatialAudio ? .binaural : .unset', vlc)
 
     def test_aetherengine_is_pinned_to_latest_release_tag(self):
         project = (ROOT / 'Vesper.xcodeproj/project.pbxproj').read_text()
-        self.assertIn('requirement = { kind = exactVersion; version = 7.76.0; };', project)
-        # AetherEngine 7.76.0 requires FFmpegBuild >=3.19.2,<3.20.0.
-        self.assertIn('requirement = { kind = exactVersion; version = 3.19.2; };', project)
+        self.assertIn('requirement = { kind = exactVersion; version = 7.78.0; };', project)
+        # AetherEngine 7.78.0 requires FFmpegBuild >=3.19.3,<3.20.0.
+        self.assertIn('requirement = { kind = exactVersion; version = 3.19.3; };', project)
         dependencies = json.loads((ROOT / 'Playback/Dependencies.json').read_text())
-        self.assertEqual(dependencies['AetherEngine']['version'], '7.76.0')
-        self.assertEqual(dependencies['AetherEngine']['revision'], '506d3fc1467e6653320b1071b194c8c19420866f')
-        self.assertEqual(dependencies['FFmpegBuild']['version'], '3.19.2')
+        self.assertEqual(dependencies['AetherEngine']['version'], '7.78.0')
+        self.assertEqual(dependencies['AetherEngine']['revision'], 'be269bb8ce92bd983bb9210636accbbc88060b70')
+        self.assertEqual(dependencies['FFmpegBuild']['version'], '3.19.3')
 
     def test_setting_and_footer_are_localized_in_all_supported_languages(self):
         locales = ('de', 'en', 'es', 'fr', 'ja', 'ko', 'zh-Hans', 'zh-Hant')

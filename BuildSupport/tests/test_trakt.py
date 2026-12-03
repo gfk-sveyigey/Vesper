@@ -12,13 +12,13 @@ SWIFTC = shutil.which(os.environ.get("SWIFTC", "swiftc"))
 
 def production_checks_source():
     source = (ROOT / "Vesper/Infrastructure/Services/TraktAccountStore.swift").read_text()
-    values = source[source.index("struct TraktAccountSettings:"):source.index("/// Shared by both engines.")]
+    values = source[source.index("struct TraktAccountSettings:"):source.index("/// Loading, seeking and decoder replacement")]
     values += source[source.index("enum EmbyProgressSource:"):source.index("extension TraktAccountStore {")]
     values += source[source.index("enum TraktResumeProgress {"):]
     refresh = source[source.index("    private func accessToken("):source.index("    /// Refreshes once")]
     refresh = refresh.replace("private func accessToken", "func accessToken", 1)
     api = source[source.index("    func api("):source.index("    private func save(")]
-    return """import Foundation
+    return r"""import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif

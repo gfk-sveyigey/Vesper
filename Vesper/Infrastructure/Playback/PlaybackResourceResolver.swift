@@ -1,6 +1,5 @@
 import Foundation
 @preconcurrency import Photos
-import PlaybackContracts
 
 /// Owns access to a URL until playback stops, including security scope and
 /// downloaded Photos files. Never release these when the player sheet closes.

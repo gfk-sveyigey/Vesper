@@ -290,7 +290,7 @@ enum AppCacheStore {
         source = (ROOT / 'Vesper/Infrastructure/Services/TraktAccountStore.swift').read_text()
         start = source.index('struct TraktMediaIdentity:')
         models += source[start:source.index('\n}', start) + 2] + '\n'
-        source = (ROOT / 'Playback/Contracts/PlaybackContracts.swift').read_text()
+        source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         models += source[source.index('public struct EngineExternalSubtitle'):source.index('/// Value-only state')]
         source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
         models += source[source.index('struct TranscodedPlaybackResource'):source.index('/// The UI talks')]
@@ -311,7 +311,7 @@ enum AppCacheStore {
         ]:
             unit = Path(temp) / Path(name).name
             unit.write_text('#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n' +
-                            (ROOT / 'Vesper/Infrastructure' / name).read_text().replace('import PlaybackContracts', ''))
+                            (ROOT / 'Vesper/Infrastructure' / name).read_text())
             units.append(str(unit))
         subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
                         *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)

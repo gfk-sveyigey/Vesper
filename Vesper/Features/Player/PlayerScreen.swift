@@ -3,7 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 import AVFoundation
 import QuartzCore
-import PlaybackContracts
 
 /// An Observation tracking boundary: timeline changes invalidate this region only.
 private struct PlayerTimelineRegion<Content: View>: View {
@@ -237,7 +236,6 @@ struct PlayerScreen: View {
             .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
-            .onChange(of: session.currentEngine) { _, _ in resetScrubbing() }
             .onChange(of: session.errorMessage) { _, message in if message != nil { revealControls() } }
             .onChange(of: session.playbackNotice) { _, message in if message != nil { showingNotice = true; revealControls() } }
             .onChange(of: session.playbackTransitionNotice) { _, notice in
@@ -801,7 +799,7 @@ struct PlayerScreen: View {
     private var diagnosticOverlay: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             VStack(alignment: .leading, spacing: 5) {
-                Text("\(VesperLocalization.string("播放调试信息")) · \(session.diagnosticEngineTitle)")
+                Text("播放调试信息")
                     .font(.caption.weight(.semibold))
                 let metrics = session.diagnosticMetrics
                 if metrics.isEmpty {
@@ -870,13 +868,8 @@ struct PlayerScreen: View {
                     session.setCurrentDecoder(decoder)
                 }
             })
-        let engineMenu = UIMenu(title: session.currentEngine.title,
-                               image: UIImage(systemName: "play.rectangle"), children:
-            PlaybackEngine.allCases.map { engine in
-                UIAction(title: engine.title, state: engine == session.currentEngine ? .on : .off) { _ in session.setCurrentEngine(engine) }
-            })
         return UIMenu(children: [
-            UIMenu(options: .displayInline, children: [engineMenu, decoding]),
+            UIMenu(options: .displayInline, children: [decoding]),
             UIMenu(options: .displayInline, children: [
                 menuAction(VesperLocalization.string("弹幕设置"), symbol: "text.bubble") { requestPanel(.danmaku) },
                 menuAction(VesperLocalization.string("字幕设置"), symbol: "textformat.size") { requestPanel(.subtitles) },
@@ -965,8 +958,8 @@ struct PlayerScreen: View {
                 case .more:
                     SettingsPage {
                         SettingsSection {
-                            SettingsPicker("播放内核", selection: Binding(get: { session.currentEngine }, set: { session.setCurrentEngine($0) })) {
-                                ForEach(PlaybackEngine.allCases) { engine in Text(verbatim: engine.title).tag(engine) }
+                            SettingsPicker("优先解码方式", selection: Binding(get: { session.currentDecoder }, set: { session.setCurrentDecoder($0) })) {
+                                ForEach(PlaybackDecoder.allCases) { decoder in Text(LocalizedStringKey(decoder.title)).tag(decoder) }
                             }
                         }
                         SettingsSection {
@@ -1071,8 +1064,7 @@ struct PlayerScreen: View {
             if !session.isSeeking {
                 let marker = session.renderedFrameMarker
                 if let initial = handoff.frameMarker, let marker {
-                    // VLC's picture count is live, while isLoading can lag until the next session poll.
-                    if (session.currentEngine == .vlc || !session.isLoading) && marker != initial { break }
+                    if !session.isLoading && marker != initial { break }
                 } else if !session.isLoading, clock.now >= unreportedFrameGrace { break }
             }
             do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
@@ -1420,7 +1412,7 @@ private struct PlayerMediaInfoView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .navigationTitle(showsDetails ? "详细信息" : "视频简介")
         .toolbarTitleDisplayMode(.inline)
-        .task(id: "\(session.currentItem?.id.localID ?? "")|\(session.currentEngine.rawValue)|\(session.currentDecoder.rawValue)") {
+        .task(id: "\(session.currentItem?.id.localID ?? "")|\(session.currentDecoder.rawValue)") {
             loading = true
             details = nil
             let result = await session.mediaDetails(showsDetails: showsDetails)
@@ -1563,8 +1555,8 @@ final class PlayerVideoSurfaceController: UIViewController {
         stopRotationSynchronization()
         let revision = rotationRevision
         rotationFrames = frames
-        // Both engines disable implicit actions when laying out their video
-        // layers. UIKit animates the hosting view, but those layers otherwise
+        // Aether disables implicit actions when laying out its video layers.
+        // UIKit animates the hosting view, but those layers otherwise
         // jump straight to the final bounds/position, moving the visible video
         // centre mid-rotation. Supply only the missing geometry animation,
         // using the same transition coordinator and retaining live playback.

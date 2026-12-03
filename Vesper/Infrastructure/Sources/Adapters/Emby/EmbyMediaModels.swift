@@ -1,5 +1,4 @@
 import Foundation
-import PlaybackContracts
 
 struct EmbyMediaStreamDetails: Hashable, Sendable, Identifiable {
     let id: Int

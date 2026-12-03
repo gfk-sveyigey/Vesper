@@ -1,35 +1,17 @@
-Vesper PlaybackCore — dual-engine integration
+Vesper PlaybackCore — Aether integration
 
-AetherEngine 7.72.0
+AetherEngine 7.78.0
 Copyright (C) 2026 Vincent Herbst
 License: LGPL-3.0 with the upstream Apple Store / DRM Exception.
 Full upstream license: AetherEngine-LICENSE.txt, bundled with this application.
-Source: https://github.com/superuser404notfound/AetherEngine/tree/7.72.0
-Revision: 8b737c24c7dcafe6cded8ddb7863591bc39fab97
-AetherEngine and its FFmpegBuild dependencies use an isolated dynamic bridge.
+Source: https://github.com/superuser404notfound/AetherEngine/tree/7.78.0
+Revision: be269bb8ce92bd983bb9210636accbbc88060b70
 Optional patented object-audio and dual-layer Dolby Vision components are not enabled by this integration.
 
-Aether FFmpegBuild 3.19.2 and its bundled libraries
-Source: https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.2
+Aether FFmpegBuild 3.19.3 and its bundled libraries
+Source: https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.3
 Includes FFmpeg, dav1d, zimg and zvbi; consult upstream component licenses,
 patches and build information. A framework/module prefix is not C symbol renaming.
 LibDovi: https://github.com/superuser404notfound/LibDovi/tree/2.2.0
-
-SwiftVLC 1.0.0
-Copyright (c) 2025 Omar Albeik
-License: MIT. Full text: SwiftVLC-LICENSE.txt, bundled with this application.
-Source: https://github.com/harflabs/SwiftVLC/tree/v1.0.0
-Revision: 192393a45cdcd7ebb6befac26586360b8b1676b3
-Native binary SHA-256: 23509b945aafb97634d2e66af24a377d7bd50b672aba8f5dec1d6f9ef8614045
-
-libVLC 4 and its bundled contribs
-libVLC is licensed under LGPL-2.1-or-later. Its static native archive is linked
-only inside VesperVLCBridge.framework, not into the application or Aether bridge.
-SwiftVLC's MIT license does not replace licenses of libVLC or its contribs.
-Native build sources, patches and component details:
-https://github.com/harflabs/SwiftVLC/tree/v1.0.0/scripts
-https://www.videolan.org/legal.html
-Redistribution still requires component-license and source/relinking compliance;
-placing a static library in a dynamic wrapper alone does not satisfy those duties.
 
 Vesper integration source: https://github.com/gfk-sveyigey/Vesper

@@ -2,9 +2,6 @@ import Foundation
 import Network
 import UIKit
 import AVKit
-import PlaybackContracts
-import VesperAetherBridge
-import VesperVLCBridge
 
 enum PlaybackDiagnostics {
     static let controlTopPortraitSpacingKey = "debug.playback.controlTopPortraitSpacing"
@@ -130,17 +127,14 @@ struct PlaybackTrackRestoration {
     }
 }
 
-/// The UI talks only to this owner. Engine creation, retirement and failover
+/// The UI talks only to this owner. Engine creation, retirement and server fallback
 /// share one serial task chain. Decoder switching stages a muted candidate.
 @MainActor final class PlaybackCore {
-    private(set) var driver: (any PlaybackDriver)?
-    private(set) var engineID: EngineID = .aether
+    private(set) var driver: AetherDriver?
     private(set) var snapshot = EngineSnapshot()
     private(set) var isTransitioning = false
     var onChange: (() -> Void)?
-    var restoreUI: ((@escaping (Bool) -> Void) -> Void)?
     var log: ((String) -> Void)?
-    var onEngineFallback: ((EngineID, EngineID) -> Void)?
     weak var transcodingProvider: (any PlaybackTranscodingProvider)?
     private var transition: Task<Void, Never>?
     private var decoderPreparation: Task<DecodePreference?, Error>?
@@ -151,8 +145,6 @@ struct PlaybackTrackRestoration {
     var playbackURL: URL? { url }
     var requestedAutoplay: Bool { configuration.autoplay }
     private var configuration = EngineConfiguration()
-    private var attempted: Set<EngineID> = []
-    private var hasTriedServer = false
     private var serverAttemptCount = 0
     private var lastError: Error?
     private var audioIntent: PlaybackTrackIntent = .automatic
@@ -181,7 +173,7 @@ struct PlaybackTrackRestoration {
         subtitleRestoration.begin(subtitleIntent, now: now)
     }
 
-    private func restoreTracks(on driver: any PlaybackDriver, from state: EngineSnapshot) {
+    private func restoreTracks(on driver: AetherDriver, from state: EngineSnapshot) {
         let now = ProcessInfo.processInfo.systemUptime
         if case .select(let id)? = audioRestoration.update(audioIntent, tracks: state.audio, now: now, match: Self.match(_:in:)) {
             driver.selectAudio(id)
@@ -211,10 +203,10 @@ struct PlaybackTrackRestoration {
         return true
     }
 
-    func load(_ url: URL, preferred: EngineID, configuration: EngineConfiguration, audio: PlaybackTrackIntent,
+    func load(_ url: URL, configuration: EngineConfiguration, audio: PlaybackTrackIntent,
               subtitle: PlaybackTrackIntent, server: (any PlaybackTranscodingProvider)? = nil,
               replacingInPictureInPicture: Bool = false) async throws {
-        let reusableDriver = replacingInPictureInPicture && driver?.id == preferred ? driver : nil
+        let reusableDriver = replacingInPictureInPicture ? driver : nil
         let barrier: Task<Void, Never>?
         if reusableDriver != nil {
             let previous = transition
@@ -235,10 +227,9 @@ struct PlaybackTrackRestoration {
         transcodingProvider = server
         let generation = UUID(); token = generation
         self.url = url; self.configuration = configuration
-        attempted = []; hasTriedServer = false; lastError = nil
         serverAttemptCount = 0
+        lastError = nil
         timelineOffset = 0; originalDuration = 0
-        engineID = preferred
         isTransitioning = true
         snapshot = EngineSnapshot()
         snapshot.phase = .loading
@@ -247,7 +238,7 @@ struct PlaybackTrackRestoration {
         let operation = Task { [weak self] in
             await barrier?.value
             guard let self, self.token == generation, !Task.isCancelled else { return }
-            await self.open(url, preferred: preferred, generation: generation, reusing: reusableDriver)
+            await self.open(url, generation: generation, reusing: reusableDriver)
         }
         transition = operation
         await withTaskCancellationHandler { await operation.value } onCancel: { operation.cancel() }
@@ -258,7 +249,7 @@ struct PlaybackTrackRestoration {
 
     func setAppBackgrounded(_ backgrounded: Bool) {
         isAppBackgrounded = backgrounded
-        if backgrounded, engineID == .aether { aetherBackgroundRecoveryPending = true }
+        if backgrounded { aetherBackgroundRecoveryPending = true }
     }
     /// Return a retirement barrier so file access is kept alive until all native
     /// readers and pending open/seek work stop. Never await yourself in this chain.
@@ -286,18 +277,16 @@ struct PlaybackTrackRestoration {
     /// Stage a paused, muted decoder while the active driver continues playing.
     /// Failure leaves the active player and server session untouched.
     func switchDecoder(to decoder: DecodePreference) async throws -> DecodePreference? {
-        guard engineID != .vlc, decoderPreparation == nil, !isTransitioning,
+        guard decoderPreparation == nil, !isTransitioning,
               let active = driver, let url, snapshot.seekable,
               snapshot.phase == .playing || snapshot.phase == .paused,
               !snapshot.pipActive else {
             throw PlaybackCoreError.failed("当前播放状态暂不支持后台切换解码")
         }
         let generation = token
-        let id = engineID
         let operation = Task { @MainActor [weak self] () throws -> DecodePreference? in
             guard let self else { throw CancellationError() }
-            let candidate: any PlaybackDriver = id == .aether ? AetherDriver() : VLCDriver()
-            candidate.restoreUI = active.restoreUI
+            let candidate: AetherDriver = AetherDriver()
             do {
                 var preparation = self.configuration
                 preparation.decoder = decoder
@@ -328,12 +317,7 @@ struct PlaybackTrackRestoration {
                 applied.position = target
                 active.pause()
                 candidate.configure(applied)
-                do {
-                    if applied.autoplay { try candidate.play() } else { candidate.pause() }
-                } catch {
-                    if applied.autoplay { try? active.play() }
-                    throw error
-                }
+                if applied.autoplay { candidate.play() } else { candidate.pause() }
                 self.monitor?.cancel()
                 self.retainTrackIntents(from: active.snapshot)
                 self.driver = candidate
@@ -362,68 +346,54 @@ struct PlaybackTrackRestoration {
             onCancel: { operation.cancel() }
     }
 
-    private func open(_ url: URL, preferred: EngineID, generation: UUID,
-                      reusing reusableDriver: (any PlaybackDriver)? = nil) async {
-        var order = [preferred] + EngineID.allCases.filter { $0 != preferred }
-        order.removeAll { attempted.contains($0) }
-        for id in order {
-            guard token == generation, !Task.isCancelled else { return }
-            if engineID != id, !attempted.isEmpty || hasTriedServer {
-                onEngineFallback?(engineID, id)
+    private func open(_ url: URL, generation: UUID,
+                      reusing reusableDriver: AetherDriver? = nil) async {
+        guard token == generation, !Task.isCancelled else { return }
+        let candidate = reusableDriver ?? AetherDriver()
+        driver = candidate
+        snapshot.phase = .loading; onChange?()
+        do {
+            log?("打开 Aether，position=\(configuration.position)")
+            var localConfiguration = configuration
+            if transcodingProvider != nil && localConfiguration.preloadCacheLimitBytes == nil {
+                localConfiguration.preloadCacheLimitBytes = await EmbyPreloadCacheSettings.currentLimitBytes()
+                guard token == generation, !Task.isCancelled else { await candidate.shutdown(); return }
+                self.configuration.preloadCacheLimitBytes = localConfiguration.preloadCacheLimitBytes
             }
-            attempted.insert(id); engineID = id
-            let reused = reusableDriver?.id == id ? reusableDriver : nil
-            let candidate: any PlaybackDriver
-            if let reused {
-                candidate = reused
+            localConfiguration.position = max(0, configuration.position - timelineOffset)
+            if reusableDriver != nil {
+                try await candidate.replaceMediaInPictureInPicture(url: url, configuration: localConfiguration)
             } else {
-                candidate = id == .aether ? AetherDriver() : VLCDriver()
+                try await candidate.load(url: url, configuration: localConfiguration)
             }
-            candidate.restoreUI = { [weak self] completion in
-                guard let restore = self?.restoreUI else { completion(false); return }; restore(completion)
-            }
-            driver = candidate
-            snapshot.phase = .loading; onChange?()
-            do {
-                log?("打开引擎 \(id.rawValue)，position=\(configuration.position)")
-                var localConfiguration = configuration
-                if transcodingProvider != nil && localConfiguration.preloadCacheLimitBytes == nil {
-                    localConfiguration.preloadCacheLimitBytes = await EmbyPreloadCacheSettings.currentLimitBytes()
-                    guard token == generation, !Task.isCancelled else { await candidate.shutdown(); return }
-                    self.configuration.preloadCacheLimitBytes = localConfiguration.preloadCacheLimitBytes
-                }
-                localConfiguration.position = max(0, configuration.position - timelineOffset)
-                if reused != nil {
-                    try await candidate.replaceMediaInPictureInPicture(url: url, configuration: localConfiguration)
-                } else {
-                    try await candidate.load(url: url, configuration: localConfiguration)
-                }
-                try Task.checkCancellation()
-                guard token == generation else { await candidate.shutdown(); return }
-                localConfiguration = self.configuration
-                localConfiguration.position = max(0, self.configuration.position - timelineOffset)
-                candidate.configure(localConfiguration)
-                if localConfiguration.autoplay { try candidate.play() } else { candidate.pause() }
-                beginTrackRestoration()
-                restoreTracks(on: candidate, from: candidate.snapshot)
-                snapshot = candidate.snapshot
-                if hasTriedServer { transcodingProvider?.didActivateTranscoding() }
-                isTransitioning = false; lastError = nil
-                poll(generation: generation)
-                return
-            } catch {
-                // Fully retire failed instances before trying the other engine.
-                log?("引擎 \(id.rawValue) 失败：\(error.localizedDescription)")
-                await candidate.shutdown()
-                if driver === candidate { driver = nil }
-                guard token == generation, !Task.isCancelled else { return }
-                lastError = error
-            }
+            try Task.checkCancellation()
+            guard token == generation else { await candidate.shutdown(); return }
+            localConfiguration = self.configuration
+            localConfiguration.position = max(0, self.configuration.position - timelineOffset)
+            candidate.configure(localConfiguration)
+            if localConfiguration.autoplay { candidate.play() } else { candidate.pause() }
+            beginTrackRestoration()
+            restoreTracks(on: candidate, from: candidate.snapshot)
+            snapshot = candidate.snapshot
+            if serverAttemptCount > 0 { transcodingProvider?.didActivateTranscoding() }
+            isTransitioning = false; lastError = nil
+            poll(generation: generation)
+            return
+        } catch {
+            // Retire the failed player before requesting a server fallback.
+            log?("Aether 播放失败：\(error.localizedDescription)")
+            await candidate.shutdown()
+            if driver === candidate { driver = nil }
+            guard token == generation, !Task.isCancelled else { return }
+            lastError = error
         }
-        // Each engine is tried once per bounded output tier: original, remux,
-        // then a known H.264/AAC server encode. No unlimited failover loop.
+        await openServerFallback(generation: generation)
+    }
+
+    private func openServerFallback(generation: UUID) async {
+        guard token == generation, !Task.isCancelled else { return }
+        // Bounded fallback: server remux, then H.264/AAC transcode.
         if serverAttemptCount < 2, let server = transcodingProvider {
-            hasTriedServer = true
             serverAttemptCount += 1
             do {
                 let transcode = try await server.transcode(position: configuration.position,
@@ -441,10 +411,10 @@ struct PlaybackTrackRestoration {
                 originalDuration = transcode.originalDuration
                 self.url = transcode.url
                 configuration.requestHeaders = transcode.headers
-                attempted = []
-                await open(transcode.url, preferred: .aether, generation: generation)
+                await open(transcode.url, generation: generation)
                 return
             } catch {
+                guard token == generation, !Task.isCancelled else { return }
                 lastError = error
                 var shouldRetry = !(error is CancellationError) && !(error is URLError)
                 if let embyError = error as? EmbyError {
@@ -454,18 +424,18 @@ struct PlaybackTrackRestoration {
                     }
                 }
                 if serverAttemptCount < 2 && shouldRetry {
-                    await open(url, preferred: preferred, generation: generation)
+                    await openServerFallback(generation: generation)
                     return
                 }
             }
         }
         guard token == generation, !Task.isCancelled else { return }
         isTransitioning = false
-        snapshot.phase = .failed(lastError?.localizedDescription ?? "所有播放引擎均无法播放此视频。")
+        snapshot.phase = .failed(lastError?.localizedDescription ?? "无法播放此视频。")
         onChange?()
     }
     private static func match(_ old: EngineTrack, in tracks: [EngineTrack]) -> EngineTrack? {
-        // Neither bridge currently exposes a common source-stream identifier.
+        // Native IDs can differ across Aether playback paths and reloads.
         // Its native ID is safe only within the live driver that supplied it.
         let language = EmbyTrackPreferences.normalized(old.language ?? "")
         let script = chineseScript(old)
@@ -571,12 +541,12 @@ struct PlaybackTrackRestoration {
                     }
                     self.snapshot.duration = self.originalDuration
                 }
-                if self.engineID == .aether, self.aetherBackgroundRecoveryPending,
+                if self.aetherBackgroundRecoveryPending,
                    !self.isAppBackgrounded, self.snapshot.phase == .playing {
                     self.aetherBackgroundRecoveryPending = false
                 }
                 if case .failed(let message) = self.snapshot.phase {
-                    if self.engineID == .aether, self.aetherBackgroundRecoveryPending {
+                    if self.aetherBackgroundRecoveryPending {
                         self.snapshot = previous
                         self.snapshot.phase = .paused
                         self.snapshot.requiresForegroundReload = true
@@ -598,9 +568,10 @@ struct PlaybackTrackRestoration {
                         seeking?.cancel()
                         await seeking?.value
                         await driver.shutdown()
-                        guard let self, self.token == generation, !Task.isCancelled, let url = self.url else { return }
+                        guard let self, self.token == generation, !Task.isCancelled else { return }
                         if self.driver === driver { self.driver = nil }
-                        await self.open(url, preferred: .aether, generation: generation)
+                        self.lastError = PlaybackCoreError.failed(message)
+                        await self.openServerFallback(generation: generation)
                     }
                     self.transition = operation
                     return
@@ -627,8 +598,6 @@ struct PlaybackTrackRestoration {
             || old.actualDecoder != new.actualDecoder
             || old.audio != new.audio
             || old.subtitles != new.subtitles
-            || old.subtitleText != new.subtitleText
-            || old.subtitleImage !== new.subtitleImage
             || old.pipPossible != new.pipPossible
             || old.pipActive != new.pipActive
             || old.requiresForegroundReload != new.requiresForegroundReload
@@ -644,7 +613,7 @@ struct PlaybackTrackRestoration {
         var local = updated; local.position = max(0, value.position - timelineOffset)
         driver?.configure(local)
     }
-    func play() { configuration.autoplay = true; do { try driver?.play() } catch { log?(error.localizedDescription) } }
+    func play() { configuration.autoplay = true; driver?.play() }
     func pause() { configuration.autoplay = false; driver?.pause() }
     func scrubPreview(at seconds: Double) async -> UIImage? {
         guard let driver, !isTransitioning, seconds >= timelineOffset else { return nil }
@@ -710,8 +679,7 @@ struct PlaybackTrackRestoration {
                 self.configuration.position = position
                 self.configuration.autoplay = resume
                 self.configuration.requestHeaders = stream.headers
-                self.attempted = []
-                await self.open(stream.url, preferred: self.engineID, generation: generation)
+                await self.open(stream.url, generation: generation)
                 completion(self.lastError == nil && self.driver != nil)
             } catch {
                 guard self.token == generation else { completion(false); return }
@@ -761,7 +729,7 @@ struct PlaybackTrackRestoration {
     }
 }
 
-/// Sample the active network for each Emby load, including engine/server fallbacks.
+/// Sample the active network for each Emby load, including server fallback.
 enum EmbyPreloadCacheSettings {
     static let wifiKey = "emby.preload.wifiMB"
     static let cellularKey = "emby.preload.cellularMB"

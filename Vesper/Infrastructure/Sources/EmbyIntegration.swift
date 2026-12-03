@@ -5,7 +5,6 @@ import ImageIO
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-import PlaybackContracts
 
 @MainActor
 enum MediaSourceServices {
@@ -591,15 +590,13 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         guard let sources = response["MediaSources"] as? [[String: Any]],
               let media = sources.first(where: { $0["Id"] as? String == item.embyMediaSourceID }) ?? sources.first,
               let mediaSourceID = media["Id"] as? String else { throw EmbyError.invalidResponse }
-        // Playback engines without arbitrary HTTP headers authenticate via the URL.
-        let addApiKey = true
         let directURL = media["DirectStreamUrl"] as? String
         let url: URL
-        if let directURL { url = try client.resolveMediaURL(directURL, includeToken: addApiKey) }
+        if let directURL { url = try client.resolveMediaURL(directURL, includeToken: true) }
         else {
             url = try client.mediaURL("Videos/\(itemID)/stream", query: ["static": "true", "MediaSourceId": mediaSourceID,
                                                                            "PlaySessionId": playSessionID, "DeviceId": client.deviceID],
-                                      includeToken: addApiKey)
+                                      includeToken: true)
         }
         var headers = client.playbackHeaders()
         if let required = media["RequiredHttpHeaders"] as? [String: String] {

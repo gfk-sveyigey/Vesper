@@ -1,7 +1,5 @@
 import Foundation
 import Combine
-import VesperAetherBridge
-import VesperVLCBridge
 
 /// Shared runtime storage and process-wide playback-engine log forwarding.
 @MainActor
@@ -15,7 +13,6 @@ enum AppLog {
         engineLoggingInstalled = true
         let buffer = engineBuffer
         AetherDriver.setLogHandler { buffer.append($0) }
-        VLCDriver.setLogHandler { buffer.append($0) }
     }
 }
 
@@ -391,7 +388,7 @@ private final class EngineLogBuffer: @unchecked Sendable {
         }
     }
 
-    // Upstream VLC logs can contain complete request URLs or HTTP headers.
+    // Playback logs can contain complete request URLs or HTTP headers.
     // Redact all query values, not just Emby's known token parameter names.
     static func redacted(_ message: String) -> String {
         var text = message

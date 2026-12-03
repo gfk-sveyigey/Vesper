@@ -515,7 +515,7 @@ struct TraktScrobbleState {
     }
 }
 
-/// Shared by both engines. Loading, seeking and decoder replacement are not playback events.
+/// Loading, seeking and decoder replacement are not playback events.
 @MainActor
 final class TraktPlaybackReporter {
     private let account: TraktAccountStore

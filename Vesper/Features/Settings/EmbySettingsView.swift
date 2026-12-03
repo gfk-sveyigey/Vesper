@@ -85,7 +85,7 @@ struct EmbySettingsView: View {
                 Stepper(value: $preloadNextPercent, in: 1...99) {
                     LabeledContent("预加载触发进度", value: "\(preloadNextPercent)%")
                 }
-                Text("Aether 播放分集达到设定百分比时，按当前版本的封装、编码、动态范围及分辨率选择下一集版本，预读开头约 8 MB，必要时读取尾部索引。预读缓存不设定时过期；播放下一集时复用，停止、切换视频或网络策略不允许时清理。VLC 和原生远程 HLS 暂不支持。")
+                Text("Aether 播放分集达到设定百分比时，按当前版本的封装、编码、动态范围及分辨率选择下一集版本，预读开头约 8 MB，必要时读取尾部索引。预读缓存不设定时过期；播放下一集时复用，停止、切换视频或网络策略不允许时清理。原生远程 HLS 暂不支持。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -100,7 +100,7 @@ struct EmbySettingsView: View {
                         Text("\(size) MB").tag(size)
                     }
                 }
-                Text("每次打开 Emby 视频时按当前网络应用。此设置限制 Aether 支持的临时媒体缓存容量。Aether 原生远程 HLS 暂不支持此设置。SwiftVLC 的网络缓冲固定为 5 秒。")
+                Text("每次打开 Emby 视频时按当前网络应用。此设置限制 Aether 支持的临时媒体缓存容量。Aether 原生远程 HLS 暂不支持此设置。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

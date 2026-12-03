@@ -1,12 +1,9 @@
 import Foundation
 import UIKit
 import AVKit
-import PlaybackContracts
 internal import AetherEngine
 
-/// AetherEngine and its complete decode dependency closure link ONLY here.
-@MainActor public final class AetherDriver: PlaybackDriver {
-    public let id: EngineID = .aether
+@MainActor public final class AetherDriver {
     private var engine: AetherEngine?
     private var localPreview: FrameExtractor?
     private let surface = AetherPlayerView(frame: .zero)
@@ -18,7 +15,6 @@ internal import AetherEngine
     private var pip: AVPictureInPictureController?
     private weak var pipLayer: AVPlayerLayer?
     private weak var pipSampleLayer: AVSampleBufferDisplayLayer?
-    public var restoreUI: ((@escaping (Bool) -> Void) -> Void)?
     public var view: UIView { surface }
     public var nowPlayingAVPlayer: AVPlayer? { engine?.currentAVPlayer }
     public init() {}
@@ -263,7 +259,7 @@ internal import AetherEngine
         engine?.videoGravity = configuration.fillsScreen && pip?.isPictureInPictureActive != true ? .resizeAspectFill : .resizeAspect
         pip?.canStartPictureInPictureAutomaticallyFromInline = configuration.automaticPiP
     }
-    public func play() throws { engine?.play() }
+    public func play() { engine?.play() }
     public func pause() { engine?.pause() }
     public var renderedFrameMarker: Double? {
         guard let engine, engine.sourceTimeFollowsPicture, engine.sourceTime.isFinite else { return nil }
@@ -325,6 +321,11 @@ internal import AetherEngine
 
 /// Probing does not create a playback engine or touch the audio session.
 public enum AetherMediaProbe {
+    static func thumbnail(_ url: URL) async -> UIImage? {
+        let image = await FrameExtractor(url: url).thumbnail(at: 0, maxWidth: 900)
+        return image.map { UIImage(cgImage: $0) }
+    }
+
     public static func inspect(_ url: URL) throws -> MediaProbe {
         let probe = try AetherEngine.probe(url: url)
         var result = MediaProbe()
@@ -356,7 +357,7 @@ public enum AetherMediaProbe {
     }
 }
 
-/// Keep upstream types behind the playback bridge.
+/// Prepare a source without opening another playback session.
 public enum AetherSourcePrewarm {
     public static func prepare(url: URL, headers: [String: String], byteBudget: Int) async -> Bool {
         let report = await AetherEngine.prewarm(url: url, httpHeaders: headers, byteBudget: byteBudget)

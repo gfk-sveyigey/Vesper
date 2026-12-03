@@ -1,5 +1,4 @@
 import Foundation
-import PlaybackContracts
 
 /// Stable, metadata-based matching; version display names and filenames are not reliable quality labels.
 enum EmbyVersionMatcher {

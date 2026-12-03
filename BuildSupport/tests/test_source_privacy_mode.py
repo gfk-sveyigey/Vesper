@@ -77,9 +77,8 @@ class SourcePrivacyModeTests(unittest.TestCase):
         self.assertIn('failures >= 2', screen)
         self.assertIn('biometricType != .none', screen)
 
-    def test_both_pip_backends_defer_restoration_and_next_episode(self):
+    def test_protected_pip_defers_restoration_and_next_episode(self):
         playback = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
-        self.assertIn("self.restorePictureInPictureInterface(completion)", playback)
         self.assertIn("restorePictureInPictureInterface(completionHandler)", playback)
         restore = playback.split("private func restorePictureInPictureInterface", 1)[1].split("func beginSourceAuthentication", 1)[0]
         self.assertLess(restore.index("hasDeferredProtectedPlayerRestoration = true"), restore.index("restoringPiP = true"))

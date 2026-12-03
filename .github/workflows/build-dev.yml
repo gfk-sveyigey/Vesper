@@ -113,16 +113,6 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Audit playback framework isolation
-        run: |
-          set -e
-          APP="build/DerivedData/Build/Products/Debug-iphoneos/Vesper.app"
-          test -d "$APP" || {
-            echo "::error::Vesper.app was not produced"
-            exit 1
-          }
-          python3 BuildSupport/audit_playback_isolation.py "$APP"
-
       - name: Package unsigned IPA
         run: |
           set -e

@@ -5,7 +5,28 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
-    def test_aether_background_failure_recovers_without_engine_failover(self):
+    def test_pip_controller_detachment_finishes_active_pip(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        configure = session.split('private func configurePictureInPicture()', 1)[1].split('func playerDidAppear()', 1)[0]
+        self.assertLess(configure.index('pipController?.delegate = nil'), configure.index('pipController = candidate'))
+        self.assertLess(configure.index('if isPictureInPictureActive { finishPictureInPicture() }'),
+                        configure.index('guard let candidate else { return }'))
+        stopped = session.split('func pictureInPictureControllerDidStopPictureInPicture', 1)[1].split(
+            'private func finishPictureInPicture()', 1)[0]
+        self.assertIn('finishPictureInPicture()', stopped)
+        self.assertNotIn('isPictureInPictureActive = state.pipActive', session)
+
+    def test_playback_failure_uses_bounded_server_fallback(self):
+        core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
+        poll = core.split('private func poll(generation:', 1)[1].split('func waitUntilRetired()', 1)[0]
+        self.assertIn('await self.openServerFallback(generation: generation)', poll)
+        self.assertNotIn('await self.open(', poll)
+        fallback = core.split('private func openServerFallback', 1)[1].split('private static func match', 1)[0]
+        self.assertIn('serverAttemptCount < 2, let server = transcodingProvider', fallback)
+        self.assertIn('forceVideoTranscode: serverAttemptCount == 2', fallback)
+        self.assertIn('snapshot.phase = .failed(', fallback)
+
+    def test_released_aether_pipeline_reloads_on_foreground(self):
         core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
         self.assertIn('aetherBackgroundRecoveryPending', core)
@@ -14,44 +35,17 @@ class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
         self.assertIn('var requestedAutoplay: Bool { configuration.autoplay }', core)
         recovery = session.split('private func restoreReleasedAetherSession', 1)[1].split('private func recordPlaybackHistory', 1)[0]
         self.assertIn('core.snapshot.requiresForegroundReload', recovery)
-        self.assertIn('engine: .aether', recovery)
         self.assertIn('restoreReleasedAetherSession(resume: core.requestedAutoplay)', session)
 
-    def test_vlc_resume_preserves_the_full_input_timeline(self):
-        driver = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
-        self.assertNotIn('media.addOption(":start-time=', driver)
-        self.assertIn('!configuration.autoplay || configuration.position > 0', driver)
-        self.assertIn('guard player.isSeekable else', driver)
-        self.assertIn('try player.seek(to: .seconds(configuration.position), fast: false)', driver)
-        self.assertIn('var didRestorePosition = false', driver)
-        self.assertIn('if player.isPlaying && pendingSeekTime == nil { return }', driver)
-        self.assertIn('if isOpeningMedia, player.state != .error { result.phase = .loading }', driver)
-        self.assertIn('if !isOpeningMedia, Date() >= seekClockDeadline', driver)
-        online_start = driver.split('if verifyOnlineAutoplay {', 1)[1].split('if didRestorePosition {', 1)[0]
-        self.assertIn('if player.isPausable, player.state != .paused', online_start)
-        self.assertIn('if player.state == .playing, player.isPlaying, pendingSeekTime == nil', online_start)
-        self.assertIn('if !player.isPlaying { player.resume() }', online_start)
 
-    def test_subtitle_selection_survives_vlc_async_track_acknowledgement(self):
+    def test_subtitle_selection_survives_async_track_acknowledgement(self):
         core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
-        vlc = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
         self.assertIn('subtitleIntent = .track(track)', core)
         self.assertIn('target?.selected == true', core)
         self.assertIn('core.carriedTrackIntents()', session)
         self.assertIn('let subtitleTarget = core.restoringSubtitleID', session)
-        self.assertIn('guard let track = player.subtitleTracks.first(where: { $0.id == requestedID }) else { return }', vlc)
-        self.assertIn('let track = player.audioTracks.first(where: { $0.id == id }) else { return }', vlc)
 
-    def test_vlc_uses_cjk_subtitle_font_and_matches_emby_preference(self):
-        vlc = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
-        core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
-        self.assertIn('--freetype-font=PingFang SC', vlc)
-        self.assertIn('Player(instance: instance)', vlc)
-        self.assertIn('instance.logStream(minimumLevel: .notice)', vlc)
-        self.assertNotIn('media.addOption(":freetype-font=', vlc)
-        self.assertIn('let script = chineseScript(old)', core)
-        self.assertIn('tracks[ordinal]', core)
 
     def test_timeline_does_not_broadcast_through_shared_session(self):
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
@@ -82,7 +76,7 @@ class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
         poll = core.split('private func poll(generation:', 1)[1].split('func waitUntilRetired()', 1)[0]
         self.assertIn('needsStateNotification(from: previous, to: self.snapshot)', poll)
         self.assertIn('old.phase != new.phase', core)
-        self.assertIn('old.subtitleImage !== new.subtitleImage', core)
+        self.assertIn('old.subtitles != new.subtitles', core)
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
         self.assertIn('if abs(currentTime - nextTime) > 0.01 { currentTime = nextTime }', session)
 

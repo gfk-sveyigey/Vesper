@@ -9,8 +9,6 @@ class PlayerPresentationTests(unittest.TestCase):
         subtitle_menu = player.split('private func subtitleMenu()', 1)[1].split('private func audioMenu()', 1)[0]
         self.assertIn('字幕样式', subtitle_menu)
         self.assertIn('requestPanel(.subtitles)', subtitle_menu)
-        self.assertIn('session.currentEngine == .vlc', settings)
-        self.assertIn('session.setSubtitleDelay($0)', settings)
         self.assertIn('session.setSubtitleSize($0)', settings)
     def test_detail_anchor_and_menu_groups(self):
         source = (ROOT / 'Vesper/Features/Media/EmbySeriesDetailView.swift').read_text()
@@ -185,40 +183,11 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertNotIn('scrubPreviewImage', source)
         self.assertIn('shouldSeek && scrubImage != nil', handoff)
         self.assertIn('if !session.isSeeking {', handoff)
-        self.assertIn('(session.currentEngine == .vlc || !session.isLoading) && marker != initial', handoff)
+        self.assertIn('!session.isLoading && marker != initial', handoff)
         self.assertIn('clock.now < deadline', handoff)
         self.assertIn('if !keepPreview { clearScrubPreview() }', handoff)
 
-    def test_vlc_seek_holds_audio_until_video_output_or_timeout(self):
-        driver = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
-        seek = driver.split('public func seek(to seconds: Double, fast:', 1)[1].split('public func scrubPreview(', 1)[0]
-        self.assertLess(seek.index('seekAudioFrameBaseline = baseline'),
-                        seek.index('try player.seek(to: .seconds(seconds), fast: fast)'))
-        self.assertLess(seek.index('player.isMuted = true'), seek.index('try player.seek('))
-        self.assertLess(seek.index('if !wasPaused { waitForSeekPicture(player) }'),
-                        seek.index('if wasPaused || fast'))
-        self.assertIn('player.isMuted = configuration.muted || seekAudioFrameBaseline != nil', driver)
-        self.assertIn('player?.isMuted = configuration.muted', driver)
-        self.assertIn('(player.statistics?.displayedPictures ?? baseline) > baseline', driver)
-        self.assertIn('seekAudioClock?.isFinite == true && self.pendingSeekTime == nil', driver)
-        self.assertIn('if hasNewPicture, inputIsReady, player.state == .playing', driver)
-        self.assertIn('pendingSeekTime = fast ? nil : seconds', seek)
-        self.assertIn('let inputIsReady = !isLocal || (clockAcknowledged && !self.isSeekRebuffering)', driver)
-        self.assertIn('let baseline = displayedPictures ?? (localPreviewMedia != nil ? 0 : nil)', seek)
-        self.assertIn('case .bufferingProgress(let fill) where self.localPreviewMedia != nil && self.seekAudioFrameBaseline != nil:', driver)
-        self.assertIn('if isSeekRebuffering, result.phase == .playing { result.phase = .loading }', driver)
-        wait = driver.split('private func waitForSeekPicture(', 1)[1].split('public var renderedFrameMarker', 1)[0]
-        timeout = wait.split('if ContinuousClock.now >= deadline {', 1)[1]
-        self.assertIn('self.resetSeekAudio()', timeout)
-        self.assertNotIn('player.pause()', timeout)
 
-    def test_vlc_local_startup_waits_for_surface_without_changing_network_buffer(self):
-        driver = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
-        load = driver.split('public func load(', 1)[1].split('private func prepareLocalPlaybackSurface(', 1)[0]
-        self.assertRegex(load, r'if url\.isFileURL \{\s*//[^\n]+\n\s*media\.addOption\(":file-caching=300"\)')
-        self.assertIn('url.isFileURL ? nil : 5_000', load)
-        self.assertLess(load.index('if url.isFileURL { try await prepareLocalPlaybackSurface() }'),
-                        load.index('try player.play(media)'))
 
     def test_timeline_drag_is_relative_to_starting_playback_position(self):
         source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
@@ -233,28 +202,20 @@ class PlayerPresentationTests(unittest.TestCase):
     def test_precise_seek_preference_applies_to_manual_jumps(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
-        aether = (ROOT / 'Playback/AetherBridge/AetherDriver.swift').read_text()
-        vlc = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
+        aether = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
         self.assertIn('private var preciseSeeking = false', settings)
         self.assertIn('Toggle("精准定位", isOn: $preciseSeeking)', settings)
         self.assertIn('fast: !PlaybackPreferences.preciseSeeking', session)
         self.assertIn('resume: Bool? = nil, fast: Bool = false', session)
         self.assertIn('exact: !fast', aether)
-        self.assertIn('player.seek(to: .seconds(seconds), fast: fast)', vlc)
 
     def test_scrub_previews_request_the_source_video_width(self):
-        aether = (ROOT / 'Playback/AetherBridge/AetherDriver.swift').read_text()
-        vlc = (ROOT / 'Playback/VLCBridge/VLCDriver.swift').read_text()
+        aether = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
         aether_preview = aether.split('public func scrubPreview(', 1)[1].split('public func shutdown(', 1)[0]
-        vlc_preview = vlc.split('public func scrubPreview(', 1)[1].split('public func shutdown(', 1)[0]
         self.assertIn('Int(engine.sourceVideoWidth)', aether_preview)
         self.assertIn('thumbnail(at: seconds, maxWidth: previewWidth)', aether_preview)
         self.assertIn('refined: false, maxWidth: previewWidth', aether_preview)
-        self.assertIn('(tracks.first(where: { $0.isSelected }) ?? tracks.first)?.width', vlc_preview)
-        self.assertIn('thumbnail(at: .seconds(seconds), width: previewWidth', vlc_preview)
-        self.assertIn('seekMode: .fast', vlc_preview)
-        for preview in (aether_preview, vlc_preview):
-            self.assertIn('sourceWidth > 0 ? sourceWidth : 1920', preview)
+        self.assertIn('sourceWidth > 0 ? sourceWidth : 1920', aether_preview)
 
     def test_sources_are_tunable_transparent_rows(self):
         source = (ROOT / 'Vesper/Features/Sources/SourcesView.swift').read_text()
@@ -286,7 +247,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('guard let self, self.rotationRevision == revision', controller)
 
     def test_video_render_area_tracks_centered_content_bounds(self):
-        contracts = (ROOT / 'Playback/Contracts/PlaybackContracts.swift').read_text()
+        contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
         layout = contracts.split('public enum VideoViewportLayout', 1)[1].split('public struct EngineConfiguration', 1)[0]
