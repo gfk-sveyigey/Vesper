@@ -70,7 +70,7 @@ struct EmbyFeaturedCarousel: View {
                 .overlay(alignment: .bottom) {
                     if !hidesInformation && !isTransitioning {
                         EmbyCarouselInformation(item: items[page],
-                                                logoData: currentImages?.logo,
+                                                logo: currentImages?.logo,
                                                 size: geometry.size)
                     }
                 }
@@ -326,7 +326,7 @@ private struct EmbyCarouselBottomBlur: View {
 
 private struct EmbyCarouselInformation: View {
     let item: MediaItem
-    let logoData: Data?
+    let logo: UIImage?
     let size: CGSize
     @Environment(\.colorScheme) private var colorScheme
 
@@ -334,7 +334,7 @@ private struct EmbyCarouselInformation: View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
                     Group {
-                        if let logoData, let logo = UIImage(data: logoData) {
+                        if let logo {
                             Image(uiImage: logo)
                                 .resizable()
                                 .scaledToFit()
@@ -435,21 +435,20 @@ struct EmbyFeaturedPage: View {
                     .frame(width: size.width, height: size.height)
                     .overlay {
                         ZStack {
-                            if let data = images?.poster, let image = UIImage(data: data) {
+                            if let image = images?.poster {
                                 EmbyEpisodeArtworkSurface(image: image, size: size)
-                                    .id(data.hashValue)
+                                    .id(ObjectIdentifier(image))
                                     .transition(.opacity)
                             }
                         }
                         .animation(crossfadesArtwork && !reduceMotion ? .easeInOut(duration: 0.3) : nil,
-                                   value: images?.poster)
+                                   value: images?.poster.map { ObjectIdentifier($0) })
                     }
             } else {
         MediaThumbnail(source: source, item: item, aspectRatio: EmbyPosterLayout.aspectRatio,
                        imageOrientation: usesEpisodeArtwork ? .landscape : .portrait,
                        crossfadesArtwork: crossfadesArtwork, allowsRemotePrimary: false, cornerRadius: 0, fixedHeight: size.height,
-                       preloadedData: images?.poster,
-                       artworkIsPrepared: images?.poster != nil,
+                       preloadedImage: images?.poster,
                        mirroredEdgeFraction: mirroredEdgeFraction,
                        showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil)
             }
@@ -462,7 +461,7 @@ struct EmbyFeaturedPage: View {
                     VStack(spacing: 0) {
                         VStack(spacing: 6) {
                             Group {
-                                if !usesEpisodeArtwork, let logo = images?.logo, let image = UIImage(data: logo) {
+                                if !usesEpisodeArtwork, let image = images?.logo {
                                     Image(uiImage: image)
                                         .resizable()
                                         .scaledToFit()
@@ -518,8 +517,11 @@ struct EmbyFeaturedPage: View {
                 }
                 let images: EmbyFeaturedArtwork
                 if usesEpisodeArtwork {
-                    let poster = await MediaThumbnailLoader.shared.load(item, source: source, imageOrientation: .landscape)
-                    images = EmbyFeaturedArtwork(poster: poster, logo: nil)
+                    let data = await MediaThumbnailLoader.shared.load(item, source: source, imageOrientation: .landscape)
+                    images = EmbyFeaturedArtwork(
+                        poster: await MediaThumbnailLoader.prepareForDisplay(
+                            data, cacheKey: "\(AppCacheStore.scope(for: source))|\(item.id.localID)|episode-poster"),
+                        logo: nil)
                 } else {
                     images = await MediaThumbnailLoader.shared.featuredArtwork(for: item, source: source)
                 }

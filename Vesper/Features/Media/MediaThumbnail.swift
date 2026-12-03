@@ -17,9 +17,9 @@ struct MediaThumbnail: View {
     var cacheOnly = false
     var cornerRadius: CGFloat = 12
     var fixedHeight: CGFloat? = nil
-    var preloadedData: Data? = nil
+    var preloadedImage: UIImage? = nil
     var missingArtworkSymbol: String? = nil
-    var artworkIsPrepared = false
+    private var artworkIsPrepared: Bool { preloadedImage != nil }
     var mirroredEdgeFraction: CGFloat = 0
     var showsMissingArtwork = true
     var usesMediaCardBackdrop = true
@@ -77,11 +77,11 @@ struct MediaThumbnail: View {
                 diagnostics: logsQueueDiagnostics, cacheOnly: cacheOnly,
                 prefersLandscapeMovieArtwork: prefersLandscapeMovieArtwork
             )
+            let image = await MediaThumbnailLoader.prepareForDisplay(data, cacheKey: key)
             guard !Task.isCancelled else {
                 if logsQueueDiagnostics { PlayerQueueDiagnostic.write("thumbnail.cancelled item=\(item.id.localID)") }
                 return
             }
-            let image = data.flatMap { UIImage(data: $0) }
             loadedArtwork = LoadedArtwork(key: key, image: image)
             if logsQueueDiagnostics { PlayerQueueDiagnostic.write("thumbnail.end item=\(item.id.localID) bytes=\(data?.count ?? 0) decoded=\(image != nil)") }
         }
@@ -97,13 +97,12 @@ struct MediaThumbnail: View {
     }
 
     private var cover: UIImage? {
-        if artworkIsPrepared { return preloadedData.flatMap { UIImage(data: $0) } }
+        if let preloadedImage { return preloadedImage }
         return loadedArtwork?.key == loadKey ? loadedArtwork?.image : nil
     }
 
     private var artworkIdentity: Int? {
-        if artworkIsPrepared { return preloadedData?.hashValue }
-        return loadedArtwork?.key == loadKey ? loadedArtwork?.image.map { ObjectIdentifier($0).hashValue } : nil
+        return cover.map { ObjectIdentifier($0).hashValue }
     }
 
     private var artwork: some View {
@@ -177,8 +176,8 @@ struct MediaThumbnail: View {
 }
 
 struct EmbyFeaturedArtwork: Sendable {
-    var poster: Data?
-    var logo: Data?
+    var poster: UIImage?
+    var logo: UIImage?
 }
 
 private struct CarouselArtworkPartResult: Sendable {
@@ -189,17 +188,29 @@ private struct CarouselArtworkPartResult: Sendable {
 
     let id: MediaID
     let part: Part
-    let data: Data?
+    let image: UIImage?
 }
 
 @MainActor
 final class MediaThumbnailLoader {
     static let shared = MediaThumbnailLoader()
     private let durationCache = NSCache<NSString, NSNumber>()
+    private static let preparedImages = NSCache<NSString, UIImage>()
     private var pendingEmbyImages: [String: Task<Data?, Never>] = [:]
 
     private init() {
         durationCache.countLimit = 256
+        Self.preparedImages.countLimit = 256
+    }
+
+    static func prepareForDisplay(_ data: Data?, cacheKey: String? = nil) async -> UIImage? {
+        let key = cacheKey as NSString?
+        if let key, let image = preparedImages.object(forKey: key) { return image }
+        guard !Task.isCancelled, let data, let image = UIImage(data: data) else { return nil }
+        let prepared = await image.byPreparingForDisplay() ?? image
+        guard !Task.isCancelled else { return nil }
+        if let key { preparedImages.setObject(prepared, forKey: key) }
+        return prepared
     }
 
     func prepareCarouselArtwork(
@@ -214,7 +225,9 @@ final class MediaThumbnailLoader {
                     CarouselArtworkPartResult(
                         id: item.id,
                         part: .logo,
-                        data: await self.featuredLogo(for: item, source: source, service: service)
+                        image: await Self.prepareForDisplay(
+                            self.featuredLogo(for: item, source: source, service: service),
+                            cacheKey: "\(AppCacheStore.scope(for: source))|\(item.id.localID)|logo")
                     )
                 }
                 group.addTask {
@@ -223,20 +236,24 @@ final class MediaThumbnailLoader {
                         poster = await self.load(item, source: source, aspectRatio: 3.0 / 5.0,
                                                  imageOrientation: .portrait)
                     }
-                    return CarouselArtworkPartResult(id: item.id, part: .poster, data: poster)
+                    return CarouselArtworkPartResult(id: item.id, part: .poster,
+                                                    image: await Self.prepareForDisplay(
+                                                        poster,
+                                                        cacheKey: "\(AppCacheStore.scope(for: source))|\(item.id.localID)|poster"))
                 }
             }
             var result: [MediaID: EmbyFeaturedArtwork] = [:]
-            var logos: [MediaID: Data] = [:]
+            var logos: [MediaID: UIImage] = [:]
             for await update in group {
+                guard !Task.isCancelled else { break }
                 switch update.part {
                 case .poster:
-                    guard let poster = update.data else { continue }
+                    guard let poster = update.image else { continue }
                     let artwork = EmbyFeaturedArtwork(poster: poster, logo: logos[update.id])
                     result[update.id] = artwork
                     onArtworkReady?(update.id, artwork)
                 case .logo:
-                    guard let logo = update.data else { continue }
+                    guard let logo = update.image else { continue }
                     logos[update.id] = logo
                     guard var artwork = result[update.id] else { continue }
                     artwork.logo = logo
@@ -250,8 +267,11 @@ final class MediaThumbnailLoader {
 
     func featuredArtwork(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService = MediaSourceServices.artwork) async -> EmbyFeaturedArtwork {
         guard item.id.sourceID == source.id else { return .init() }
-        async let logo = featuredLogo(for: item, source: source, service: service)
-        async let poster = textlessPoster(for: item, source: source, service: service)
+        let scope = AppCacheStore.scope(for: source)
+        async let logo = Self.prepareForDisplay(featuredLogo(for: item, source: source, service: service),
+                                               cacheKey: "\(scope)|\(item.id.localID)|logo")
+        async let poster = Self.prepareForDisplay(textlessPoster(for: item, source: source, service: service),
+                                                 cacheKey: "\(scope)|\(item.id.localID)|poster")
         return await EmbyFeaturedArtwork(poster: poster, logo: logo)
     }
 

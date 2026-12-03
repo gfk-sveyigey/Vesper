@@ -549,9 +549,11 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
         let generation = retryGeneration
         do {
             let data = try await artworkRequest.load()
+            let cacheKey = (artworkRequest.identity.base as? String).map { "card|\($0)" }
+            let image = await MediaThumbnailLoader.prepareForDisplay(data, cacheKey: cacheKey)
             guard !Task.isCancelled else { return }
             resolvedArtwork = ResolvedArtwork(identity: identity, generation: generation,
-                                              image: data.flatMap { UIImage(data: $0) }, failed: false)
+                                              image: image, failed: false)
         } catch {
             guard !Task.isCancelled else { return }
             resolvedArtwork = ResolvedArtwork(identity: identity, generation: generation, image: nil, failed: true)
