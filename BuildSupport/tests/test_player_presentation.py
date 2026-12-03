@@ -48,7 +48,8 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.glassEffect(controlGlass, in: Capsule())', bottom)
         self.assertIn('.scaleEffect(scrubSource == .timeline ? 1.06 : 1)', bottom)
         row = bottom.split('private var progressRow:', 1)[1]
-        self.assertRegex(row, r'\.contentShape\(Rectangle\(\)\)\s*\.gesture\(PlayerTimelinePress')
+        self.assertRegex(row, r'\.contentShape\(Capsule\(\)\)\s*\.gesture\(PlayerTimelinePress')
+        self.assertIn('recognizer.allowableMovement = .greatestFiniteMagnitude', source)
         self.assertNotIn('Text(timeLabel(scrubTime))', bottom)
         self.assertIn('recognizer.minimumPressDuration = 0', source)
         layer = source.split('bottomControls(landscape: landscape, availableWidth:', 1)[1].split('}', 1)[0]
@@ -198,6 +199,9 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('updateScrubbing(scrubStart + Double(distance / origin.width) * session.duration)', gesture)
         self.assertIn('finishScrubbing(commit: scrubTime != scrubStart)', gesture)
         self.assertNotIn('updateScrubbing(Double(x /', gesture)
+        preview = source.split('private func updateScrubPreview()', 1)[1].split('private func waitForScrubHandoff()', 1)[0]
+        self.assertIn('target != scrubStart', preview)
+        self.assertIn('session.pauseForScrubbing()', source)
 
     def test_precise_seek_preference_applies_to_manual_jumps(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()

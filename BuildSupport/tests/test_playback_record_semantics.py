@@ -45,6 +45,16 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertIn("library.continueWatching(for: source)", media)
         self.assertGreaterEqual(media.count(".id(library.refreshGeneration)"), 2)
 
+    def test_clearing_resume_progress_removes_the_continue_watching_snapshot_entry(self):
+        library = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
+        media = (ROOT / "Vesper/Features/Media/MediaView.swift").read_text()
+        clear = library.split("func didClearContinueWatchingProgress", 1)[1].split(
+            "private func reloadEmbyContinueWatching", 1)[0]
+        self.assertIn("snapshot.scope == AppCacheStore.scope(for: source)", clear)
+        self.assertIn("snapshot.entries.filter { $0.id != itemID }", clear)
+        action = media.split('clear: { item in', 1)[1].split('setPlayed:', 1)[0]
+        self.assertLess(action.index('try await playback.clearProgress'), action.index('library.didClearContinueWatchingProgress'))
+
     def test_outgoing_video_is_recorded_before_source_changes_and_teardown(self):
         source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         play = source.split("func play(_ item:", 1)[1].split("private func trackPreference", 1)[0]

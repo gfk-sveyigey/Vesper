@@ -377,7 +377,12 @@ struct MediaView: View {
                                                        path.append(route)
                                                    },
                                                    clear: { item in
-                                                       Task { try? await playback.clearProgress(for: item, source: source) }
+                                                       Task {
+                                                           do {
+                                                               try await playback.clearProgress(for: item, source: source)
+                                                               library.didClearContinueWatchingProgress(for: item.id, source: source)
+                                                           } catch { }
+                                                       }
                                                    },
                                                    setPlayed: { item, played in
                                                        playback.setPlayed(played, for: item, source: source)

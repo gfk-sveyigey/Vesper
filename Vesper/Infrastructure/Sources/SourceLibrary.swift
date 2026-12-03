@@ -561,6 +561,15 @@ final class SourceLibrary: ObservableObject {
         return snapshot.entries
     }
 
+    func didClearContinueWatchingProgress(for itemID: MediaID, source: MediaSource) {
+        guard let snapshot = embyResumeSnapshot,
+              snapshot.scope == AppCacheStore.scope(for: source) else { return }
+        embyResumeSnapshot = EmbyResumeSnapshot(
+            scope: snapshot.scope,
+            entries: snapshot.entries.filter { $0.id != itemID }
+        )
+    }
+
     private func reloadEmbyContinueWatching(for source: MediaSource) {
         embyResumeRequest?.cancel()
         let scope = AppCacheStore.scope(for: source)

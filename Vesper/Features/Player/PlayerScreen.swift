@@ -16,6 +16,7 @@ private struct PlayerTimelinePress: UIGestureRecognizerRepresentable {
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let recognizer = UILongPressGestureRecognizer()
         recognizer.minimumPressDuration = 0
+        recognizer.allowableMovement = .greatestFiniteMagnitude
         return recognizer
     }
 
@@ -613,7 +614,7 @@ struct PlayerScreen: View {
                             .glassEffect(controlGlass, in: Capsule())
                             .allowsHitTesting(false)
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                     .gesture(PlayerTimelinePress { phase, x in
                         switch phase {
                         case .began:
@@ -1035,7 +1036,7 @@ struct PlayerScreen: View {
         scrubTime = scrubStart
         scrubSource = source
         scrubID = UUID()
-        if resumeAfterScrub { session.pause() }
+        if resumeAfterScrub { session.pauseForScrubbing() }
         autoHideRevision += 1
     }
     private func updateScrubbing(_ target: Double) {
@@ -1046,7 +1047,7 @@ struct PlayerScreen: View {
         var lastTarget: Double?
         while !Task.isCancelled && scrubID == id {
             let target = scrubTime
-            if lastTarget != target {
+            if target != scrubStart, lastTarget != target {
                 lastTarget = target
                 let image = await session.scrubPreview(at: target)
                 guard !Task.isCancelled, scrubID == id else { return }

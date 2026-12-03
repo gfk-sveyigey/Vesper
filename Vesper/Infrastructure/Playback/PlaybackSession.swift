@@ -472,6 +472,11 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         recordPlaybackHistory()
     }
 
+    func pauseForScrubbing() {
+        core.pause()
+        pipController?.invalidatePlaybackState()
+    }
+
     func seekManually(to time: TimeInterval, resume: Bool? = nil) {
         seek(to: time, resume: resume, fast: !PlaybackPreferences.preciseSeeking)
     }
