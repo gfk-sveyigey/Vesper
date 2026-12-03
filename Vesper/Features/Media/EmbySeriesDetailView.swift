@@ -958,7 +958,7 @@ struct MediaDetailView: View {
                                     artworkWidth: 78,
                                     imageAspectRatio: 1,
                                     fixedImageHeight: 78,
-                                    imageCornerRadius: 39,
+                                    usesCircularArtwork: true,
                                     titleFont: .subheadline,
                                     metadataFont: .caption,
                                     metadataColor: .secondary

@@ -47,6 +47,17 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertNotIn("MediaGridCardActionMenu(", artwork_content)
         self.assertLess(artwork_area.index("transitionedArtwork"), artwork_area.index("MediaGridCardActionMenu("))
 
+    def test_cast_avatar_is_clipped_before_expanding_to_card_width(self):
+        detail = (ROOT / "Vesper/Features/Media/EmbySeriesDetailView.swift").read_text()
+        credits = detail.split("private var creditsSection:", 1)[1].split("private var linksSection:", 1)[0]
+        self.assertIn("artworkWidth: 78", credits)
+        self.assertIn("fixedImageHeight: 78", credits)
+        self.assertIn("usesCircularArtwork: true", credits)
+        self.assertIn("clippedArtwork(in: Circle())", self.card)
+        framed = self.card.split("private var framedArtwork:", 1)[1].split("private var transitionedArtwork:", 1)[0]
+        self.assertIn(".frame(width: style.artworkWidth", framed)
+        self.assertNotIn(".frame(maxWidth: .infinity", framed)
+
     def test_emby_browser_grid_menu_hit_region_is_confined_to_each_cell(self):
         browser = self.media.split("private var browserItems:", 1)[1].split("private func loadPage()", 1)[0]
         self.assertIn(".frame(maxWidth: .infinity, alignment: .topLeading)", browser)

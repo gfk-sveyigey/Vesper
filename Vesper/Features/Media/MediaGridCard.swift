@@ -280,6 +280,7 @@ struct MediaGridCardStyle {
     var fixedImageHeight: CGFloat? = nil
     var artworkContentMode: MediaGridCardArtworkContentMode = .fill
     var imageCornerRadius: CGFloat = 12
+    var usesCircularArtwork = false
     var artworkBackground: Color? = nil
     var backgroundCornerRadius: CGFloat = 16
     var borderColor: Color? = nil
@@ -413,9 +414,19 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                         .padding(.bottom, style.overlayBottomInset)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 
+    @ViewBuilder
     private var thumbnail: some View {
+        if style.usesCircularArtwork {
+            clippedArtwork(in: Circle())
+        } else {
+            clippedArtwork(in: RoundedRectangle(cornerRadius: style.imageCornerRadius))
+        }
+    }
+
+    private func clippedArtwork<S: InsettableShape>(in shape: S) -> some View {
         framedArtwork
             .background {
                 if let artworkBackground = style.artworkBackground {
@@ -423,11 +434,10 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                         .fill(artworkBackground)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: style.imageCornerRadius))
+            .clipShape(shape)
             .overlay {
                 if style.borderWidth > 0 {
-                    RoundedRectangle(cornerRadius: style.imageCornerRadius)
-                        .strokeBorder(artworkBorderColor, lineWidth: style.borderWidth)
+                    shape.strokeBorder(artworkBorderColor, lineWidth: style.borderWidth)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -443,7 +453,6 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
             }
         }
         .frame(width: style.artworkWidth, alignment: .center)
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder
