@@ -149,6 +149,10 @@ struct EmbyResumeEntry: Identifiable, Sendable {
     let item: MediaItem
     let position: Double
     let lastPlayedAt: Date?
+    let seriesName: String?
+    let seasonName: String?
+    let seasonNumber: Int?
+    let episodeNumber: Int?
     var id: MediaID { item.id }
 }
 

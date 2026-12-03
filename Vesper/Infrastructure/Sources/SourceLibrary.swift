@@ -149,6 +149,7 @@ final class SourceLibrary: ObservableObject {
     private struct EmbyResumeSnapshot {
         let scope: String
         let entries: [EmbyResumeEntry]
+        let totalCount: Int?
     }
     @Published private var embyResumeSnapshot: EmbyResumeSnapshot?
     private var embyResumeRequest: Task<Void, Never>?
@@ -507,16 +508,11 @@ final class SourceLibrary: ObservableObject {
     private func prepareCarousel(
         _ items: [MediaItem], source: MediaSource, token: UUID, publish: Bool
     ) async -> [MediaID: EmbyFeaturedArtwork] {
-        let artwork = await MediaThumbnailLoader.shared.prepareCarouselArtwork(items, source: source) { [weak self] id, image in
-            guard publish, let self, !Task.isCancelled, generation == token, var home = embyHome else { return }
-            var prepared = home.featuredArtwork ?? [:]
-            prepared[id] = image
-            home.featuredArtwork = prepared
-            home.featured = items.filter { prepared[$0.id] != nil }
-            embyHome = home
-        }
+        let artwork = await MediaThumbnailLoader.shared.prepareCarouselArtwork(items, source: source)
         if publish, !Task.isCancelled, generation == token, var home = embyHome {
-            home.featured = items.filter { artwork[$0.id] != nil }
+            // Publish carousel membership and prepared images together. Incremental insertion
+            // while the carousel is scrolling invalidates its layout on every finished image.
+            home.featured = items.filter { artwork[$0.id]?.poster != nil }
             home.featuredArtwork = artwork
             embyHome = home
         }
@@ -561,12 +557,20 @@ final class SourceLibrary: ObservableObject {
         return snapshot.entries
     }
 
+    func continueWatchingCount(for source: MediaSource) -> Int? {
+        guard let snapshot = embyResumeSnapshot,
+              snapshot.scope == AppCacheStore.scope(for: source) else { return nil }
+        return snapshot.totalCount
+    }
+
     func didClearContinueWatchingProgress(for itemID: MediaID, source: MediaSource) {
         guard let snapshot = embyResumeSnapshot,
-              snapshot.scope == AppCacheStore.scope(for: source) else { return }
+              snapshot.scope == AppCacheStore.scope(for: source),
+              snapshot.entries.contains(where: { $0.id == itemID }) else { return }
         embyResumeSnapshot = EmbyResumeSnapshot(
             scope: snapshot.scope,
-            entries: snapshot.entries.filter { $0.id != itemID }
+            entries: snapshot.entries.filter { $0.id != itemID },
+            totalCount: snapshot.totalCount.map { max(0, $0 - 1) }
         )
     }
 
@@ -575,10 +579,11 @@ final class SourceLibrary: ObservableObject {
         let scope = AppCacheStore.scope(for: source)
         if embyResumeSnapshot?.scope != scope { embyResumeSnapshot = nil }
         embyResumeRequest = Task { [weak self] in
-            guard let entries = try? await EmbyRepository.shared.resumablePlayback(for: source),
+            guard let result = try? await EmbyRepository.shared.resumablePlayback(for: source),
                   !Task.isCancelled, let self, let selectedSource = self.selectedSource,
                   AppCacheStore.scope(for: selectedSource) == scope else { return }
-            self.embyResumeSnapshot = EmbyResumeSnapshot(scope: scope, entries: entries)
+            self.embyResumeSnapshot = EmbyResumeSnapshot(scope: scope, entries: result.entries,
+                                                         totalCount: result.totalCount ?? (result.hasMore ? nil : result.entries.count))
         }
     }
 

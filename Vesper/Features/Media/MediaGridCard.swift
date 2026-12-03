@@ -33,6 +33,10 @@ struct MediaGridCardArtworkTreatment {
         bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.25,
                                      lightTintOpacity: 0.55, darkTintOpacity: 0.50)
     )
+    static let continueWatchingArtwork = MediaGridCardArtworkTreatment(
+        bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.375,
+                                     lightTintOpacity: 0.55, darkTintOpacity: 0.50)
+    )
     static let episodeArtwork = MediaGridCardArtworkTreatment(
         bottomEffect: .blendedStrip(sourceFraction: 1.0 / 6.0, radius: 22, startFraction: 0.38,
                                     fadeLength: 45, lightTintOpacity: 0.40, darkTintOpacity: 0.35)
@@ -396,8 +400,8 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: style.cardWidth, height: style.cardHeight, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: style.cardWidth, height: style.cardHeight, alignment: .leading)
     }
 
     private var artworkArea: some View {
@@ -574,9 +578,19 @@ private struct MediaGridCardContextMenu<Preview: View, Items: View>: ViewModifie
     @ViewBuilder
     func body(content: Content) -> some View {
         if isEnabled {
-            content.contextMenu { items() } preview: { preview() }
+            content
+                .mediaCardMenuBounds()
+                .contextMenu { items() } preview: { preview() }
         } else {
             content
         }
+    }
+}
+
+extension View {
+    /// Apply to the sized card or row before registering its context menu.
+    func mediaCardMenuBounds() -> some View {
+        clipped()
+            .contentShape(.interaction, Rectangle())
     }
 }

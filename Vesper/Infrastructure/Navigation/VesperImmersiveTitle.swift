@@ -157,6 +157,14 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
         }
     }
 
+    private var scrollContent: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 20)
+            .environment(\.vesperRootHeaderHeight, headerHeight)
+            .environment(\.vesperEmptyContentHeight, max(0, viewportHeight - headerHeight - 20))
+    }
+
     private var verticalScrollView: some View {
         Group {
             if usesSystemList {
@@ -178,17 +186,18 @@ struct VesperRootScrollView<Actions: View, Content: View>: View {
                 .background(VesperTheme.background)
             } else {
                 ScrollView {
-                    VStack(spacing: 0) {
-                        if !extendsContentUnderHeader {
-                            // Keep the spacer inside the page so its top shares the scroll origin.
-                            Color.clear.frame(height: headerHeight)
-                                .accessibilityHidden(true)
+                    Group {
+                        if extendsContentUnderHeader {
+                            // Keep the page's lazy stack directly in the scroll content.
+                            scrollContent
+                        } else {
+                            VStack(spacing: 0) {
+                                // Keep the spacer inside the page so its top shares the scroll origin.
+                                Color.clear.frame(height: headerHeight)
+                                    .accessibilityHidden(true)
+                                scrollContent
+                            }
                         }
-                        content
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 20)
-                            .environment(\.vesperRootHeaderHeight, headerHeight)
-                            .environment(\.vesperEmptyContentHeight, max(0, viewportHeight - headerHeight - 20))
                     }
                     .frame(minHeight: viewportHeight, alignment: .top)
                 }

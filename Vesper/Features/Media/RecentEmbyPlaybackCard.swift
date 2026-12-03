@@ -10,9 +10,25 @@ struct RecentEmbyPlaybackCard: View {
     let clear: (MediaItem) -> Void
     let setPlayed: (MediaItem, Bool) -> Void
 
-    @EnvironmentObject private var library: SourceLibrary
-    @State private var item: MediaItem
-    @State private var title: String
+    private var item: MediaItem { entry.item }
+    private var title: String {
+        guard entry.item.embyItemType == "Episode" else { return entry.item.title }
+        let series = entry.seriesName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts = [entry.item.title]
+        if let series, !series.isEmpty { parts[0] = series }
+        if let season = entry.seasonNumber {
+            parts.append(season == 0
+                         ? VesperLocalization.string("特别篇")
+                         : VesperLocalization.localized("第\(season)季"))
+        } else if let seasonName = entry.seasonName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !seasonName.isEmpty {
+            parts.append(seasonName)
+        }
+        if let episode = entry.episodeNumber {
+            parts.append(VesperLocalization.localized("第\(episode)集"))
+        }
+        return parts.joined(separator: " · ")
+    }
 
     init(source: MediaSource, entry: EmbyResumeEntry, artworkZoom: Namespace.ID,
          open: @escaping (EmbyMediaRoute) -> Void, clear: @escaping (MediaItem) -> Void,
@@ -23,8 +39,6 @@ struct RecentEmbyPlaybackCard: View {
         self.open = open
         self.clear = clear
         self.setPlayed = setPlayed
-        _item = State(initialValue: entry.item)
-        _title = State(initialValue: entry.item.title)
     }
 
     private var detailRoute: EmbyMediaRoute {
@@ -55,7 +69,7 @@ struct RecentEmbyPlaybackCard: View {
                 artworkContentMode: .fill,
                 imageCornerRadius: 12,
                 borderWidth: 1,
-                artworkTreatment: .recentArtwork,
+                artworkTreatment: .continueWatchingArtwork,
                 showsStatusBackground: false,
                 overlayTrailingInset: 10,
                 overlayBottomInset: 10,
@@ -100,31 +114,6 @@ struct RecentEmbyPlaybackCard: View {
             title: { EmptyView() }
         )
             .onTapGesture { open(detailRoute) }
-            .task(id: entry.id) {
-                do {
-                    let details = try await library.seriesCatalog.detailMetadata(for: entry.item, source: source)
-                    guard !Task.isCancelled else { return }
-                    item = details.item
-                    if details.item.embyItemType == "Episode", let series = details.series {
-                        var seasonCount = series.embyPresentation?.seasonCount
-                        if seasonCount == nil {
-                            seasonCount = try? await library.seriesCatalog.seriesSeasonCount(for: series, source: source)
-                        }
-                        guard !Task.isCancelled else { return }
-                        let count = seasonCount ?? 1
-                        var parts = [series.title]
-                        if count > 1, let season = details.seasonNumber {
-                            parts.append(VesperLocalization.localized("第\(season)季"))
-                        }
-                        if let number = details.episodeNumber {
-                            parts.append(VesperLocalization.localized("第\(number)集"))
-                        }
-                        title = parts.joined(separator: " · ")
-                    } else {
-                        title = details.item.title
-                    }
-                } catch { }
-            }
     }
 
     @ViewBuilder

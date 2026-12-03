@@ -211,11 +211,12 @@ struct MediaView: View {
             }
         }
         .navigationDestination(for: EmbyMediaRoute.self) { route in
-            if route.opensLibrary || route.opensFavorites {
+            if route.opensLibrary || route.opensFavorites || route.opensResume {
+                let scope: EmbyBrowseScope = route.opensResume ? .resume : (route.opensFavorites ? .favorites : .titles)
                 EmbySeriesBrowserView(source: route.source, groupTitle: route.title,
-                                      parentID: route.opensFavorites ? nil : route.itemID,
-                                      scope: route.opensFavorites ? .favorites : .titles,
-                                      artworkZoom: route.opensLibrary ? nil : artworkZoom,
+                                      parentID: route.opensLibrary ? route.itemID : nil,
+                                      scope: scope,
+                                      artworkZoom: route.opensFavorites ? artworkZoom : nil,
                                       openDetail: { path.append($0) })
                     .navigationTransition(.automatic)
             } else if let item = route.item {
@@ -228,7 +229,7 @@ struct MediaView: View {
                                                                    reduceMotion: reduceMotion)
                         }
                     detail
-                } else if case .library? = route.origin {
+                } else if route.usesStandardDetailTransition {
                     MediaDetailView(source: route.source, series: item)
                         .navigationTransition(.automatic)
                 } else {
@@ -270,73 +271,31 @@ struct MediaView: View {
                                    onVerticalOffsetChange: updateMediaScrollOffset,
                                    onVerticalScrollPhaseChange: updateMediaScrollPhase,
                                    onTopPullChange: expandEmbyShortcuts(forTopPull:)) {
-            VStack(alignment: .leading, spacing: 20) {
-                if let source = library.selectedSource, showsFeaturedRegion {
+            if let source = library.selectedSource, source.kind == .emby {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     EmbyFeaturedCarousel(source: source, items: featured,
                                          featuredArtwork: library.embyHome?.featuredArtwork,
                                          isMediaRoot: path.isEmpty && pendingCarouselRoute == nil,
                                          hidesInformation: hidesCarouselInformation,
                                          openDetail: openCarouselDetail)
-                }
-                if library.selectedSource == nil {
-                    VesperCenteredEmptyContent(message: "未选择媒体来源", symbol: AppSection.media.symbol)
-                } else if library.selectedSource?.kind == .emby, library.isLoadingEmbyHome, library.embyHome == nil {
-                    EmptyView()
-                } else if library.selectedSource?.kind == .emby, library.embyHome != nil {
-                    if let source = library.selectedSource {
+                    if library.embyHome != nil {
                         recentPlaybackGroup(source: source)
-                    }
-                    embyMediaGroups
-                } else {
-                    switch library.content {
-                    case .unselected: EmptyView()
-                    case .loading: EmptyView()
-                    case .loaded(let items):
-                        if items.isEmpty {
-                            VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
-                        } else if let source = library.selectedSource {
-                            deviceMedia(items, source: source)
-                        }
-                    case .failed(let error):
-                        if library.selectedSource?.kind == .emby {
-                            VStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle")
-                                    .font(.system(size: 32))
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
-                                Text("媒体来源无效")
-                                    .font(.headline)
-                                Text("Emby登录失败，请检查来源设置。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 220)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, CGFloat(layout[.endPadding]))
-                        } else if case .message(let message) = error {
-                            ContentUnavailableView {
-                                Label("无法加载来源", systemImage: "exclamationmark.triangle")
-                            } description: { Text(verbatim: message) } actions: {
-                                Button("重试") { library.reload() }
-                            }
-                        } else {
-                            ContentUnavailableView {
-                                Label("无法加载来源", systemImage: "exclamationmark.triangle")
-                            } actions: {
-                                Button("重试") { library.reload() }
-                            }
-                        }
+                        embyMediaGroups
+                    } else if !library.isLoadingEmbyHome {
+                        mediaSourceContent
+                            .padding(.top, 20)
                     }
                 }
-            }
-            .overlay(alignment: .topLeading) {
-                // Keep the window anchor inside the scroll content. A UIKit
-                // background sibling of the root scroll view breaks native
-                // tab reselection scrolling on iOS.
-                CarouselDetailCrossfade.Anchor(transition: carouselCrossfade)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    // Keep the window anchor inside the scroll content so it
+                    // doesn't interfere with native tab reselection scrolling.
+                    CarouselDetailCrossfade.Anchor(transition: carouselCrossfade)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            } else {
+                mediaSourceContent
             }
         } actions: {
             if !library.visibleSources.isEmpty {
@@ -359,16 +318,60 @@ struct MediaView: View {
     }
 
     @ViewBuilder
+    private var mediaSourceContent: some View {
+        if let source = library.selectedSource {
+            switch library.content {
+            case .unselected: EmptyView()
+            case .loading: EmptyView()
+            case .loaded(let items):
+                if items.isEmpty {
+                    VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
+                } else {
+                    deviceMedia(items, source: source)
+                }
+            case .failed(let error):
+                if source.kind == .emby {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 32))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text("媒体来源无效")
+                            .font(.headline)
+                        Text("Emby登录失败，请检查来源设置。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, CGFloat(layout[.endPadding]))
+                } else if case .message(let message) = error {
+                    ContentUnavailableView {
+                        Label("无法加载来源", systemImage: "exclamationmark.triangle")
+                    } description: { Text(verbatim: message) } actions: {
+                        Button("重试") { library.reload() }
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("无法加载来源", systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("重试") { library.reload() }
+                    }
+                }
+            }
+        } else {
+            VesperCenteredEmptyContent(message: "未选择媒体来源", symbol: AppSection.media.symbol)
+        }
+    }
+
+    @ViewBuilder
     private func recentPlaybackGroup(source: MediaSource) -> some View {
         let entries = library.continueWatching(for: source)
         if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Text("继续播放")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, CGFloat(layout[.endPadding]))
-                    .padding(.vertical, CGFloat(layout[.titlePadding]))
+                groupHeader {
+                    groupTitleLink(.resume(source), totalCount: library.continueWatchingCount(for: source))
+                }
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
                         ForEach(entries) { entry in
@@ -398,6 +401,7 @@ struct MediaView: View {
                 .id(library.refreshGeneration)
                 .padding(.vertical, CGFloat(layout[.scrollPadding]))
             }
+            .padding(.top, 20)
         }
     }
 
@@ -410,59 +414,67 @@ struct MediaView: View {
             }
             if visibleGroups.isEmpty {
                 VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
+                    .padding(.top, 20)
             } else {
-                VStack(alignment: .leading, spacing: CGFloat(layout[.groupSpacing])) {
-                    ForEach(visibleGroups) { group in
-                        VStack(alignment: .leading, spacing: 0) {
-                            groupTitle(group, source: source)
-                            ScrollView(.horizontal) {
-                                LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
-                                    if group.isLoading && group.items.isEmpty {
-                                        ForEach(0..<5, id: \.self) { _ in groupPlaceholder(group) }
-                                    } else {
-                                        ForEach(group.items) { item in
-                                            groupCard(item, in: group, source: source)
-                                        }
+                ForEach(visibleGroups) { group in
+                    VStack(alignment: .leading, spacing: 0) {
+                        groupTitle(group, source: source)
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
+                                if group.isLoading && group.items.isEmpty {
+                                    ForEach(0..<5, id: \.self) { _ in groupPlaceholder(group) }
+                                } else {
+                                    ForEach(group.items) { item in
+                                        groupCard(item, in: group, source: source)
                                     }
                                 }
-                                .scrollTargetLayout()
-                                .padding(.vertical, CGFloat(layout[.itemVerticalPadding]))
                             }
-                            .scrollClipDisabled()
-                            .scrollIndicators(.hidden)
-                            .contentMargins(.horizontal, CGFloat(layout[.endPadding]), for: .scrollContent)
-                            .scrollTargetBehavior(.viewAligned(limitBehavior: .never, anchor: .leading))
-                            .id(library.refreshGeneration)
-                            .padding(.vertical, CGFloat(layout[.scrollPadding]))
+                            .scrollTargetLayout()
+                            .padding(.vertical, CGFloat(layout[.itemVerticalPadding]))
                         }
+                        .scrollClipDisabled()
+                        .scrollIndicators(.hidden)
+                        .contentMargins(.horizontal, CGFloat(layout[.endPadding]), for: .scrollContent)
+                        .scrollTargetBehavior(.viewAligned(limitBehavior: .never, anchor: .leading))
+                        .id(library.refreshGeneration)
+                        .padding(.vertical, CGFloat(layout[.scrollPadding]))
                     }
+                    .padding(.top, group.id == visibleGroups.first?.id ? 20 : CGFloat(layout[.groupSpacing]))
                 }
             }
         }
     }
 
     private func groupTitle(_ group: EmbyMediaGroup, source: MediaSource) -> some View {
-        Group {
+        groupHeader {
             if group.id == EmbyMediaGroup.librariesID {
                 Text("我的媒体")
             } else {
-                let route = EmbyMediaRoute.library(source, id: group.id, title: group.title)
-                NavigationLink(value: route) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: group.totalCount.map { "\(group.title) · \($0)" } ?? group.title)
-                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color(uiColor: .systemGray2))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .buttonStyle(.plain)
+                groupTitleLink(.library(source, id: group.id, title: group.title), totalCount: group.totalCount)
             }
         }
-        .font(.system(size: 18, weight: .semibold))
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(.isHeader)
-        .padding(.horizontal, CGFloat(layout[.endPadding]))
-        .padding(.vertical, CGFloat(layout[.titlePadding]))
+    }
+
+    private func groupTitleLink(_ route: EmbyMediaRoute, totalCount: Int?) -> some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 6) {
+                Text(verbatim: totalCount.map { "\(route.title) · \($0)" } ?? route.title)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(uiColor: .systemGray2))
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupHeader<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, CGFloat(layout[.endPadding]))
+            .padding(.vertical, CGFloat(layout[.titlePadding]))
     }
 
     @ViewBuilder
@@ -562,8 +574,11 @@ struct MediaView: View {
                     title: { EmptyView() }
                 )
                     .frame(width: size.width, height: size.height)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .frame(width: size.width, height: size.height)
+            .mediaCardMenuBounds()
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
                                           showsEmbyFacts: true, openEmbyDetails: { path.append(route) }) { EmptyView() })
             .accessibilityLabel(Text(verbatim: item.title))
@@ -941,6 +956,8 @@ struct MediaView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .mediaCardMenuBounds()
                 .modifier(DeviceMediaContextMenu(source: source, item: item, playback: playback, isGrid: true))
                 .accessibilityLabel(Text(verbatim: item.title))
             } else {
@@ -1183,6 +1200,7 @@ struct EmbyMediaRoute: Hashable {
         case shelf(String)
         case library(String)
         case favorites
+        case resume
         case person(EmbyPerson)
     }
 
@@ -1192,10 +1210,21 @@ struct EmbyMediaRoute: Hashable {
     let item: MediaItem?
     var origin: Origin? = nil
     var opensFavorites: Bool { item == nil && origin == .favorites }
-    var opensLibrary: Bool { item == nil && !opensFavorites }
+    var opensResume: Bool { item == nil && origin == .resume }
+    var opensLibrary: Bool { item == nil && origin == nil }
+    var usesStandardDetailTransition: Bool {
+        switch origin {
+        case .library?, .resume?: true
+        default: false
+        }
+    }
 
     static func favorites(_ source: MediaSource) -> Self {
         Self(source: source, title: VesperLocalization.string("收藏媒体"), itemID: "", item: nil, origin: .favorites)
+    }
+
+    static func resume(_ source: MediaSource) -> Self {
+        Self(source: source, title: VesperLocalization.string("继续播放"), itemID: "", item: nil, origin: .resume)
     }
 
     static func library(_ source: MediaSource, id: String, title: String) -> Self {
@@ -1529,7 +1558,7 @@ private struct EmbySeriesBrowserView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if scope == .titles {
+                if scope == .titles || scope == .resume {
                     layoutAndSortMenu.tint(Color.primary)
                 } else {
                     layoutAndSortMenu
@@ -1551,7 +1580,7 @@ private struct EmbySeriesBrowserView: View {
 
             guard !didLoadFirstPage, errorMessage == nil else { return }
             let token = loadGeneration
-            if items.isEmpty {
+            if items.isEmpty, scope != .resume {
                 let cached = await AppCacheStore.shared.items(scope: cacheScope, key: cacheKey)
                 guard !Task.isCancelled, loadGeneration == token else { return }
                 if let cached, items.isEmpty { items = cached }
@@ -1621,6 +1650,7 @@ private struct EmbySeriesBrowserView: View {
     }
 
     private var detailOrigin: EmbyMediaRoute.Origin {
+        if scope == .resume { return .resume }
         if case .person(let person) = scope { return .person(person) }
         return parentID.map { .library($0) } ?? .favorites
     }
@@ -1648,6 +1678,10 @@ private struct EmbySeriesBrowserView: View {
         errorMessage = nil
         defer { if loadGeneration == token { isLoading = false } }
         do {
+            if scope == .resume {
+                try await loadResumePage(token: token, sortBy: field, sortOrder: order)
+                return
+            }
             let generation = await AppCacheStore.shared.libraryGeneration
             let page = try await library.catalog.items(for: source, parentID: parentID,
                                                              startIndex: nextOffset, limit: pageSize,
@@ -1664,6 +1698,27 @@ private struct EmbySeriesBrowserView: View {
             await AppCacheStore.shared.save(items, scope: cacheScope, key: key, generation: generation)
         } catch {
             if !Task.isCancelled, loadGeneration == token { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func loadResumePage(token: UUID, sortBy: String, sortOrder: String) async throws {
+        var offset = nextOffset
+        var seen = Set(items.map(\.id))
+        while true {
+            let page = try await EmbyRepository.shared.resumablePlayback(
+                for: source, startIndex: offset, limit: pageSize, sortBy: sortBy, sortOrder: sortOrder
+            )
+            try Task.checkCancellation()
+            guard loadGeneration == token else { return }
+            let newItems = page.entries.map(\.item).filter { seen.insert($0.id).inserted }
+            offset = page.nextIndex
+            if !newItems.isEmpty || !page.hasMore {
+                nextOffset = offset
+                reachedEnd = !page.hasMore
+                items.append(contentsOf: newItems)
+                didLoadFirstPage = true
+                return
+            }
         }
     }
 }

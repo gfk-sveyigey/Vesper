@@ -133,12 +133,16 @@ struct LocalFilesView<SourceMenu: View>: View {
                         NavigationLink(value: LocalDirectoryRoute(path: entry.path)) {
                             row(entry)
                         }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .mediaCardMenuBounds()
                         .contextMenu { fileActions(entry) }
                     } else {
                         Button {
                             let queue = sorted.filter { !$0.isDirectory && isVideo($0) }.map(mediaItem)
                             playback.play(mediaItem(entry), in: source, queue: queue)
                         } label: { row(entry) }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .mediaCardMenuBounds()
                         .modifier(LocalVideoContextMenu(source: source, item: mediaItem(entry), playback: playback,
                                                        isGrid: deviceBrowser.displayLayout == .grid) { fileActions(entry) })
                         .disabled(!isVideo(entry))

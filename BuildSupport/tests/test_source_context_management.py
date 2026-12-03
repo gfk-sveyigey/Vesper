@@ -83,6 +83,15 @@ class SourceContextManagementTests(unittest.TestCase):
         self.assertIn('if group.isLoading && group.items.isEmpty', media)
         self.assertIn('if groupLoadFailed { throw EmbyError.invalidResponse }', loader)
 
+    def test_carousel_artwork_is_published_as_one_stable_batch(self):
+        source = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
+        loader = source.split("private func loadEmbyMediaGroups", 1)[1].split("func reload()", 1)[0]
+        prepare = source.split("private func prepareCarousel", 1)[1].split("func reload()", 1)[0]
+        self.assertIn("prepareCarouselArtwork(items, source: source)", prepare)
+        self.assertIn("home.featured = items.filter { artwork[$0.id]?.poster != nil }", prepare)
+        self.assertIn("home.featuredArtwork = artwork", prepare)
+        self.assertNotIn("onArtworkReady:", loader + prepare)
+
 
 if __name__ == "__main__":
     unittest.main()

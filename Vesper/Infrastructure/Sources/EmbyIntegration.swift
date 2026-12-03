@@ -68,23 +68,40 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         return map(values, source: source, client: client).filter { $0.isContainer && seen.insert($0.id).inserted }
     }
 
-    func resumablePlayback(for source: MediaSource) async throws -> [EmbyResumeEntry] {
+    func resumablePlayback(for source: MediaSource, startIndex: Int = 0, limit: Int = 20,
+                           sortBy: String? = nil, sortOrder: String? = nil) async throws
+        -> (entries: [EmbyResumeEntry], totalCount: Int?, nextIndex: Int, hasMore: Bool) {
         let client = try await clientProvider(source)
         guard let userID = client.userID else { throw EmbyError.missingAccount }
-        let response = try await client.get("Users/\(userID)/Items/Resume", query: [
-            "Recursive": "true", "MediaTypes": "Video", "Limit": "20", "EnableUserData": "true"
-        ])
+        var query = [
+            "Recursive": "true", "MediaTypes": "Video", "EnableUserData": "true",
+            "EnableTotalRecordCount": "true", "StartIndex": String(startIndex), "Limit": String(limit)
+        ]
+        if let sortBy {
+            query["SortBy"] = sortBy
+            query["SortOrder"] = sortOrder
+            query["Fields"] = "Overview,Genres,PremiereDate,CommunityRating,ProductionYear"
+        }
+        let response = try await client.get("Users/\(userID)/Items/Resume", query: query)
         try Task.checkCancellation()
         guard let values = response["Items"] as? [[String: Any]] else { throw EmbyError.invalidResponse }
         var seen = Set<MediaID>()
-        return values.compactMap { row in
+        let entries = values.compactMap { row -> EmbyResumeEntry? in
             guard let item = map([row], source: source, client: client).first,
                   !item.isContainer, let position = item.resumePosition, position.isFinite, position > 0,
                   seen.insert(item.id).inserted else { return nil }
             let userData = row["UserData"] as? [String: Any]
             return EmbyResumeEntry(item: item, position: position,
-                                   lastPlayedAt: Self.parseDate(userData?["LastPlayedDate"] as? String))
+                                   lastPlayedAt: Self.parseDate(userData?["LastPlayedDate"] as? String),
+                                   seriesName: row["SeriesName"] as? String,
+                                   seasonName: row["SeasonName"] as? String,
+                                   seasonNumber: row["ParentIndexNumber"] as? Int,
+                                   episodeNumber: row["IndexNumber"] as? Int)
         }
+        let nextIndex = startIndex + values.count
+        let totalCount = response["TotalRecordCount"] as? Int
+        let hasMore = !values.isEmpty && (totalCount.map { nextIndex < $0 } ?? (values.count >= limit))
+        return (entries, totalCount, nextIndex, hasMore)
     }
 
     func latestMedia(for source: MediaSource, libraryID: String) async throws -> [MediaItem] {

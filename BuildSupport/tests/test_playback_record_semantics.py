@@ -45,6 +45,33 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertIn("library.continueWatching(for: source)", media)
         self.assertGreaterEqual(media.count(".id(library.refreshGeneration)"), 2)
 
+    def test_emby_resume_entries_include_episode_context_without_detail_lookups(self):
+        integration = (ROOT / "Vesper/Infrastructure/Sources/EmbyIntegration.swift").read_text()
+        models = (ROOT / "Vesper/Infrastructure/Sources/Adapters/Emby/EmbyMediaModels.swift").read_text()
+        card = (ROOT / "Vesper/Features/Media/RecentEmbyPlaybackCard.swift").read_text()
+        resume = integration.split("func resumablePlayback", 1)[1].split("func latestMedia(", 1)[0]
+        self.assertIn('seriesName: row["SeriesName"] as? String', resume)
+        self.assertIn('seasonName: row["SeasonName"] as? String', resume)
+        self.assertIn('seasonNumber: row["ParentIndexNumber"] as? Int', resume)
+        self.assertIn('episodeNumber: row["IndexNumber"] as? Int', resume)
+        for field in ("seriesName", "seasonName", "seasonNumber", "episodeNumber"):
+            self.assertIn(f"let {field}:", models)
+        self.assertIn('VesperLocalization.localized("第\\(season)季")', card)
+        self.assertIn('VesperLocalization.localized("第\\(episode)集")', card)
+        self.assertNotIn("detailMetadata(for:", card)
+        self.assertNotIn("seriesSeasonCount(for:", card)
+
+    def test_continue_watching_header_uses_server_count_and_opens_paginated_browser(self):
+        integration = (ROOT / "Vesper/Infrastructure/Sources/EmbyIntegration.swift").read_text()
+        media = (ROOT / "Vesper/Features/Media/MediaView.swift").read_text()
+        resume = integration.split("func resumablePlayback", 1)[1].split("func latestMedia(", 1)[0]
+        browser = media.split("private struct EmbySeriesBrowserView", 1)[1].split("struct VesperEmptyContent", 1)[0]
+        self.assertIn('response["TotalRecordCount"]', resume)
+        self.assertIn("startIndex + values.count", resume)
+        self.assertIn("groupTitleLink(.resume(source), totalCount: library.continueWatchingCount(for: source))", media)
+        self.assertIn("startIndex: offset, limit: pageSize", browser)
+        self.assertIn("offset = page.nextIndex", browser)
+
     def test_clearing_resume_progress_removes_the_continue_watching_snapshot_entry(self):
         library = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
         media = (ROOT / "Vesper/Features/Media/MediaView.swift").read_text()

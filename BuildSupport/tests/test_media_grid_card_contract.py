@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +26,7 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn("static let episodeArtwork", self.card)
         self.assertIn("static let recentArtwork", self.card)
         self.assertIn("Menu { items() } label:", self.card)
-        self.assertIn("content.contextMenu { items() } preview: { preview() }", self.card)
+        self.assertIn(".contextMenu { items() } preview: { preview() }", self.card)
         self.assertIn("if Preview.self == EmptyView.self", self.card)
         self.assertIn("private var imageOnlyMenuPreview", self.card)
         self.assertIn("MediaGridCardArtworkTransitionSource(id: route, namespace: artworkZoom)", self.media)
@@ -53,6 +54,19 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn(".clipped()", browser)
         self.assertLess(browser.index(".contentShape(Rectangle())"), browser.index(".modifier(MediaThumbnailMenu"))
 
+    def test_media_tab_registers_menus_on_sized_card_bounds(self):
+        local = (ROOT / "Vesper/Features/Media/LocalFilesView.swift").read_text()
+        for source, menu in (
+            (self.media, ".modifier(MediaThumbnailMenu"),
+            (self.media, ".modifier(DeviceMediaContextMenu"),
+            (local, ".contextMenu { fileActions(entry) }"),
+            (local, ".modifier(LocalVideoContextMenu"),
+            (self.card, ".contextMenu { items() } preview: { preview() }"),
+        ):
+            with self.subTest(menu=menu):
+                self.assertRegex(source, rf"\.mediaCardMenuBounds\(\)\s+{re.escape(menu)}")
+        self.assertIn(".contentShape(.interaction, Rectangle())", self.card)
+
     def test_status_material_is_debug_configurable(self):
         self.assertIn("if showsStatusInfo", self.card)
         self.assertIn("var showsStatusBackground = true", self.card)
@@ -63,7 +77,7 @@ class MediaGridCardContractTests(unittest.TestCase):
     def test_always_visible_status_cards_disable_only_the_status_background(self):
         for relative_path, artwork_treatment in (
             ("Vesper/Features/Media/EmbyEpisodeCard.swift", ".episodeArtwork"),
-            ("Vesper/Features/Media/RecentEmbyPlaybackCard.swift", ".recentArtwork"),
+            ("Vesper/Features/Media/RecentEmbyPlaybackCard.swift", ".continueWatchingArtwork"),
             ("Vesper/Features/History/HistoryView.swift", ".recentArtwork"),
         ):
             with self.subTest(card=relative_path):
