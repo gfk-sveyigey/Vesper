@@ -37,6 +37,72 @@ class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
         self.assertIn('core.snapshot.requiresForegroundReload', recovery)
         self.assertIn('restoreReleasedAetherSession(resume: core.requestedAutoplay)', session)
 
+    def test_seek_to_episode_end_records_and_advances_without_engine_ended_state(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        seek = session.split('private func performPendingSeek()', 1)[1].split('func didSeekToEpisodeEnd', 1)[0]
+        self.assertLess(seek.index('self.isSeeking = false'), seek.index('self.didSeekToEpisodeEnd(next.time)'))
+        self.assertLess(seek.index('self.recordPlaybackHistory(finalizing: true)'),
+                        seek.index('self.advanceAfterEpisodeEnd()'))
+        self.assertIn('return position >= duration - 0.5', session)
+        advance = session.split('private func advanceAfterEpisodeEnd()', 1)[1].split('private func endEpisodeHandoff()', 1)[0]
+        self.assertIn('playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)', advance)
+
+    def test_next_episode_resume_lookup_overlaps_source_prewarm(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        prepare = session.split('private func prepareNextEpisodeIfNeeded()', 1)[1].split('func next()', 1)[0]
+        self.assertLess(prepare.index('resumePositionTask = Task'), prepare.index('AetherSourcePrewarm.prepare'))
+        self.assertIn('resumePosition: preparedResumePosition', prepare)
+        self.assertLess(prepare.index('await resumePositionTask.value'), prepare.index('self.preparedNext ='))
+        load = session.split('private func load(_ item:', 1)[1].split('func togglePlayback()', 1)[0]
+        self.assertIn('warmed.progressPriority == EmbyProgressPriority.sources', load)
+        self.assertIn('startPosition = warmed.resumePosition', load)
+
+    def test_next_episode_preload_includes_skip_markers_before_becoming_ready(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        prepare = session.split('private func prepareNextEpisodeIfNeeded()', 1)[1].split('func next()', 1)[0]
+        self.assertLess(prepare.index('skipMarkersTask = Task'), prepare.index('self.preparedNext ='))
+        self.assertLess(prepare.index('await skipMarkersTask.value'), prepare.index('self.preparedNext ='))
+        self.assertLess(prepare.index('try await driver.load'), prepare.index('self.preparedNext ='))
+        self.assertLess(prepare.index('await skipMarkersTask.value'), prepare.index('self.preparedNext ='))
+        self.assertIn('configuration.autoplay = false', prepare)
+        self.assertIn('configuration.muted = true', prepare)
+        self.assertIn('configuration.preloadCacheLimitBytes = sessionCacheLimit', prepare)
+        load = session.split('private func load(_ item:', 1)[1].split('func togglePlayback()', 1)[0]
+        self.assertIn('self.skipMarkers = warmed.skipMarkers', load)
+        self.assertIn('self.skipLookupIdentity == warmed.skipIdentity', load)
+        self.assertIn('core.adoptPreparedDriver(preparedDriver', load)
+        cleanup = session.split('private func cancelNextPreparation', 1)[1].split('private func refreshSkipMarkers', 1)[0]
+        self.assertIn('await driver.shutdown()', cleanup)
+        identity = session.split('private func skipMarkerIdentity', 1)[1].split('private var nextEpisodePreloadPosition', 1)[0]
+        self.assertIn('EmbySkipSettings.introEnabled', identity)
+        self.assertIn('EmbySkipSettings.outroEnabled', identity)
+        self.assertIn('enum EmbyProgressSource: String, CaseIterable, Identifiable, Equatable',
+                      (ROOT / 'Vesper/Infrastructure/Services/TraktAccountStore.swift').read_text())
+
+    def test_automatic_episode_advance_starts_at_zero_and_skips_intro_afterward(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        load = session.split('private func load(_ item:', 1)[1].split('func togglePlayback()', 1)[0]
+        self.assertIn('self.effectivePlayed(for: item) || automaticEpisodeAdvance', load)
+        self.assertIn('startPosition = 0', load)
+        skip = session.split('private func applySkipMarkers()', 1)[1].split('private func prepareNextEpisodeIfNeeded()', 1)[0]
+        self.assertIn('playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)', skip)
+
+    def test_core_adopts_prepared_driver_without_reopening_media(self):
+        core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
+        adopt = core.split('func adoptPreparedDriver', 1)[1].split('func setAppBackgrounded', 1)[0]
+        self.assertNotIn('candidate.load(', adopt)
+        self.assertIn('candidate.configure(configuration)', adopt)
+        self.assertIn('driver = candidate', adopt)
+        self.assertIn('candidate.seek(to: configuration.position)', adopt)
+
+    def test_series_player_queue_keeps_episodes_before_the_selected_episode(self):
+        series = (ROOT / 'Vesper/Features/Media/EmbySeriesDetailView.swift').read_text()
+        queue = series.split('private func playbackQueue(startingWith item:', 1)[1].split('private var detailToolbar', 1)[0]
+        self.assertIn(r'var queue = episodes.map(\.item)', queue)
+        self.assertIn('queue[index] = item', queue)
+        self.assertNotIn('episodes.dropFirst(index + 1)', series)
+        self.assertIn('queue: playbackQueue(startingWith: playable, episodes: episodes)', series)
+
 
     def test_subtitle_selection_survives_async_track_acknowledgement(self):
         core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()

@@ -659,7 +659,7 @@ private final class TraktScrobbleSender {
     }
 }
 
-enum EmbyProgressSource: String, CaseIterable, Identifiable {
+enum EmbyProgressSource: String, CaseIterable, Identifiable, Equatable {
     case trakt, server, local
     var id: String { rawValue }
     var titleKey: String {

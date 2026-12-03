@@ -247,6 +247,49 @@ struct PlaybackTrackRestoration {
         if let lastError { throw lastError }
     }
 
+    func adoptPreparedDriver(_ candidate: AetherDriver, url: URL, configuration: EngineConfiguration,
+                             audio: PlaybackTrackIntent, subtitle: PlaybackTrackIntent,
+                             server: (any PlaybackTranscodingProvider)? = nil) async throws {
+        guard driver == nil, !isTransitioning else {
+            await candidate.shutdown()
+            throw PlaybackCoreError.failed("播放器尚未完成切换。")
+        }
+        do {
+            if configuration.position > 0 {
+                try await candidate.seek(to: configuration.position)
+            }
+            try Task.checkCancellation()
+        } catch {
+            await candidate.shutdown()
+            throw error
+        }
+        let generation = UUID()
+        token = generation
+        self.url = url
+        self.configuration = configuration
+        audioIntent = audio
+        subtitleIntent = subtitle
+        beginTrackRestoration()
+        transcodingProvider = server
+        serverAttemptCount = 0
+        lastError = nil
+        timelineOffset = 0
+        originalDuration = 0
+        driver = candidate
+        isTransitioning = true
+        snapshot = EngineSnapshot()
+        snapshot.phase = .loading
+        onChange?()
+
+        candidate.configure(configuration)
+        if configuration.autoplay { candidate.play() } else { candidate.pause() }
+        restoreTracks(on: candidate, from: candidate.snapshot)
+        snapshot = candidate.snapshot
+        isTransitioning = false
+        poll(generation: generation)
+        onChange?()
+    }
+
     func setAppBackgrounded(_ backgrounded: Bool) {
         isAppBackgrounded = backgrounded
         if backgrounded { aetherBackgroundRecoveryPending = true }

@@ -482,17 +482,20 @@ struct MediaDetailView: View {
             let queue: [MediaItem]
             do {
                 let episodes = try await library.seriesCatalog.seriesEpisodes(for: parent, source: source)
-                if let index = episodes.firstIndex(where: { $0.id == playable.id }) {
-                    queue = [playable] + episodes.dropFirst(index + 1).map(\.item)
-                } else {
-                    queue = [playable]
-                }
+                queue = playbackQueue(startingWith: playable, episodes: episodes)
             } catch {
                 queue = [playable]
             }
             playback.play(playable, in: source, queue: queue, audio: audio, subtitle: subtitle,
                           streams: streams)
         }
+    }
+
+    private func playbackQueue(startingWith item: MediaItem, episodes: [EmbyEpisode]) -> [MediaItem] {
+        var queue = episodes.map(\.item)
+        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return [item] }
+        queue[index] = item
+        return queue
     }
 
     private var detailToolbar: some View {
@@ -1183,7 +1186,7 @@ struct MediaDetailView: View {
         let audio = selectedVersion.streams.first { $0.type == "Audio" && $0.id == selectedAudioIndex }
         let subtitle = selectedVersion.streams.first { $0.type == "Subtitle" && $0.id == selectedSubtitleIndex }
         playback.play(playable, in: source,
-                      queue: Array(episodes.dropFirst(episodes.firstIndex(where: { $0.id == selected.id }) ?? 0).map(\.item)),
+                      queue: playbackQueue(startingWith: playable, episodes: episodes),
                       audio: audio, subtitle: subtitle, streams: selectedVersion.streams)
     }
 

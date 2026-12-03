@@ -181,7 +181,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var nextPreparationID: MediaID?
     private var attemptedNextForGeneration: UUID?
     private var lastNextPolicyAttempt = Date.distantPast
-    private var preparedNext: (item: MediaItem, sourceID: UUID, resource: ResolvedPlaybackResource)?
+    private var preparedNext: (item: MediaItem, sourceID: UUID, resource: ResolvedPlaybackResource,
+                              progressPriority: [EmbyProgressSource], resumePosition: Double,
+                              skipIdentity: String, skipMarkers: EmbySkipMarkers, driver: AetherDriver?)?
 
     private var trackIDs: [String: Int32] = [:]
     @Published private(set) var audioRestoreStatus: PlaybackTrackRestoreStatus = .none
@@ -296,6 +298,14 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         skipLookupTask?.cancel()
         skipMarkers = .empty
         skipLookupIdentity = nil
+        if let warmed,
+           let warmedDuration = warmed.resource.duration ?? warmed.item.duration,
+           warmedDuration.isFinite, warmedDuration > 0 {
+            let identity = skipMarkerIdentity(for: warmed.item,
+                                              mediaSourceID: warmed.resource.embyMediaSourceID,
+                                              duration: warmedDuration)
+            if identity == warmed.skipIdentity { skipLookupIdentity = identity }
+        }
         skippedIntroEnds = []
         skippedCredits = false
         let token = generation
@@ -320,6 +330,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         recordPlaybackHistory(finalizing: currentItem?.id != item.id)
         let hadPictureInPicture = advancingQueue && (isPictureInPictureActive || previousState.pipActive)
         let replacesInPictureInPicture = hadPictureInPicture && core.beginPictureInPictureReplacement()
+        let preparedDriver = replacesInPictureInPicture ? nil : warmed?.driver
+        if replacesInPictureInPicture, let unusedDriver = warmed?.driver {
+            Task { await unusedDriver.shutdown() }
+        }
         let outgoingResource = replacesInPictureInPicture ? resource : nil
         let outgoingEmbySession = replacesInPictureInPicture ? embySession : nil
         if hadPictureInPicture && !replacesInPictureInPicture { isPresented = true }
@@ -375,18 +389,32 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 }
                 let startPosition: Double
                 if let position { startPosition = position }
-                else if self.effectivePlayed(for: item) { startPosition = 0 }
-                else if PlaybackPreferences.remembersProgress, let source, source.kind == .emby {
-                    startPosition = await self.embyResumePosition(for: item, source: source,
-                                                                 serverPosition: resolved.resumePosition,
-                                                                 duration: resolved.duration ?? item.duration)
+                else if self.effectivePlayed(for: item) || automaticEpisodeAdvance {
+                    warmed?.resumePosition.cancel()
+                    startPosition = 0
+                } else if !PlaybackPreferences.remembersProgress {
+                    warmed?.resumePosition.cancel()
+                    startPosition = 0
+                } else if let source, source.kind == .emby {
+                    if let warmed, warmed.progressPriority == EmbyProgressPriority.sources {
+                        startPosition = warmed.resumePosition
+                    } else {
+                        warmed?.resumePosition.cancel()
+                        startPosition = await self.embyResumePosition(for: item, source: source,
+                                                                     serverPosition: resolved.resumePosition,
+                                                                     duration: resolved.duration ?? item.duration)
+                    }
                 } else {
-                    startPosition = PlaybackPreferences.remembersProgress ? self.savedProgress(for: item) : 0
+                    warmed?.resumePosition.cancel()
+                    startPosition = self.savedProgress(for: item)
                 }
                 guard !Task.isCancelled, self.generation == token else { resolved.release(); return }
                 self.resource = resolved
                 self.downloadSpeedSampler = DownloadSpeedSampler()
                 self.downloadBytesPerSecond = nil
+                if let warmed, self.skipLookupIdentity == warmed.skipIdentity {
+                    self.skipMarkers = warmed.skipMarkers
+                }
                 self.refreshSkipMarkers()
                 self.progressRestored = true
                 if let source, source.kind == .emby, let playSessionID = resolved.embyPlaySessionID {
@@ -406,9 +434,16 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 }
                 configuration.requestHeaders = resolved.headers
                 configuration.externalSubtitles = resolved.externalSubtitles
-                try await self.core.load(resolved.url,
-                                         configuration: configuration, audio: trackIntents.audio, subtitle: trackIntents.subtitle,
-                                         server: self.embySession, replacingInPictureInPicture: replacesInPictureInPicture)
+                if let preparedDriver {
+                    try await self.core.adoptPreparedDriver(preparedDriver, url: resolved.url,
+                                                           configuration: configuration,
+                                                           audio: trackIntents.audio, subtitle: trackIntents.subtitle,
+                                                           server: self.embySession)
+                } else {
+                    try await self.core.load(resolved.url,
+                                             configuration: configuration, audio: trackIntents.audio, subtitle: trackIntents.subtitle,
+                                             server: self.embySession, replacingInPictureInPicture: replacesInPictureInPicture)
+                }
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.syncCoreState()
                 guard self.generation == token else { return }
@@ -483,10 +518,23 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                     self.seekLanding = finished && !next.fast ? (next.time, Date().addingTimeInterval(2)) : nil
                     self.isSeeking = false
                     self.updateNowPlaying(force: true)
-                    if finished { self.embySession?.didSeek(to: next.time, paused: !next.resume) }
+                    if finished {
+                        self.embySession?.didSeek(to: next.time, paused: !next.resume)
+                        if self.didSeekToEpisodeEnd(next.time) {
+                            self.recordPlaybackHistory(finalizing: true)
+                            if self.advanceAfterEpisodeEnd() { return }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func didSeekToEpisodeEnd(_ position: TimeInterval) -> Bool {
+        guard let currentItem, currentItem.embyItemType == "Episode",
+              source?.kind == .emby, duration.isFinite, duration > 0,
+              position.isFinite else { return false }
+        return position >= duration - 0.5
     }
 
     func toggleMute() {
@@ -1093,8 +1141,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func embyResumePosition(for item: MediaItem, source: MediaSource,
-                                    serverPosition: Double?, duration: Double?) async -> Double {
-        for priority in EmbyProgressPriority.sources {
+                                    serverPosition: Double?, duration: Double?,
+                                    priorities: [EmbyProgressSource] = EmbyProgressPriority.sources) async -> Double {
+        for priority in priorities {
             guard !Task.isCancelled else { return 0 }
             let value: Double?
             switch priority {
@@ -1382,6 +1431,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         nextPreparation?.cancel()
         nextPreparation = nil
         nextPreparationID = nil
+        if let driver = preparedNext?.driver {
+            Task { await driver.shutdown() }
+        }
         preparedNext?.resource.release()
         preparedNext = nil
         if discardBytes { AetherSourcePrewarm.discard() }
@@ -1396,8 +1448,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         let resourceDuration = resource?.duration ?? 0
         let knownDuration = resourceDuration > 0 ? resourceDuration : duration
         guard knownDuration.isFinite, knownDuration > 0, knownDuration < Double(Int64.max) / 1000 else { return }
-        let configuration = UserDefaults.standard.string(forKey: EmbySkipSettings.databasesKey) ?? ""
-        let identity = "\(item.id.localID)|\(resource?.embyMediaSourceID ?? "")|\(Int(knownDuration))|\(configuration)"
+        let identity = skipMarkerIdentity(for: item, mediaSourceID: resource?.embyMediaSourceID,
+                                          duration: knownDuration)
         guard identity != skipLookupIdentity else { return }
         skipLookupTask?.cancel()
         skipLookupIdentity = identity
@@ -1412,6 +1464,11 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             self.log("[IntroOutro] 播放器应用标记，片头段数=\(markers.intros.count)，片尾起点=\(markers.creditsStart.map { String($0) } ?? "无")，时长=\(knownDuration)")
             self.skipLookupTask = nil
         }
+    }
+
+    private func skipMarkerIdentity(for item: MediaItem, mediaSourceID: String?, duration: Double) -> String {
+        let configuration = UserDefaults.standard.string(forKey: EmbySkipSettings.databasesKey) ?? ""
+        return "\(item.id.localID)|\(mediaSourceID ?? "")|\(Int(duration))|\(EmbySkipSettings.introEnabled)|\(EmbySkipSettings.outroEnabled)|\(configuration)"
     }
 
     private var nextEpisodePreloadPosition: Double {
@@ -1440,7 +1497,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             recordPlaybackHistory(skippingCredits: true)
             if hasNext {
                 log("[IntroOutro] 自动跳过片尾，当前位置=\(currentTime)，片尾起点=\(start)，切换下一集")
-                next()
+                if let source, let nextQueueItem {
+                    playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)
+                }
             } else {
                 let target = max(0, duration - 1)
                 log("[IntroOutro] 自动跳过片尾，当前位置=\(currentTime)，片尾起点=\(start)，无下一集，目标=\(target)")
@@ -1474,8 +1533,18 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 return
             }
             var resolved: ResolvedPlaybackResource?
+            var resumePositionTask: Task<Double, Never>?
+            var skipMarkersTask: Task<EmbySkipMarkers, Never>?
+            var preparedDriver: AetherDriver?
             var retained = false
-            defer { if !retained { resolved?.release() } }
+            defer {
+                if !retained {
+                    resumePositionTask?.cancel()
+                    skipMarkersTask?.cancel()
+                    if let preparedDriver { Task { await preparedDriver.shutdown() } }
+                    resolved?.release()
+                }
+            }
             do {
                 let currentSourceID = self.resource?.embyMediaSourceID ?? item.embyMediaSourceID
                 let current = try? await mediaCatalogService.detailMetadata(for: item, source: source)
@@ -1490,9 +1559,32 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 resolved = resource
                 selected.embyMediaSourceID = resource.embyMediaSourceID ?? selected.embyMediaSourceID
                 try Task.checkCancellation()
-                guard resource.url.pathExtension.lowercased() != "m3u8" else { return }
+                let progressPriority = EmbyProgressPriority.sources
+                let resumeItem = selected
+                let resumeResource = resource
+                let markerDuration = resumeResource.duration ?? resumeItem.duration ?? 0
+                let markerIdentity = markerDuration.isFinite && markerDuration > 0
+                    ? self.skipMarkerIdentity(for: resumeItem, mediaSourceID: resumeResource.embyMediaSourceID,
+                                              duration: markerDuration)
+                    : ""
+                resumePositionTask = Task { @MainActor in
+                    await self.embyResumePosition(for: resumeItem, source: source,
+                                                  serverPosition: resumeResource.resumePosition,
+                                                  duration: resumeResource.duration ?? resumeItem.duration,
+                                                  priorities: progressPriority)
+                }
+                skipMarkersTask = Task {
+                    await EmbySkipLookup.shared.markers(for: resumeItem, source: source,
+                                                        duration: markerDuration)
+                }
                 // Keep speculative reads small; this is separate from the playing session budget.
-                let budget = min(8 * 1024 * 1024, await EmbyPreloadCacheSettings.currentLimitBytes())
+                let sessionCacheLimit = await EmbyPreloadCacheSettings.currentLimitBytes()
+                let budget = min(8 * 1024 * 1024, sessionCacheLimit)
+                if resource.url.pathExtension.lowercased() != "m3u8" {
+                    _ = await AetherSourcePrewarm.prepare(url: resource.url, headers: resource.headers,
+                                                          byteBudget: budget)
+                    try Task.checkCancellation()
+                }
                 let policy = Task { @MainActor in
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -1502,10 +1594,37 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                     }
                 }
                 defer { policy.cancel() }
-                let warmed = await AetherSourcePrewarm.prepare(url: resource.url, headers: resource.headers, byteBudget: budget)
+                let driver = AetherDriver()
+                do {
+                    var configuration = self.engineConfiguration
+                    configuration.decoder = self.currentDecoder == .software ? .software : .hardware
+                    configuration.position = 0
+                    configuration.autoplay = false
+                    configuration.muted = true
+                    configuration.automaticPiP = false
+                    configuration.requestHeaders = resource.headers
+                    configuration.externalSubtitles = resource.externalSubtitles
+                    configuration.preloadCacheLimitBytes = sessionCacheLimit
+                    try await driver.load(url: resource.url, configuration: configuration)
+                    driver.pause()
+                    preparedDriver = driver
+                } catch {
+                    await driver.shutdown()
+                    self.log("下一集播放器预载失败，将在切集时正常打开：\(error.localizedDescription)")
+                }
                 try Task.checkCancellation()
-                guard warmed, self.generation == token, self.nextPreparationID == target.id else { return }
-                self.preparedNext = (selected, source.id, resource)
+                guard self.generation == token, self.nextPreparationID == target.id else { return }
+                guard let skipMarkersTask else { return }
+                let preparedMarkers = await skipMarkersTask.value
+                try Task.checkCancellation()
+                guard let resumePositionTask else { return }
+                let preparedResumePosition = await resumePositionTask.value
+                try Task.checkCancellation()
+                guard self.generation == token, self.nextPreparationID == target.id else { return }
+                self.preparedNext = (selected, source.id, resource,
+                                     progressPriority: progressPriority, resumePosition: preparedResumePosition,
+                                     skipIdentity: markerIdentity, skipMarkers: preparedMarkers,
+                                     driver: preparedDriver)
                 retained = true
                 // Keep the warm until consumed, stopped, replaced, or disallowed by network policy.
                 while !Task.isCancelled {
