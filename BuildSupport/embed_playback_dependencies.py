@@ -11,10 +11,12 @@ import subprocess
 def output(*args):
     return subprocess.check_output(args, text=True)
 
-def executable(bundle):
-    with (bundle / 'Info.plist').open('rb') as stream:
-        info = plistlib.load(stream)
-    return bundle / info['CFBundleExecutable']
+def executable(bundle, name=None):
+    if name is None:
+        with (bundle / 'Info.plist').open('rb') as stream:
+            info = plistlib.load(stream)
+        name = info['CFBundleExecutable']
+    return bundle / name
 
 def prepare_for_external_signing(app):
     """Remove vendor signatures and read-only modes from unsigned app bundles.
@@ -63,7 +65,7 @@ def main():
                 index[bundle.name] = bundle
             except (OSError, subprocess.CalledProcessError, KeyError):
                 continue
-    pending = [executable(app), *app.glob('*.dylib')]
+    pending = [executable(app, os.environ.get('EXECUTABLE_NAME')), *app.glob('*.dylib')]
     seen = set()
     while pending:
         binary = pending.pop()

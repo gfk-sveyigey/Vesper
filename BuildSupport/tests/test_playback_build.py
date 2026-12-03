@@ -27,6 +27,14 @@ def bundle(path, name):
 
 
 class EmbedClosureTests(unittest.TestCase):
+    def test_app_executable_uses_build_setting_before_info_plist_exists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / 'Vesper.app'
+            app.mkdir()
+            executable = app / 'Vesper'
+            executable.touch()
+            self.assertEqual(embed.executable(app, 'Vesper'), executable)
+
     def test_unsigned_package_is_prepared_for_resigning(self):
         with tempfile.TemporaryDirectory() as temp:
             app = Path(temp) / 'Vesper.app'
