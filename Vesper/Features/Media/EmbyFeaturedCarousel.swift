@@ -426,7 +426,7 @@ struct EmbyFeaturedPage: View {
     @State private var loadedArtworkID: MediaID?
 
     private var posterParallaxOffset: CGFloat {
-        min(max(-posterScrollOffset * 0.25, 0), size.height * 0.12)
+        min(max(-posterScrollOffset * 0.2, 0), size.height * 0.08)
     }
 
     var body: some View {
@@ -443,7 +443,7 @@ struct EmbyFeaturedPage: View {
                                 EmbyEpisodeArtworkSurface(image: image, size: size)
                                     .id(ObjectIdentifier(image))
                                     .transition(.opacity)
-                                    .posterParallax(offset: posterParallaxOffset, height: size.height)
+                                    .posterParallax(offset: posterParallaxOffset)
                             }
                         }
                         .animation(crossfadesArtwork && !reduceMotion ? .easeInOut(duration: 0.3) : nil,
@@ -456,7 +456,7 @@ struct EmbyFeaturedPage: View {
                        preloadedImage: images?.poster,
                        mirroredEdgeFraction: mirroredEdgeFraction,
                        showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil)
-            .posterParallax(offset: posterParallaxOffset, height: size.height)
+            .posterParallax(offset: posterParallaxOffset)
             }
         }
             .frame(width: size.width, height: size.height)
@@ -579,9 +579,8 @@ struct EmbyFeaturedPage: View {
 }
 
 private extension View {
-    func posterParallax(offset: CGFloat, height: CGFloat) -> some View {
-        scaleEffect(x: 1, y: 1 + 2 * offset / max(height, 1), anchor: .center)
-            .offset(y: offset)
+    func posterParallax(offset: CGFloat) -> some View {
+        offset(y: offset)
             .clipped()
     }
 }

@@ -49,16 +49,17 @@ class CarouselSharedBottomBlurTests(unittest.TestCase):
             "private extension View", 1
         )[0]
         self.assertIn("posterScrollOffset: geometry.frame(in: .scrollView(axis: .vertical)).minY", carousel)
-        self.assertIn(".posterParallax(offset: posterParallaxOffset, height: size.height)", page)
+        self.assertIn(".posterParallax(offset: posterParallaxOffset)", page)
         self.assertIn("private var posterParallaxOffset", page)
-        self.assertIn("min(max(-posterScrollOffset * 0.25, 0), size.height * 0.12)", page)
+        self.assertIn("min(max(-posterScrollOffset * 0.2, 0), size.height * 0.08)", page)
         self.assertIn("EmbyCarouselBottomBlur(size: geometry.size", carousel)
         self.assertIn("EmbyCarouselInformation(item: items[page]", carousel)
 
-    def test_poster_parallax_transform_is_clipped_to_the_artwork_bounds(self):
+    def test_poster_parallax_only_changes_position_and_keeps_artwork_clipped(self):
         parallax = SOURCE.split("private extension View", 1)[1].split("private struct EmbyFeaturedPageControl", 1)[0]
-        self.assertIn("scaleEffect(x: 1, y: 1 + 2 * offset / max(height, 1)", parallax)
-        self.assertIn(".offset(y: offset)", parallax)
+        self.assertIn("func posterParallax(offset: CGFloat)", parallax)
+        self.assertIn("offset(y: offset)", parallax)
+        self.assertNotIn("scaleEffect", parallax)
         self.assertIn(".clipped()", parallax)
 
 
