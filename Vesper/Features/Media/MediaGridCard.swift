@@ -503,6 +503,7 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
     }
 
     private var artworkBorderColor: Color {

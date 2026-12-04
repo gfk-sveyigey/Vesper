@@ -50,6 +50,17 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn("startPoint: .bottom", effect)
         self.assertIn("endPoint: .top", effect)
 
+    def test_artwork_overlays_use_dark_appearance_independent_of_app_scheme(self):
+        artwork = self.card.split("private var artworkContent:", 1)[1].split(
+            "private var artworkBorderColor:", 1
+        )[0]
+        self.assertIn(".environment(\\.colorScheme, .dark)", artwork)
+        recent = (ROOT / "Vesper/Features/Media/RecentEmbyPlaybackCard.swift").read_text()
+        history = (ROOT / "Vesper/Features/History/HistoryView.swift").read_text()
+        self.assertIn(".foregroundStyle(.white)", recent)
+        self.assertIn(".foregroundStyle(.white.opacity(0.82))", recent)
+        self.assertIn(".foregroundStyle(.white.opacity(0.82))", history)
+
     def test_zoom_source_is_the_styled_thumbnail_without_corner_menu(self):
         artwork_area = self.card.split("private var artworkArea:", 1)[1].split("private var thumbnail:", 1)[0]
         thumbnail = self.card.split("private var thumbnail:", 1)[1].split("private var framedArtwork:", 1)[0]

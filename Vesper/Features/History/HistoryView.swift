@@ -139,7 +139,7 @@ private struct HistoryMediaCard: View {
                     MediaPlaybackStatus(position: entry.position, duration: entry.duration,
                                         played: entry.isFullyWatched)
                         .font(.caption2)
-                        .foregroundStyle(Color(uiColor: .secondaryLabel))
+                        .foregroundStyle(.white.opacity(0.82))
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
                         .frame(maxWidth: .infinity, minHeight: 32, alignment: .bottomLeading)
