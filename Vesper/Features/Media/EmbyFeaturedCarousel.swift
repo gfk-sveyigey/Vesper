@@ -580,7 +580,7 @@ struct EmbyFeaturedPage: View {
 
 private extension View {
     func posterParallax(offset: CGFloat) -> some View {
-        offset(y: offset)
+        self.offset(y: offset)
             .clipped()
     }
 }
