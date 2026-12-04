@@ -20,6 +20,16 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertIn('setPlayed(!played, for: item)', detail)
         self.assertIn('setPlayed(!played, for: selected.item)', detail)
 
+    def test_queued_manual_seeks_preserve_the_initial_playback_intent(self):
+        source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        seek = source.split("func seek(to time:", 1)[1].split("// Keep at most one seek", 1)[0]
+        completion = source.split("private func performPendingSeek()", 1)[1].split("private func didSeekToEpisodeEnd", 1)[0]
+        self.assertIn("private var seekResumeIntent: Bool?", source)
+        self.assertIn("seekResumeIntent = isPlaying", seek)
+        self.assertIn("resume ?? seekResumeIntent ?? isPlaying", seek)
+        self.assertIn("if self.pendingSeek != nil { self.performPendingSeek() }", completion)
+        self.assertIn("self.seekResumeIntent = nil", completion)
+
     def test_clear_progress_deletes_history_but_persists_local_watched_state(self):
         persistence = (ROOT / "Vesper/Infrastructure/Playback/PlaybackRecordPersistence.swift").read_text()
         source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()

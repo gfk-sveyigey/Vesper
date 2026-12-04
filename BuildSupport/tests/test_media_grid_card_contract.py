@@ -36,6 +36,20 @@ class MediaGridCardContractTests(unittest.TestCase):
         for action in ("details", "share", "favorite", "watched", "clearPlaybackProgress"):
             self.assertIn(f"static func {action}(", self.card)
 
+    def test_playback_artwork_uses_the_requested_bottom_legibility_gradient(self):
+        for treatment in ("recentArtwork", "continueWatchingArtwork"):
+            self.assertIn(f"static let {treatment} = MediaGridCardArtworkTreatment(bottomEffect: .textLegibilityGradient)",
+                          self.card)
+        effect = self.card.split("case .textLegibilityGradient:", 1)[1].split("case let .blurredRegion", 1)[0]
+        for stop in (
+            ".init(color: .black.opacity(0.6), location: 0.1)",
+            ".init(color: .black.opacity(0.2), location: 0.25)",
+            ".init(color: .black.opacity(0), location: 0.4)",
+        ):
+            self.assertIn(stop, effect)
+        self.assertIn("startPoint: .bottom", effect)
+        self.assertIn("endPoint: .top", effect)
+
     def test_zoom_source_is_the_styled_thumbnail_without_corner_menu(self):
         artwork_area = self.card.split("private var artworkArea:", 1)[1].split("private var thumbnail:", 1)[0]
         thumbnail = self.card.split("private var thumbnail:", 1)[1].split("private var framedArtwork:", 1)[0]

@@ -48,7 +48,8 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.glassEffect(controlGlass, in: Capsule())', bottom)
         self.assertIn('.scaleEffect(scrubSource == .timeline ? 1.06 : 1)', bottom)
         row = bottom.split('private var progressRow:', 1)[1]
-        self.assertRegex(row, r'\.contentShape\(Capsule\(\)\)\s*\.gesture\(PlayerTimelinePress')
+        self.assertRegex(row, r'\.contentShape\(Rectangle\(\)\)\s*\.gesture\(PlayerTimelinePress')
+        self.assertIn(".frame(height: 44)", row)
         self.assertIn('recognizer.allowableMovement = .greatestFiniteMagnitude', source)
         self.assertNotIn('Text(timeLabel(scrubTime))', bottom)
         progress_content = bottom.split('private var progressRowContent:', 1)[1].split('private var progressBar:', 1)[0]
@@ -56,6 +57,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('recognizer.minimumPressDuration = 0', source)
         layer = source.split('bottomControls(landscape: landscape, availableWidth:', 1)[1].split('}', 1)[0]
         self.assertIn('.opacity(controlsVisible ? 1 : 0)', layer)
+        self.assertIn('.opacity(controlsVisible && !isScrubbing ? 1 : 0)', source)
         self.assertIn('.allowsHitTesting(controlsVisible)', layer)
         self.assertIn('.accessibilityHidden(!controlsVisible)', layer)
         self.assertNotIn('scrubShowsControls', layer)
@@ -64,9 +66,18 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('beginScrubbing(.surface)', source)
         self.assertNotIn('showsOtherControls', bottom)
         self.assertIn('bottomActions(landscape: landscape, availableWidth: availableWidth)', bottom)
+        self.assertIn('.opacity(isScrubbing ? 0 : 1)', bottom)
+        self.assertIn('.allowsHitTesting(showsMoreControls && !isScrubbing)', bottom)
         self.assertNotIn('if isScrubbing && !controlsVisible {', source)
         self.assertIn('finishScrubbing(commit: false)', source)
         self.assertIn('phase == .ended', source)
+
+    def test_scrubbing_hides_other_player_controls_without_hiding_timeline(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        self.assertIn('controlsVisible && !isScrubbing && session.errorMessage', source)
+        peripheral = source.split('private func peripheralControls(', 1)[1].split('private var audioIsMuted', 1)[0]
+        self.assertIn('.opacity(isScrubbing ? 0 : 1)', peripheral)
+        self.assertIn('.allowsHitTesting(!isScrubbing)', peripheral)
 
     def test_more_controls_share_button_size_and_slide_with_the_timeline(self):
         source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
@@ -82,7 +93,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('private var alwaysShowsMoreControls = false', source)
         self.assertIn('alwaysShowsMoreControls || moreControlsExpanded', source)
         self.assertIn('.offset(y: showsMoreControls ? 0 : bottomButtonSize + bottomControlSpacing)', source)
-        self.assertIn('.allowsHitTesting(showsMoreControls)', source)
+        self.assertIn('.allowsHitTesting(showsMoreControls && !isScrubbing)', source)
         self.assertIn('controlsVisible && !alwaysShowsMoreControls', source)
         self.assertIn('setMoreControlsExpanded(kind == .up)', source)
         self.assertIn('if !visible { moreControlsExpanded = false }', source)
@@ -208,6 +219,14 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertLess(preview.index('Task.sleep(for: .milliseconds(120))'), preview.index('session.scrubPreview(at: target)'))
         self.assertIn('session.pauseForScrubbing()', source)
 
+    def test_surface_seek_uses_a_two_and_a_half_minute_full_width_sweep(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        pan = source.split('private func handlePan(', 1)[1]
+        seek = pan.split('let amount = Double(delta)', 1)[1].split('default: break', 1)[0]
+        self.assertIn('let seekSpan: Double = 150', seek)
+        self.assertIn('scrubStart + amount * seekSpan', seek)
+        self.assertIn('updateScrubbing(_ target: Double)', source)
+
     def test_precise_seek_preference_applies_to_manual_jumps(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
@@ -275,3 +294,28 @@ class PlayerPresentationTests(unittest.TestCase):
     def test_hidden_pip_surface_keeps_full_host_layout(self):
         navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
         self.assertIn("PlayerVideoSurface(videoView: view, videoSize: nil, fillsScreen: false)", navigation)
+
+    def test_pip_minimizes_only_with_mini_player_and_foreground_return(self):
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        did_start = session.split("func pictureInPictureControllerDidStartPictureInPicture", 1)[1].split(
+            "func pictureInPictureControllerDidStopPictureInPicture", 1
+        )[0]
+        active = session.split("func handleScenePhase(", 1)[1].split("@unknown default", 1)[0]
+        self.assertIn('UserDefaults.standard.object(forKey: "miniPlayer.enabled")', session)
+        self.assertIn("if miniPlayerEnabled, !appIsInBackground, !appIsInactive", did_start)
+        self.assertIn("if isPictureInPictureActive {\n                if miniPlayerEnabled { isPresented = false }", active)
+
+    def test_landscape_player_resets_orientation_after_cover_dismissal_only_once(self):
+        navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
+        interaction = (ROOT / "Vesper/Features/Player/PlayerInteraction.swift").read_text()
+        presentation = navigation.split(".onChange(of: playback.isPresented)", 1)[1].split(
+            ".onChange(of: library.isPrivacyModeEnabled)", 1
+        )[0]
+        cover = navigation.split(".fullScreenCover(isPresented: $playback.isPresented", 1)[1].split(
+            "private var accessoryContent", 1
+        )[0]
+        policy = interaction.split("static func update(_ enabled: Bool", 1)[1].split("private static func refresh", 1)[0]
+        self.assertIn("if presented { PlayerOrientationPolicy.update(true) }", presentation)
+        self.assertNotIn("PlayerOrientationPolicy.update(false)", presentation)
+        self.assertIn("onDismiss: {\n                PlayerOrientationPolicy.update(false)", cover)
+        self.assertIn("if !enabled, policyChanged, scene.effectiveGeometry.interfaceOrientation.isLandscape", policy)

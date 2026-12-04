@@ -14,12 +14,15 @@ enum PlayerOrientationPolicy {
     }
 
     static func update(_ enabled: Bool, scene: UIWindowScene? = nil) {
+        let policyChanged = allowsLandscape != enabled
         allowsLandscape = enabled
         guard let scene = scene ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) else { return }
         scene.windows.forEach { window in
             if let controller = window.rootViewController { refresh(controller) }
         }
-        if !enabled { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
+        if !enabled, policyChanged, scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        }
     }
     private static func refresh(_ controller: UIViewController) {
         controller.setNeedsUpdateOfSupportedInterfaceOrientations()

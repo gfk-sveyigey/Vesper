@@ -108,7 +108,7 @@ struct AppNavigationView: View {
         }
         .onChange(of: playback.isPresented) { _, presented in
             if presented { playerPresentationDismissed = false }
-            PlayerOrientationPolicy.update(presented)
+            if presented { PlayerOrientationPolicy.update(true) }
         }
         .onChange(of: library.isPrivacyModeEnabled) { _, enabled in
             guard !enabled else { return }

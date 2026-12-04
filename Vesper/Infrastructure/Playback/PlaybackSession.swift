@@ -134,6 +134,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var hasDeferredProtectedPlayerRestoration = false
     private var replacingPictureInPictureItem = false
     private var pendingSeek: (time: TimeInterval, resume: Bool, fast: Bool)?
+    private var seekResumeIntent: Bool?
     private var seekInFlight = false
     private var seekLanding: (time: Double, deadline: Date)?
     private var appIsInBackground = false
@@ -495,7 +496,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     func seek(to time: TimeInterval, resume: Bool? = nil, fast: Bool = false) {
         guard canSeek, time.isFinite else { return }
         let target = min(max(0, time), duration)
-        pendingSeek = (target, resume ?? isPlaying, fast)
+        if let resume {
+            seekResumeIntent = resume
+        } else if !seekInFlight && pendingSeek == nil {
+            seekResumeIntent = isPlaying
+        }
+        pendingSeek = (target, resume ?? seekResumeIntent ?? isPlaying, fast)
         seekLanding = (target, Date().addingTimeInterval(3))
         currentTime = target
         isSeeking = true
@@ -515,6 +521,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 self.seekInFlight = false
                 if self.pendingSeek != nil { self.performPendingSeek() }
                 else {
+                    self.seekResumeIntent = nil
                     self.currentTime = finished ? next.time : max(0, self.core.snapshot.time)
                     self.seekLanding = finished && !next.fast ? (next.time, Date().addingTimeInterval(2)) : nil
                     self.isSeeking = false
@@ -583,6 +590,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         PlaybackPreferences.backgroundEnabled && PlaybackPreferences.backgroundMode == "pip"
     }
 
+    private var miniPlayerEnabled: Bool {
+        UserDefaults.standard.object(forKey: "miniPlayer.enabled") as? Bool ?? true
+    }
+
     private func configurePictureInPicture() {
         let candidate = AVPictureInPictureController.isPictureInPictureSupported() ? core.nativePiPController : nil
         if let candidate, candidate.canStartPictureInPictureAutomaticallyFromInline != automaticallyStartsPictureInPicture {
@@ -644,7 +655,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         isPictureInPictureActive = true
         core.setPiPActive(true)
-        isPresented = false
+        // An automatic background start must leave the presented player in
+        // place. Minimize only after returning to the foreground. Manual PiP
+        // started while already in the foreground can minimize immediately.
+        if miniPlayerEnabled, !appIsInBackground, !appIsInactive {
+            isPresented = false
+        }
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -761,8 +777,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             pruneUnavailableHistory()
             guard !awaitingSourceAuthentication else { return }
             if restoreReleasedAetherSession(resume: false) { return }
-            if isPictureInPictureActive { isPresented = false }
-            else if core.driver != nil {
+            if isPictureInPictureActive {
+                if miniPlayerEnabled { isPresented = false }
+            } else if core.driver != nil {
                 // Reattach the native rendering layer even when playback was
                 // paused before backgrounding. Never resume audio implicitly.
                 restoreVideoContentMode()
@@ -1778,6 +1795,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             videoView = nil
         }
         pendingSeek = nil
+        seekResumeIntent = nil
         seekInFlight = false
         seekLanding = nil
         embySession = nil

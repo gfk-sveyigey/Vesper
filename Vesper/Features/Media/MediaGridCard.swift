@@ -20,6 +20,7 @@ enum MediaGridCardMenuPresentation: Equatable {
 
 struct MediaGridCardArtworkTreatment {
     enum BottomEffect {
+        case textLegibilityGradient
         case blurredRegion(radius: CGFloat, heightFraction: CGFloat,
                            lightTintOpacity: CGFloat, darkTintOpacity: CGFloat)
         case blendedStrip(sourceFraction: CGFloat, radius: CGFloat, startFraction: CGFloat,
@@ -29,14 +30,8 @@ struct MediaGridCardArtworkTreatment {
     var bottomEffect: BottomEffect?
 
     static let none = MediaGridCardArtworkTreatment(bottomEffect: nil)
-    static let recentArtwork = MediaGridCardArtworkTreatment(
-        bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.25,
-                                     lightTintOpacity: 0.55, darkTintOpacity: 0.50)
-    )
-    static let continueWatchingArtwork = MediaGridCardArtworkTreatment(
-        bottomEffect: .blurredRegion(radius: 4, heightFraction: 0.375,
-                                     lightTintOpacity: 0.55, darkTintOpacity: 0.50)
-    )
+    static let recentArtwork = MediaGridCardArtworkTreatment(bottomEffect: .textLegibilityGradient)
+    static let continueWatchingArtwork = MediaGridCardArtworkTreatment(bottomEffect: .textLegibilityGradient)
     static let episodeArtwork = MediaGridCardArtworkTreatment(
         bottomEffect: .blendedStrip(sourceFraction: 1.0 / 6.0, radius: 22, startFraction: 0.38,
                                     fadeLength: 45, lightTintOpacity: 0.40, darkTintOpacity: 0.35)
@@ -96,6 +91,17 @@ struct MediaGridCardArtworkSurface: View {
     @ViewBuilder
     private func bottomEffect(_ effect: MediaGridCardArtworkTreatment.BottomEffect, size: CGSize) -> some View {
         switch effect {
+        case .textLegibilityGradient:
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.6), location: 0.1),
+                    .init(color: .black.opacity(0.2), location: 0.25),
+                    .init(color: .black.opacity(0), location: 0.4)
+                ],
+                startPoint: .bottom,
+                endPoint: .top
+            )
+            .frame(width: size.width, height: size.height)
         case let .blurredRegion(radius, heightFraction, lightTintOpacity, darkTintOpacity):
             let height = min(size.height, max(1, size.height * heightFraction))
             let tint = colorScheme == .dark ? Color.black.opacity(darkTintOpacity) : Color.white.opacity(lightTintOpacity)

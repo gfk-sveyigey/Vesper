@@ -167,7 +167,7 @@ struct PlayerScreen: View {
     }
     private var needsLoadingIndicator: Bool { (session.isLoading || session.isSeeking) && !isScrubbing }
     private var showsTransportControls: Bool {
-        controlsVisible && session.errorMessage == nil && !session.isLoading
+        controlsVisible && !isScrubbing && session.errorMessage == nil && !session.isLoading
     }
     private var canAutoHide: Bool {
         controlsVisible && session.isPlaying && !session.isLoading && !session.isSeeking
@@ -328,7 +328,7 @@ struct PlayerScreen: View {
                     .accessibilityHidden(true)
                 Color.black.opacity(controlScrimOpacity)
                     .ignoresSafeArea()
-                    .opacity(controlsVisible ? 1 : 0)
+                    .opacity(controlsVisible && !isScrubbing ? 1 : 0)
                     .allowsHitTesting(false)
                 // Independent placement keeps the transport centered on the
                 // actual video, regardless of header/title/progress height.
@@ -466,6 +466,9 @@ struct PlayerScreen: View {
         let availableWidth = max(0, viewportWidth - safeInsets.leading - safeInsets.trailing - horizontalPadding * 2)
         return VStack {
             topControls(availableWidth: availableWidth, landscape: landscape)
+                .opacity(isScrubbing ? 0 : 1)
+                .allowsHitTesting(!isScrubbing)
+                .accessibilityHidden(isScrubbing)
             Spacer(minLength: 0)
             // Keep the Menu mounted so it never loses its presentation anchor.
             bottomControls(landscape: landscape, availableWidth: availableWidth, bottomInset: bottomInset)
@@ -591,13 +594,16 @@ struct PlayerScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 playbackOptions(expanded: landscape && !showsMoreControls)
             }
+            .opacity(isScrubbing ? 0 : 1)
+            .allowsHitTesting(!isScrubbing)
+            .accessibilityHidden(isScrubbing)
             progressRow
                 .scaleEffect(scrubSource == .timeline ? 1.06 : 1)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: scrubSource)
             bottomActions(landscape: landscape, availableWidth: availableWidth)
                 .offset(y: showsMoreControls ? 0 : bottomInset)
-                .allowsHitTesting(showsMoreControls)
-                .accessibilityHidden(!showsMoreControls)
+                .allowsHitTesting(showsMoreControls && !isScrubbing)
+                .accessibilityHidden(!showsMoreControls || isScrubbing)
         }
         // Keep the row mounted; translate the timeline by the space the row occupied.
         .offset(y: showsMoreControls ? 0 : bottomButtonSize + bottomControlSpacing)
@@ -614,7 +620,7 @@ struct PlayerScreen: View {
                             .glassEffect(controlGlass, in: Capsule())
                             .allowsHitTesting(false)
                     }
-                    .contentShape(Capsule())
+                    .contentShape(Rectangle())
                     .gesture(PlayerTimelinePress { phase, x in
                         switch phase {
                         case .began:
@@ -1245,10 +1251,9 @@ struct PlayerScreen: View {
             showHUD(String(format: VesperLocalization.string("音量 %d%%"), Int(value * 100)), symbol: "speaker.wave.2.fill")
         case .backward, .forward:
             if scrubSource == .surface {
-                // Half a gesture surface seeks five minutes; the destination
-                // is clamped by updateScrubbing, not by reducing sensitivity.
+                // A full-width swipe seeks 2.5 minutes; the destination clamps at media bounds.
                 // Double-tap skip duration remains a separate preference.
-                let seekSpan: Double = 600
+                let seekSpan: Double = 150
                 updateScrubbing(scrubStart + amount * seekSpan * (gestureAction == .backward ? -1 : 1))
                 showSeekHUD(from: scrubStart, to: scrubTime)
             }
