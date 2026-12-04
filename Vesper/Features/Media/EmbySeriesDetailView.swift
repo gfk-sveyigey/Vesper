@@ -452,7 +452,8 @@ struct MediaDetailView: View {
                                                                    setPlayed(!played, for: item)
                                                                }),
                              seriesFooterOpacity: detailContentReady
-                                && (!startsWithCarouselInformationHidden || carouselDetailReady) ? 1 : 0)
+                                && (!startsWithCarouselInformationHidden || carouselDetailReady) ? 1 : 0,
+                             posterScrollOffset: geometry.frame(in: .scrollView(axis: .vertical)).minY)
                 .animation(reduceMotion ? nil : .easeIn(duration: 0.3), value: detailContentReady)
                 .modifier(EmbyPosterStretch(geometry: geometry))
         }

@@ -49,6 +49,7 @@ struct EmbyFeaturedCarousel: View {
                                              showsInformation: false,
                                              usesSharedCarouselBlur: true,
                                              mirroredEdgeFraction: (isCurrent || isIncoming) && isTransitioning && !reduceMotion ? mirrorFraction : 0,
+                                             posterScrollOffset: geometry.frame(in: .scrollView(axis: .vertical)).minY,
                                              onArtworkLoaded: { id, artwork in resolvedArtwork[id] = artwork })
                         }
                         .buttonStyle(EmbyCarouselButtonStyle())
@@ -417,11 +418,16 @@ struct EmbyFeaturedPage: View {
     var seriesFooter: EmbySeriesHeroFooter? = nil
     var seriesFooterOpacity: Double = 1
     var mirroredEdgeFraction: CGFloat = 0
+    var posterScrollOffset: CGFloat = 0
     var onArtworkLoaded: ((MediaID, EmbyFeaturedArtwork) -> Void)? = nil
     @ObservedObject private var layout = MediaLayoutSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loadedArtwork: EmbyFeaturedArtwork?
     @State private var loadedArtworkID: MediaID?
+
+    private var posterParallaxOffset: CGFloat {
+        min(max(-posterScrollOffset * 0.25, 0), size.height * 0.12)
+    }
 
     var body: some View {
         let images = featuredArtworkIsPrepared
@@ -437,6 +443,7 @@ struct EmbyFeaturedPage: View {
                                 EmbyEpisodeArtworkSurface(image: image, size: size)
                                     .id(ObjectIdentifier(image))
                                     .transition(.opacity)
+                                    .posterParallax(offset: posterParallaxOffset, height: size.height)
                             }
                         }
                         .animation(crossfadesArtwork && !reduceMotion ? .easeInOut(duration: 0.3) : nil,
@@ -449,6 +456,7 @@ struct EmbyFeaturedPage: View {
                        preloadedImage: images?.poster,
                        mirroredEdgeFraction: mirroredEdgeFraction,
                        showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil)
+            .posterParallax(offset: posterParallaxOffset, height: size.height)
             }
         }
             .frame(width: size.width, height: size.height)
@@ -567,6 +575,14 @@ struct EmbyFeaturedPage: View {
         }
         return [year, status, score].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+private extension View {
+    func posterParallax(offset: CGFloat, height: CGFloat) -> some View {
+        scaleEffect(x: 1, y: 1 + 2 * offset / max(height, 1), anchor: .center)
+            .offset(y: offset)
+            .clipped()
     }
 }
 

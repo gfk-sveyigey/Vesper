@@ -41,6 +41,26 @@ class CarouselSharedBottomBlurTests(unittest.TestCase):
         self.assertIn("Color.black.opacity(0.35)", episode_surface)
         self.assertNotIn("colorScheme ==", information + page + episode_surface)
 
+    def test_carousel_image_uses_scroll_parallax_without_moving_shared_overlays(self):
+        carousel = SOURCE.split("struct EmbyFeaturedCarousel:", 1)[1].split(
+            "private struct EmbyCarouselRevealLayout", 1
+        )[0]
+        page = SOURCE.split("struct EmbyFeaturedPage:", 1)[1].split(
+            "private extension View", 1
+        )[0]
+        self.assertIn("posterScrollOffset: geometry.frame(in: .scrollView(axis: .vertical)).minY", carousel)
+        self.assertIn(".posterParallax(offset: posterParallaxOffset, height: size.height)", page)
+        self.assertIn("private var posterParallaxOffset", page)
+        self.assertIn("min(max(-posterScrollOffset * 0.25, 0), size.height * 0.12)", page)
+        self.assertIn("EmbyCarouselBottomBlur(size: geometry.size", carousel)
+        self.assertIn("EmbyCarouselInformation(item: items[page]", carousel)
+
+    def test_poster_parallax_transform_is_clipped_to_the_artwork_bounds(self):
+        parallax = SOURCE.split("private extension View", 1)[1].split("private struct EmbyFeaturedPageControl", 1)[0]
+        self.assertIn("scaleEffect(x: 1, y: 1 + 2 * offset / max(height, 1)", parallax)
+        self.assertIn(".offset(y: offset)", parallax)
+        self.assertIn(".clipped()", parallax)
+
 
 if __name__ == "__main__":
     unittest.main()

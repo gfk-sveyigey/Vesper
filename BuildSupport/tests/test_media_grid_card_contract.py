@@ -68,6 +68,12 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn(".foregroundStyle(.white.opacity(0.82))", recent)
         self.assertIn(".foregroundStyle(.white.opacity(0.82))", history)
 
+    def test_detail_poster_passes_scroll_offset_to_shared_artwork_layer(self):
+        detail = (ROOT / "Vesper/Features/Media/EmbySeriesDetailView.swift").read_text()
+        hero = detail.split("private func hero(viewportWidth:", 1)[1].split("private func episodeHeroAspectRatio", 1)[0]
+        self.assertIn("posterScrollOffset: geometry.frame(in: .scrollView(axis: .vertical)).minY", hero)
+        self.assertIn(".modifier(EmbyPosterStretch(geometry: geometry))", hero)
+
     def test_zoom_source_is_the_styled_thumbnail_without_corner_menu(self):
         artwork_area = self.card.split("private var artworkArea:", 1)[1].split("private var thumbnail:", 1)[0]
         thumbnail = self.card.split("private var thumbnail:", 1)[1].split("private var framedArtwork:", 1)[0]
