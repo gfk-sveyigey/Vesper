@@ -50,6 +50,13 @@ class MediaGridCardContractTests(unittest.TestCase):
         self.assertIn("startPoint: .bottom", effect)
         self.assertIn("endPoint: .top", effect)
 
+    def test_default_artwork_borders_are_quaternary_but_selected_episode_stays_accented(self):
+        borders = (ROOT / "Vesper/Features/Media/MediaCardStyles.swift").read_text()
+        self.assertIn("static let color = Color(uiColor: .quaternaryLabel)", borders)
+        self.assertIn("isSelected ? Color.accentColor.opacity(0.5) : Self.color", borders)
+        self.assertIn("style.borderColor ?? MediaArtworkBorder.color", self.card)
+        self.assertIn("style.selectedBorderColor", self.card)
+
     def test_artwork_overlays_use_dark_appearance_independent_of_app_scheme(self):
         artwork = self.card.split("private var artworkContent:", 1)[1].split(
             "private var artworkBorderColor:", 1

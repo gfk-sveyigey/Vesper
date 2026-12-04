@@ -937,6 +937,8 @@
 "开始播放 E%@" = "Play E%@";
 "继续播放 E%@" = "Continue E%@";
 "重新播放 E%@" = "Replay E%@";
+"继续播放 S%@E%@" = "Continue S%@E%@";
+"重新播放 S%@E%@" = "Replay S%@E%@";
 "开始播放 S%@E%@" = "Play S%@E%@";
 "图标库" = "Icon Libraries";
 "来源图标" = "Source Icons";

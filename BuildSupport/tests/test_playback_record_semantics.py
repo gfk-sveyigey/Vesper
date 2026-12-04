@@ -71,6 +71,14 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         self.assertNotIn("detailMetadata(for:", card)
         self.assertNotIn("seriesSeasonCount(for:", card)
 
+    def test_multi_season_continue_and_replay_titles_include_season_number(self):
+        detail = (ROOT / "Vesper/Features/Media/EmbySeriesDetailView.swift").read_text()
+        title = detail.split("private var playButtonTitle:", 1)[1].split("private static func playbackActionTitle", 1)[0]
+        self.assertIn("if seriesSeasonCount > 1", title)
+        self.assertIn('"重新播放 S%@E%@" : "继续播放 S%@E%@"', title)
+        self.assertIn("selectedEpisode.season", title)
+        self.assertIn("selectedEpisode.number", title)
+
     def test_continue_watching_header_uses_server_count_and_opens_paginated_browser(self):
         integration = (ROOT / "Vesper/Infrastructure/Sources/EmbyIntegration.swift").read_text()
         media = (ROOT / "Vesper/Features/Media/MediaView.swift").read_text()

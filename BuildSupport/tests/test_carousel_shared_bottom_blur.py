@@ -21,6 +21,26 @@ class CarouselSharedBottomBlurTests(unittest.TestCase):
         self.assertIn("if !usesEpisodeArtwork && !usesSharedCarouselBlur { bottomBlur }", page)
         self.assertIn("private var bottomBlur: some View {\n        EmbyCarouselBottomBlur(size: size", page)
 
+    def test_carousel_and_detail_poster_overlays_always_use_dark_appearance(self):
+        blur = SOURCE.split("private struct EmbyCarouselBottomBlur:", 1)[1].split(
+            "private struct EmbyCarouselInformation", 1
+        )[0]
+        information = SOURCE.split("private struct EmbyCarouselInformation:", 1)[1].split(
+            "struct EmbyFeaturedPage:", 1
+        )[0]
+        page = SOURCE.split("struct EmbyFeaturedPage:", 1)[1].split(
+            "private struct EmbyFeaturedPageControl", 1
+        )[0]
+        episode_surface = (ROOT.parent / "EmbyEpisodeCard.swift").read_text().split(
+            "struct EmbyEpisodeArtworkSurface:", 1
+        )[1].split("struct EmbyEpisodeCard:", 1)[0]
+        self.assertIn(".environment(\\.colorScheme, .dark)", blur)
+        self.assertIn("let tint = Color.black", blur)
+        self.assertIn(".foregroundStyle(.white)", information)
+        self.assertIn(".foregroundStyle(.white)", page)
+        self.assertIn("Color.black.opacity(0.35)", episode_surface)
+        self.assertNotIn("colorScheme ==", information + page + episode_surface)
+
 
 if __name__ == "__main__":
     unittest.main()

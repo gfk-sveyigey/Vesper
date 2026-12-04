@@ -143,8 +143,13 @@ struct EmbySeriesHeroFooter: View {
         guard let selectedEpisode else { return VesperLocalization.string("开始播放") }
         let played = selectedEpisodeIsPlayed
         let position = selectedEpisodeResumePosition
-        guard played || position > 0 else { return selectedEpisodeLabel(selectedEpisode) }
         let number = String(format: "%02d", selectedEpisode.number ?? 0)
+        guard played || position > 0 else { return selectedEpisodeLabel(selectedEpisode) }
+        if seriesSeasonCount > 1 {
+            let season = String(format: "%02d", selectedEpisode.season)
+            let key = played ? "重新播放 S%@E%@" : "继续播放 S%@E%@"
+            return String(format: VesperLocalization.string(key), season, number)
+        }
         let key = played ? "重新播放 E%@" : "继续播放 E%@"
         return String(format: VesperLocalization.string(key), number)
     }

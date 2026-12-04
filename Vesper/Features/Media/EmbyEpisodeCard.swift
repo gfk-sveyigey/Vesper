@@ -146,7 +146,6 @@ struct EmbyEpisodeCard: View {
 struct EmbyEpisodeArtworkSurface: View {
     let image: UIImage?
     let size: CGSize
-    @Environment(\.colorScheme) private var colorScheme
 
     private var bottomStrip: UIImage? {
         guard let cgImage = image?.cgImage else { return nil }
@@ -173,7 +172,7 @@ struct EmbyEpisodeArtworkSurface: View {
                             .frame(width: size.width + 44, height: blurHeight + 44)
                             .blur(radius: 22)
                     }
-                    (colorScheme == .dark ? Color.black.opacity(0.35) : Color.white.opacity(0.40))
+                    Color.black.opacity(0.35)
                 }
                 .frame(width: size.width, height: blurHeight)
                 .clipped()

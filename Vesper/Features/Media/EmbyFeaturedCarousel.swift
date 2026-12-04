@@ -287,14 +287,13 @@ struct CarouselPosterBlur {
 private struct EmbyCarouselBottomBlur: View {
     let size: CGSize
     let blur: CarouselPosterBlur
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let solidHeight = size.height * blur.heightFraction
         let fadeHeight = min(blur.fadeHeight, max(0, size.height - solidHeight))
         let totalHeight = solidHeight + fadeHeight
         let fadeEnd = totalHeight > 0 ? fadeHeight / totalHeight : 0
-        let tint = colorScheme == .dark ? Color.black : Color.white
+        let tint = Color.black
         Rectangle()
             .fill(.regularMaterial)
             .opacity(blur.strength)
@@ -306,6 +305,7 @@ private struct EmbyCarouselBottomBlur: View {
                     Rectangle()
                 }
             }
+            .environment(\.colorScheme, .dark)
             .frame(height: totalHeight)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -328,7 +328,6 @@ private struct EmbyCarouselInformation: View {
     let item: MediaItem
     let logo: UIImage?
     let size: CGSize
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -357,8 +356,8 @@ private struct EmbyCarouselInformation: View {
                 .minimumScaleFactor(0.75)
                 .frame(height: size.height * 0.06)
             }
-            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
-            .shadow(color: (colorScheme == .dark ? Color.black : Color.white).opacity(0.65), radius: 3, y: 1)
+            .foregroundStyle(.white)
+            .shadow(color: Color.black.opacity(0.65), radius: 3, y: 1)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 20)
             .padding(.bottom, EmbyPosterLayout.informationBottomInset)
@@ -421,7 +420,6 @@ struct EmbyFeaturedPage: View {
     var onArtworkLoaded: ((MediaID, EmbyFeaturedArtwork) -> Void)? = nil
     @ObservedObject private var layout = MediaLayoutSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     @State private var loadedArtwork: EmbyFeaturedArtwork?
     @State private var loadedArtworkID: MediaID?
 
@@ -484,8 +482,8 @@ struct EmbyFeaturedPage: View {
                             .minimumScaleFactor(0.75)
                             .frame(height: size.height * 0.06)
                         }
-                        .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
-                        .shadow(color: (colorScheme == .dark ? Color.black : Color.white).opacity(0.65), radius: 3, y: 1)
+                        .foregroundStyle(.white)
+                        .shadow(color: Color.black.opacity(0.65), radius: 3, y: 1)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 20)
                         .padding(.bottom, seriesFooter == nil ? EmbyPosterLayout.informationBottomInset : 16)
@@ -496,8 +494,8 @@ struct EmbyFeaturedPage: View {
                         .accessibilityHidden(true)
                         if let seriesFooter {
                             seriesFooter
-                                .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
-                                .shadow(color: (colorScheme == .dark ? Color.black : Color.white).opacity(0.65), radius: 3, y: 1)
+                                .foregroundStyle(.white)
+                                .shadow(color: Color.black.opacity(0.65), radius: 3, y: 1)
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, EmbyPosterLayout.seriesFooterBottomInset)
                                 .opacity(seriesFooterOpacity)

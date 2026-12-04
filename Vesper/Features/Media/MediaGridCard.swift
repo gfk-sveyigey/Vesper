@@ -508,7 +508,7 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
 
     private var artworkBorderColor: Color {
         if isSelected { return style.selectedBorderColor }
-        return style.borderColor ?? MediaArtworkBorder.color(for: colorScheme)
+        return style.borderColor ?? MediaArtworkBorder.color
     }
 
     private var configuredStatusMaterial: Material {
@@ -554,8 +554,8 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: style.imageCornerRadius))
         .overlay {
-            let borderColor = isSelected ? style.selectedBorderColor : style.borderColor
-            if style.borderWidth > 0, let borderColor {
+            if style.borderWidth > 0 {
+                let borderColor = isSelected ? style.selectedBorderColor : (style.borderColor ?? MediaArtworkBorder.color)
                 RoundedRectangle(cornerRadius: style.imageCornerRadius)
                     .strokeBorder(borderColor, lineWidth: style.borderWidth)
             }

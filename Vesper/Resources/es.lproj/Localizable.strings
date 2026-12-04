@@ -937,6 +937,8 @@
 "开始播放 E%@" = "Reproducir E%@";
 "继续播放 E%@" = "Continuar E%@";
 "重新播放 E%@" = "Volver a reproducir E%@";
+"继续播放 S%@E%@" = "Continuar S%@E%@";
+"重新播放 S%@E%@" = "Volver a reproducir S%@E%@";
 "开始播放 S%@E%@" = "Reproducir S%@E%@";
 "图标库" = "Bibliotecas de iconos";
 "来源图标" = "Iconos de fuentes";

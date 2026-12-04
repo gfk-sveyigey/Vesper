@@ -937,6 +937,8 @@
 "开始播放 E%@" = "Lire E%@";
 "继续播放 E%@" = "Continuer E%@";
 "重新播放 E%@" = "Relire E%@";
+"继续播放 S%@E%@" = "Continuer S%@E%@";
+"重新播放 S%@E%@" = "Relire S%@E%@";
 "开始播放 S%@E%@" = "Lire S%@E%@";
 "图标库" = "Bibliothèques d’icônes";
 "来源图标" = "Icônes des sources";
