@@ -2235,19 +2235,23 @@ final class PlaybackLiveCaptions {
     private(set) var translationLanguages: [Locale.Language] = []
 
     func refreshTranslationLanguages(for source: Locale) async {
-        let availability = LanguageAvailability()
-        var installed: [Locale.Language] = []
-        for target in await availability.supportedLanguages {
-            if await availability.status(from: source.language, to: target) == .installed {
-                installed.append(target)
-            }
-            guard !Task.isCancelled, locale == source else { return }
-        }
+        let installed = await Self.installedTranslationLanguages(from: source.language)
         guard !Task.isCancelled, locale == source else { return }
         translationLanguages = installed.sorted {
             Self.translationName($0).localizedStandardCompare(Self.translationName($1)) == .orderedAscending
         }
         if let translationTarget, !installed.contains(translationTarget) { selectTranslation(nil) }
+    }
+
+    @concurrent
+    private static func installedTranslationLanguages(from source: Locale.Language) async -> [Locale.Language] {
+        let availability = LanguageAvailability()
+        var installed: [Locale.Language] = []
+        for target in await availability.supportedLanguages {
+            guard !Task.isCancelled else { return [] }
+            if await availability.status(from: source, to: target) == .installed { installed.append(target) }
+        }
+        return installed
     }
 
     static func translationName(_ language: Locale.Language) -> String {
