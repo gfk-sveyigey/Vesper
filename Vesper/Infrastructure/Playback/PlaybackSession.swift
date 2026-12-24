@@ -2498,7 +2498,7 @@ final class PlaybackLiveCaptions {
         message = nil
         stage = "analyze-audio"
         let (translationInput, translationQueue) = AsyncStream<[Cue]>.makeStream(bufferingPolicy: .bufferingNewest(8))
-        let translation = translationTarget.flatMap { target in
+        let translation: Task<Void, Never>? = translationTarget.flatMap { target in
             translationSources[target].map { source in
                 Task { @MainActor in
                     let translator = TranslationSession(installedSource: source, target: target)
