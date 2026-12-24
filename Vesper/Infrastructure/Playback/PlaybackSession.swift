@@ -8,6 +8,7 @@ import SwiftUI
 import UIKit
 import Observation
 import Speech
+import Translation
 
 /// High-frequency values are observed only by the timeline, speed label and danmaku.
 /// They must not broadcast through the app-wide PlaybackSession publisher.
@@ -2230,8 +2231,38 @@ final class PhotoVideoFileSizeRequest {
 final class PlaybackLiveCaptions {
     private(set) var requestID = UUID()
     private(set) var locale: Locale?
+    private(set) var translationTarget: Locale.Language?
+    private(set) var translationLanguages: [Locale.Language] = []
+
+    func refreshTranslationLanguages(for source: Locale) async {
+        let availability = LanguageAvailability()
+        var installed: [Locale.Language] = []
+        for target in await availability.supportedLanguages {
+            if await availability.status(from: source.language, to: target) == .installed {
+                installed.append(target)
+            }
+            guard !Task.isCancelled, locale == source else { return }
+        }
+        guard !Task.isCancelled, locale == source else { return }
+        translationLanguages = installed.sorted {
+            Self.translationName($0).localizedStandardCompare(Self.translationName($1)) == .orderedAscending
+        }
+        if let translationTarget, !installed.contains(translationTarget) { selectTranslation(nil) }
+    }
+
+    static func translationName(_ language: Locale.Language) -> String {
+        Locale.current.localizedString(forIdentifier: language.minimalIdentifier) ?? language.minimalIdentifier
+    }
+
+    func selectTranslation(_ target: Locale.Language?) {
+        guard translationTarget != target, target.map({ translationLanguages.contains($0) }) ?? true else { return }
+        suspend()
+        translationTarget = target
+        requestID = UUID()
+    }
     private(set) var message: String?
     private var cues: [Cue] = []
+    private var translatedCues: [Cue] = []
     private var timeOrigin: Double?
     @ObservationIgnored private var stage = "availability"
     @ObservationIgnored private var revision = UUID()
@@ -2303,7 +2334,8 @@ final class PlaybackLiveCaptions {
     func text(at seconds: Double?) -> String? {
         guard let seconds, seconds.isFinite, let timeOrigin else { return nil }
         let time = CMTime(seconds: seconds - timeOrigin, preferredTimescale: 48_000)
-        return cues.last { $0.range.containsTime(time) }?.text
+        guard let cue = cues.last(where: { $0.range.containsTime(time) }) else { return nil }
+        return translatedCues.last { $0.range == cue.range }?.text ?? cue.text
     }
 
     func enable(locale: Locale) {
@@ -2316,6 +2348,8 @@ final class PlaybackLiveCaptions {
     func disable() {
         suspend()
         locale = nil
+        translationTarget = nil
+        translationLanguages = []
         message = nil
     }
 
@@ -2326,6 +2360,7 @@ final class PlaybackLiveCaptions {
         driver?.stopCaptionAudio()
         driver = nil
         cues.removeAll()
+        translatedCues.removeAll()
         timeOrigin = nil
         message = nil
     }
@@ -2365,13 +2400,10 @@ final class PlaybackLiveCaptions {
     private func recognize(locale: Locale, on driver: AetherDriver, token: UUID) async throws {
         stage = "availability"
         guard SpeechTranscriber.isAvailable else { throw CaptionFailure(VesperLocalization.string("此设备不支持实时字幕")) }
-        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-            throw CaptionFailure(VesperLocalization.string("此设备不支持所选字幕语言"))
-        }
-        let transcriber = SpeechTranscriber(locale: supported, preset: .timeIndexedProgressiveTranscription)
+        let transcriber = LiveCaptionModels.transcriber(for: locale)
         message = VesperLocalization.string("正在准备实时字幕…")
         stage = "language-model"
-        guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+        guard await LiveCaptionModels.isInstalled(transcriber) else {
             await LiveCaptionModels.shared.refresh()
             throw CaptionFailure(VesperLocalization.string("请先在字幕设置下载语言模型"))
         }
@@ -2386,6 +2418,7 @@ final class PlaybackLiveCaptions {
         try Task.checkCancellation()
         let converter = CaptionPCMConverter(target: format)
         cues.removeAll()
+        translatedCues.removeAll()
         timeOrigin = nil
         stage = "install-audio-tap"
         guard let next = driver.startCaptionAudio() else {
@@ -2406,13 +2439,39 @@ final class PlaybackLiveCaptions {
             }
             guard sample.time.isFinite, let buffer = converter.convert(sample.buffer) else {
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=pcm-conversion")
-                return nil
+                throw CaptionFailure(VesperLocalization.string("无法准备字幕音频格式"))
             }
             if self.timeOrigin == nil { self.timeOrigin = sample.time }
             return AnalyzerInput(buffer: buffer)
         })
         message = nil
         stage = "analyze-audio"
+        let (translationInput, translationQueue) = AsyncStream<[Cue]>.makeStream(bufferingPolicy: .bufferingNewest(8))
+        let translation = translationTarget.map { target in
+            Task { @MainActor in
+                let translator = TranslationSession(installedSource: locale.language, target: target)
+                for await batch in translationInput {
+                    for cue in batch {
+                        guard !Task.isCancelled, self.revision == token else { return }
+                        do {
+                            let output = try await translator.translate(cue.text)
+                            guard !Task.isCancelled, self.revision == token else { return }
+                            self.translatedCues.append(Cue(range: cue.range, text: output.targetText))
+                            if self.translatedCues.count > 64 { self.translatedCues.removeFirst() }
+                        } catch {
+                            guard !Task.isCancelled, self.revision == token else { return }
+                            let detail = error as NSError
+                            AppLog.runtimeEntries.append("[LiveCaptions] stage=translate domain=\(detail.domain) code=\(detail.code)")
+                            return // Leave original captions visible when translation fails.
+                        }
+                    }
+                }
+            }
+        }
+        defer {
+            translationQueue.finish()
+            translation?.cancel()
+        }
         let results = Task { @MainActor in
             for try await result in transcriber.results {
                 guard !Task.isCancelled, self.revision == token else { return }
@@ -2420,6 +2479,7 @@ final class PlaybackLiveCaptions {
                 guard result.isFinal || !update.isEmpty else { continue }
                 self.cues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
                 self.cues.append(contentsOf: update)
+                if result.isFinal, !update.isEmpty, translation != nil { translationQueue.yield(update) }
                 if self.cues.count > 64 { self.cues.removeFirst(self.cues.count - 64) }
             }
         }
@@ -2438,8 +2498,8 @@ final class PlaybackLiveCaptions {
             throw error
         }
         try Task.checkCancellation()
+        // Silence and normal end-of-input may produce no text. Neither is an error.
         AppLog.runtimeEntries.append("[LiveCaptions] stage=stream-ended locale=\(locale.identifier)")
-        throw CaptionFailure(VesperLocalization.string("实时字幕暂不可用"))
     }
 }
 

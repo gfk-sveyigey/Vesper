@@ -1213,3 +1213,9 @@
 "请先在字幕设置下载语言模型" = "Download a language model in Subtitle Settings first";
 "语言模型" = "Language Models";
 "可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "You can leave this page. Downloads may be interrupted if you background or quit the app. Model files are managed by the system.";
+"正在下载" = "Downloading";
+"识别语言" = "Recognition Language";
+"翻译语言" = "Translation Language";
+"不翻译" = "Do Not Translate";
+"请先选择识别语言" = "Select a recognition language first";
+"没有已下载的翻译语言" = "No downloaded translation languages";

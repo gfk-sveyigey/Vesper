@@ -86,6 +86,7 @@ private struct PlayerVolumeGlyph: View {
 }
 
 struct PlayerScreen: View {
+    @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
     @ObservedObject var session: PlaybackSession
     @ObservedObject private var captionModels = LiveCaptionModels.shared
     @StateObject private var volume = PlayerSystemVolume()
@@ -228,6 +229,11 @@ struct PlayerScreen: View {
             .task(id: scenePhase) {
                 if scenePhase == .active { await captionModels.refresh() }
             }
+            .task(id: CaptionLanguageRefresh(phase: scenePhase, source: session.liveCaptions.locale)) {
+                if scenePhase == .active, let locale = session.liveCaptions.locale {
+                    await session.liveCaptions.refreshTranslationLanguages(for: locale)
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase != .active else { return }
                 if phase == .background { showsSystemVolume = false }
@@ -238,6 +244,9 @@ struct PlayerScreen: View {
 
     private var playerWithPlaybackObservers: some View {
         playerWithLifecycleObservers
+            .onChange(of: suppressesInlineControls, initial: true) { _, suppresses in
+                if suppresses { setControlsVisible(false) }
+            }
             .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
@@ -252,6 +261,11 @@ struct PlayerScreen: View {
                 showHUD(VesperLocalization.string(notice.kind == .intro ? "已跳过片头" : "已跳过片尾"),
                         symbol: notice.kind == .intro ? "forward.fill" : "forward.end.fill")
             }
+    }
+
+    private struct CaptionLanguageRefresh: Equatable {
+        let phase: ScenePhase
+        let source: Locale?
     }
 
     private var playerWithLifecycleObservers: some View {
@@ -801,7 +815,24 @@ struct PlayerScreen: View {
         if liveActions.isEmpty {
             liveActions.append(menuAction(VesperLocalization.string("请先在字幕设置下载语言模型"), enabled: false) {})
         }
-        actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: liveActions))
+        let captions = session.liveCaptions
+        var translationActions = [menuAction(VesperLocalization.string("不翻译"),
+                                             selected: captions.translationTarget == nil) {
+            captions.selectTranslation(nil)
+        }]
+        translationActions += captions.translationLanguages.map { target in
+            menuAction(PlaybackLiveCaptions.translationName(target), selected: captions.translationTarget == target) {
+                captions.selectTranslation(target)
+            }
+        }
+        if captions.translationLanguages.isEmpty {
+            let hint = live == nil ? "请先选择识别语言" : "没有已下载的翻译语言"
+            translationActions.append(menuAction(VesperLocalization.string(hint), enabled: false) {})
+        }
+        actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: [
+            UIMenu(title: VesperLocalization.string("识别语言"), children: liveActions),
+            UIMenu(title: VesperLocalization.string("翻译语言"), children: translationActions)
+        ]))
         return UIMenu(title: VesperLocalization.string("字幕"), image: UIImage(systemName: "captions.bubble"), children: actions)
     }
 
@@ -1124,8 +1155,12 @@ struct PlayerScreen: View {
         }
     }
 
+    private var suppressesInlineControls: Bool {
+        !miniPlayerEnabled && scenePhase == .active && session.isPictureInPictureActive
+    }
+
     private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
-        guard !menuPresented, panel == nil else { return }
+        guard !suppressesInlineControls, !menuPresented, panel == nil else { return }
         if regionsVisible { regionsVisible = false; return }
         if controlsVisible {
             // The visible overlay keeps playback gestures off the video surface.
@@ -1358,6 +1393,7 @@ struct PlayerScreen: View {
         }
     }
     private func setControlsVisible(_ visible: Bool) {
+        guard !visible || !suppressesInlineControls else { return }
         autoHideRevision += 1
         volumeResetRevision += 1
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {

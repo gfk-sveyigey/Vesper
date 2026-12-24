@@ -114,7 +114,6 @@ final class LiveCaptionModels: ObservableObject {
     @Published private(set) var supported: [Locale] = []
     @Published private(set) var installed: [Locale] = []
     @Published private(set) var busy: Locale?
-    @Published private(set) var downloadProgress: Progress?
     @Published private(set) var failed = false
     private var revision = 0
 
@@ -122,12 +121,24 @@ final class LiveCaptionModels: ObservableObject {
         Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
     }
 
+    static func transcriber(for locale: Locale) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+    }
+
+    static func isInstalled(_ transcriber: SpeechTranscriber) async -> Bool {
+        await AssetInventory.status(forModules: [transcriber]) == .installed
+    }
+
     func refresh() async {
         revision += 1
         let token = revision
         let available = SpeechTranscriber.isAvailable
         let all = available ? await SpeechTranscriber.supportedLocales : []
-        let downloaded = available ? await SpeechTranscriber.installedLocales : []
+        var downloaded: [Locale] = []
+        for locale in all {
+            if await Self.isInstalled(Self.transcriber(for: locale)) { downloaded.append(locale) }
+            guard token == revision, !Task.isCancelled else { return }
+        }
         guard token == revision else { return }
         supported = all.sorted { Self.name(for: $0).localizedStandardCompare(Self.name(for: $1)) == .orderedAscending }
         installed = supported.filter { downloaded.contains($0) }
@@ -138,15 +149,13 @@ final class LiveCaptionModels: ObservableObject {
         busy = locale
         failed = false
         defer {
-            downloadProgress = nil
             busy = nil
         }
         do {
-            let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+            let module = Self.transcriber(for: locale)
             let added = try await AssetInventory.reserve(locale: locale)
             do {
                 if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-                    downloadProgress = request.progress
                     try await request.downloadAndInstall()
                 }
             } catch {
@@ -183,7 +192,7 @@ struct SubtitleSettingsView: View {
                 }
             }
             if let locale = models.busy {
-                LiveCaptionDownloadStatus(locale: locale, progress: models.downloadProgress)
+                LiveCaptionDownloadStatus(locale: locale)
             }
             Text("其他字幕设置请在播放界面打开。").font(.footnote).foregroundStyle(.secondary)
         }
@@ -197,16 +206,11 @@ struct SubtitleSettingsView: View {
 
 private struct LiveCaptionDownloadStatus: View {
     let locale: Locale
-    let progress: Progress?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: LiveCaptionModels.name(for: locale))
-            if let progress {
-                ProgressView(progress)
-            } else {
-                ProgressView()
-            }
+            Text("正在下载")
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -232,11 +236,7 @@ private struct LiveCaptionModelSettingsView: View {
                         }
                         Spacer()
                         if models.busy == locale {
-                            if let progress = models.downloadProgress {
-                                ProgressView(progress).frame(width: 100)
-                            } else {
-                                ProgressView()
-                            }
+                            Text("正在下载").foregroundStyle(.secondary)
                         } else if !installed {
                             Button("下载模型") {
                                 Task { await models.download(locale) }

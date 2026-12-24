@@ -1213,3 +1213,9 @@
 "请先在字幕设置下载语言模型" = "Lade zuerst ein Sprachmodell in den Untertiteleinstellungen herunter";
 "语言模型" = "Sprachmodelle";
 "可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "Du kannst diese Seite verlassen. Im Hintergrund oder beim Beenden der App kann der Download unterbrochen werden. Das System verwaltet die Modelldateien.";
+"正在下载" = "Wird heruntergeladen";
+"识别语言" = "Erkennungssprache";
+"翻译语言" = "Übersetzungssprache";
+"不翻译" = "Nicht übersetzen";
+"请先选择识别语言" = "Wähle zuerst eine Erkennungssprache";
+"没有已下载的翻译语言" = "Keine Übersetzungssprachen heruntergeladen";
