@@ -181,6 +181,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     var captionDriver: AetherDriver? { core.driver }
 
     func enableLiveCaptions(locale: Locale) {
+        guard liveCaptions.locale != locale else { return }
         selectSubtitle(nil)
         liveCaptions.enable(locale: locale)
     }
@@ -294,7 +295,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                       initialSubtitlesOff: Bool = false,
                       automaticEpisodeAdvance: Bool = false,
                       advancingQueue: Bool = false) {
-        liveCaptions.disable()
+        let preserveLiveCaptions = currentItem?.id == item.id
         endEpisodeHandoff()
         let warmed = preparedNext.flatMap { prepared in
             prepared.item.id == item.id && (item.embyMediaSourceID == nil || prepared.item.embyMediaSourceID == item.embyMediaSourceID)
@@ -348,7 +349,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         let outgoingResource = replacesInPictureInPicture ? resource : nil
         let outgoingEmbySession = replacesInPictureInPicture ? embySession : nil
         if hadPictureInPicture && !replacesInPictureInPicture { isPresented = true }
-        tearDownPlayer(keepingPictureInPicture: replacesInPictureInPicture)
+        tearDownPlayer(keepingPictureInPicture: replacesInPictureInPicture, preserveLiveCaptions: preserveLiveCaptions)
         replacingPictureInPictureItem = replacesInPictureInPicture
         audioRestoreStatus = trackIntents.audio.initialRestoreStatus
         subtitleRestoreStatus = trackIntents.subtitle.initialRestoreStatus
@@ -1777,8 +1778,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
     }
 
-    private func tearDownPlayer(reportStop: Bool = true, keepingPictureInPicture: Bool = false) {
-        liveCaptions.disable()
+    private func tearDownPlayer(reportStop: Bool = true, keepingPictureInPicture: Bool = false,
+                                preserveLiveCaptions: Bool = false) {
+        if preserveLiveCaptions { liveCaptions.suspend() } else { liveCaptions.disable() }
         downloadSpeedSampler = DownloadSpeedSampler()
         downloadBytesPerSecond = nil
         pipStartTask?.cancel(); pipStartTask = nil
@@ -2234,22 +2236,48 @@ final class PlaybackLiveCaptions {
     private(set) var translationTarget: Locale.Language?
     private(set) var translationLanguages: [Locale.Language] = []
 
+    private(set) var translationInventoryReady = false
+    private var translationSources: [Locale.Language: Locale.Language] = [:]
+
     func refreshTranslationLanguages(for source: Locale) async {
-        let installed = await Self.installedTranslationLanguages(from: source.language)
+        guard locale == source else { return }
+        translationInventoryReady = false
+        let pairs = await Self.installedTranslationPairs(from: source.language)
         guard !Task.isCancelled, locale == source else { return }
-        translationLanguages = installed.sorted {
+        let sourceChanged = translationTarget.map { translationSources[$0] != pairs[$0] } ?? false
+        translationSources = pairs
+        translationLanguages = pairs.keys.sorted {
             Self.translationName($0).localizedStandardCompare(Self.translationName($1)) == .orderedAscending
         }
-        if let translationTarget, !installed.contains(translationTarget) { selectTranslation(nil) }
+        translationInventoryReady = true
+        if let translationTarget, pairs[translationTarget] == nil {
+            selectTranslation(nil)
+        } else if sourceChanged {
+            suspend()
+            requestID = UUID()
+        }
     }
 
     @concurrent
-    private static func installedTranslationLanguages(from source: Locale.Language) async -> [Locale.Language] {
+    private static func installedTranslationPairs(from source: Locale.Language) async -> [Locale.Language: Locale.Language] {
         let availability = LanguageAvailability()
-        var installed: [Locale.Language] = []
-        for target in await availability.supportedLanguages {
-            guard !Task.isCancelled else { return [] }
-            if await availability.status(from: source, to: target) == .installed { installed.append(target) }
+        let languages = await availability.supportedLanguages
+        // Speech can return a region-specific locale while Translation advertises
+        // a base language. Match the script too so Chinese variants stay distinct.
+        var sources = [source]
+        for candidate in languages where candidate != source
+            && candidate.languageCode == source.languageCode && candidate.script == source.script {
+            sources.append(candidate)
+        }
+        var installed: [Locale.Language: Locale.Language] = [:]
+        for target in languages {
+            guard !Task.isCancelled else { return [:] }
+            for candidate in sources {
+                if await availability.status(from: candidate, to: target) == .installed {
+                    installed[target] = candidate
+                    break
+                }
+            }
         }
         return installed
     }
@@ -2339,7 +2367,8 @@ final class PlaybackLiveCaptions {
         guard let seconds, seconds.isFinite, let timeOrigin else { return nil }
         let time = CMTime(seconds: seconds - timeOrigin, preferredTimescale: 48_000)
         guard let cue = cues.last(where: { $0.range.containsTime(time) }) else { return nil }
-        return translatedCues.last { $0.range == cue.range }?.text ?? cue.text
+        if translationTarget == nil { return cue.text }
+        return translatedCues.last { $0.range == cue.range }?.text
     }
 
     func enable(locale: Locale) {
@@ -2354,6 +2383,8 @@ final class PlaybackLiveCaptions {
         locale = nil
         translationTarget = nil
         translationLanguages = []
+        translationSources = [:]
+        translationInventoryReady = false
         message = nil
     }
 
@@ -2370,13 +2401,20 @@ final class PlaybackLiveCaptions {
     }
 
     func run(on driver: AetherDriver) async {
-        guard let locale else { return }
+        guard !Task.isCancelled, let locale else { return }
         suspend()
         let token = revision
         self.driver = driver
         let task = Task { @MainActor in
             do {
-                try await recognize(locale: locale, on: driver, token: token)
+                for attempt in 0...2 {
+                    try Task.checkCancellation()
+                    guard revision == token else { return }
+                    let needsRecovery = try await recognize(locale: locale, on: driver, token: token)
+                    if !needsRecovery { break }
+                    guard attempt < 2, driver.snapshot.phase == .playing else { break }
+                    try await Task.sleep(for: .milliseconds(350))
+                }
             } catch {
                 guard !Task.isCancelled, revision == token else { return }
                 let detail = error as NSError
@@ -2396,16 +2434,20 @@ final class PlaybackLiveCaptions {
         message = failure
     }
 
+    @MainActor private final class CaptionInputState {
+        var interrupted = false
+    }
+
     private struct CaptionFailure: Error {
         let message: String
         init(_ message: String) { self.message = message }
     }
 
-    private func recognize(locale: Locale, on driver: AetherDriver, token: UUID) async throws {
+    private func recognize(locale: Locale, on driver: AetherDriver, token: UUID) async throws -> Bool {
         stage = "availability"
         guard SpeechTranscriber.isAvailable else { throw CaptionFailure(VesperLocalization.string("此设备不支持实时字幕")) }
         let transcriber = LiveCaptionModels.transcriber(for: locale)
-        message = VesperLocalization.string("正在准备实时字幕…")
+        if timeOrigin == nil { message = VesperLocalization.string("正在准备实时字幕…") }
         stage = "language-model"
         guard await LiveCaptionModels.isInstalled(transcriber) else {
             await LiveCaptionModels.shared.refresh()
@@ -2431,13 +2473,18 @@ final class PlaybackLiveCaptions {
         defer {
             if revision == token { driver.stopCaptionAudio() }
         }
+        let inputState = CaptionInputState()
         let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { @MainActor in
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
-            guard let sample = await next() else { return nil }
+            guard let sample = await next() else {
+                inputState.interrupted = true
+                return nil
+            }
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
             if self.timeOrigin != nil && sample.discontinuity {
+                inputState.interrupted = true
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=tap-discontinuity")
                 return nil
             }
@@ -2451,22 +2498,24 @@ final class PlaybackLiveCaptions {
         message = nil
         stage = "analyze-audio"
         let (translationInput, translationQueue) = AsyncStream<[Cue]>.makeStream(bufferingPolicy: .bufferingNewest(8))
-        let translation = translationTarget.map { target in
-            Task { @MainActor in
-                let translator = TranslationSession(installedSource: locale.language, target: target)
-                for await batch in translationInput {
-                    for cue in batch {
-                        guard !Task.isCancelled, self.revision == token else { return }
-                        do {
-                            let output = try await translator.translate(cue.text)
+        let translation = translationTarget.flatMap { target in
+            translationSources[target].map { source in
+                Task { @MainActor in
+                    let translator = TranslationSession(installedSource: source, target: target)
+                    for await batch in translationInput {
+                        for cue in batch {
                             guard !Task.isCancelled, self.revision == token else { return }
-                            self.translatedCues.append(Cue(range: cue.range, text: output.targetText))
-                            if self.translatedCues.count > 64 { self.translatedCues.removeFirst() }
-                        } catch {
-                            guard !Task.isCancelled, self.revision == token else { return }
-                            let detail = error as NSError
-                            AppLog.runtimeEntries.append("[LiveCaptions] stage=translate domain=\(detail.domain) code=\(detail.code)")
-                            return // Leave original captions visible when translation fails.
+                            do {
+                                let output = try await translator.translate(cue.text)
+                                guard !Task.isCancelled, self.revision == token else { return }
+                                self.translatedCues.append(Cue(range: cue.range, text: output.targetText))
+                                if self.translatedCues.count > 64 { self.translatedCues.removeFirst() }
+                            } catch {
+                                guard !Task.isCancelled, self.revision == token else { return }
+                                let detail = error as NSError
+                                AppLog.runtimeEntries.append("[LiveCaptions] stage=translate domain=\(detail.domain) code=\(detail.code)")
+                                continue // A failed cue must not stop later translations.
+                            }
                         }
                     }
                 }
@@ -2504,6 +2553,7 @@ final class PlaybackLiveCaptions {
         try Task.checkCancellation()
         // Silence and normal end-of-input may produce no text. Neither is an error.
         AppLog.runtimeEntries.append("[LiveCaptions] stage=stream-ended locale=\(locale.identifier)")
+        return inputState.interrupted
     }
 }
 

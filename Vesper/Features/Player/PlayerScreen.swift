@@ -826,7 +826,8 @@ struct PlayerScreen: View {
             }
         }
         if captions.translationLanguages.isEmpty {
-            let hint = live == nil ? "请先选择识别语言" : "没有已下载的翻译语言"
+            let hint = live == nil ? "请先选择识别语言"
+                : (captions.translationInventoryReady ? "没有已下载的翻译语言" : "正在准备实时字幕…")
             translationActions.append(menuAction(VesperLocalization.string(hint), enabled: false) {})
         }
         actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: [
@@ -947,7 +948,8 @@ struct PlayerScreen: View {
 
     private func menuVisibilityChanged(_ presented: Bool) {
         menuPresented = presented
-        revealControls()
+        if !controlsVisible { revealControls() }
+        else { autoHideRevision += 1 }
         if !presented { performMenuNavigation() }
     }
 
