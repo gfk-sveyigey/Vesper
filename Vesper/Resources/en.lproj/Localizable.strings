@@ -1192,3 +1192,14 @@
 
 "耳机空间音效" = "Headphone Spatial Audio";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Converts multichannel audio to spatial headphone stereo. Mono and stereo are unchanged. The effect depends on the playback path used by the engine.";
+
+/* Live captions */
+"实时字幕" = "Live Captions";
+"跟随系统语言" = "System Language";
+"普通话" = "Mandarin";
+"实时字幕暂不可用" = "Live captions are temporarily unavailable";
+"此设备不支持实时字幕" = "This device does not support live captions";
+"此设备不支持所选字幕语言" = "This device does not support the selected caption language";
+"正在准备实时字幕…" = "Preparing live captions…";
+"无法准备字幕音频格式" = "Could not prepare the caption audio format";
+"当前音轨无法提供实时字幕音频" = "The current audio track is unavailable for live captions";

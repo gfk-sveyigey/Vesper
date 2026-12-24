@@ -7,6 +7,7 @@ import Combine
 import SwiftUI
 import UIKit
 import Observation
+import Speech
 
 /// High-frequency values are observed only by the timeline, speed label and danmaku.
 /// They must not broadcast through the app-wide PlaybackSession publisher.
@@ -175,6 +176,13 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private let core = PlaybackCore()
+    let liveCaptions = PlaybackLiveCaptions()
+    var captionDriver: AetherDriver? { core.driver }
+
+    func enableLiveCaptions(locale: Locale) {
+        selectSubtitle(nil)
+        liveCaptions.enable(locale: locale)
+    }
     private let recordCoordinator = PlaybackRecordCoordinator()
     private let recordStore: PlaybackRecordStore
     private let traktReporter = TraktPlaybackReporter()
@@ -285,6 +293,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                       initialSubtitlesOff: Bool = false,
                       automaticEpisodeAdvance: Bool = false,
                       advancingQueue: Bool = false) {
+        liveCaptions.disable()
         endEpisodeHandoff()
         let warmed = preparedNext.flatMap { prepared in
             prepared.item.id == item.id && (item.embyMediaSourceID == nil || prepared.item.embyMediaSourceID == item.embyMediaSourceID)
@@ -1416,6 +1425,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         } else {
             key = nil
         }
+        liveCaptions.disable()
         core.selectSubtitle(key)
         refreshTracks()
     }
@@ -1767,6 +1777,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func tearDownPlayer(reportStop: Bool = true, keepingPictureInPicture: Bool = false) {
+        liveCaptions.disable()
         downloadSpeedSampler = DownloadSpeedSampler()
         downloadBytesPerSecond = nil
         pipStartTask?.cancel(); pipStartTask = nil
@@ -2211,5 +2222,204 @@ final class PhotoVideoFileSizeRequest {
         continuation = nil
         requestID = nil
         pending?.resume(returning: bytes)
+    }
+}
+
+/// Owns recognition independently from the playback engine and its native subtitles.
+@MainActor @Observable
+final class PlaybackLiveCaptions {
+    private(set) var locale: Locale?
+    private(set) var message: String?
+    private var cues: [Cue] = []
+    @ObservationIgnored private var revision = UUID()
+    @ObservationIgnored private var recognition: Task<Void, Never>?
+    @ObservationIgnored private var audio: Task<Void, Never>?
+    @ObservationIgnored private weak var driver: AetherDriver?
+
+    private struct Cue {
+        let range: CMTimeRange
+        let text: String
+    }
+
+    func text(at seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite else { return nil }
+        let time = CMTime(seconds: seconds, preferredTimescale: 48_000)
+        return cues.last { $0.range.containsTime(time) }?.text
+    }
+
+    func enable(locale: Locale) {
+        suspend()
+        self.locale = locale
+        message = nil
+    }
+
+    func disable() {
+        suspend()
+        locale = nil
+        message = nil
+    }
+
+    func suspend() {
+        revision = UUID()
+        recognition?.cancel()
+        recognition = nil
+        audio?.cancel()
+        audio = nil
+        driver?.stopCaptionAudio()
+        driver = nil
+        cues.removeAll()
+        message = nil
+    }
+
+    func run(on driver: AetherDriver) async {
+        guard let locale else { return }
+        suspend()
+        let token = revision
+        self.driver = driver
+        let task = Task { @MainActor in
+            while !Task.isCancelled && revision == token {
+                do {
+                    try await recognize(locale: locale, on: driver, token: token)
+                } catch {
+                    guard !Task.isCancelled, revision == token else { return }
+                    message = (error as? CaptionFailure)?.message ?? VesperLocalization.string("实时字幕暂不可用")
+                    return
+                }
+                // A playback reload can end the tap before the new session is ready.
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
+        recognition = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard revision == token else { return }
+        let failure = message
+        suspend()
+        message = failure
+    }
+
+    private struct CaptionFailure: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
+
+    private func recognize(locale: Locale, on driver: AetherDriver, token: UUID) async throws {
+        guard SpeechTranscriber.isAvailable else { throw CaptionFailure(VesperLocalization.string("此设备不支持实时字幕")) }
+        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
+            throw CaptionFailure(VesperLocalization.string("此设备不支持所选字幕语言"))
+        }
+        let transcriber = SpeechTranscriber(locale: supported, preset: .timeIndexedProgressiveTranscription)
+        message = VesperLocalization.string("正在准备实时字幕…")
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try await request.downloadAndInstall()
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            throw CaptionFailure(VesperLocalization.string("无法准备字幕音频格式"))
+        }
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        try await analyzer.prepareToAnalyze(in: format)
+        try Task.checkCancellation()
+        let (input, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(32))
+        let converter = CaptionPCMConverter(target: format)
+        var lastEnd: Double?
+        var stopped = false
+        cues.removeAll()
+        guard let audioTask = driver.startCaptionAudio(consume: { pcm, time, discontinuity in
+            guard !stopped, self.revision == token, time.isFinite else { return }
+            if lastEnd != nil && discontinuity {
+                stopped = true
+                continuation.finish()
+                return
+            }
+            guard let buffer = converter.convert(pcm) else {
+                stopped = true
+                continuation.finish()
+                return
+            }
+            let stamp = max(time, lastEnd ?? time)
+            let start = CMTime(seconds: stamp, preferredTimescale: 48_000)
+            lastEnd = start.seconds + Double(buffer.frameLength) / format.sampleRate
+            if case .dropped = continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: start)) {
+                stopped = true
+                continuation.finish()
+            }
+        }, ended: { continuation.finish() }) else {
+            continuation.finish()
+            throw CaptionFailure(VesperLocalization.string("当前音轨无法提供实时字幕音频"))
+        }
+        audio = audioTask
+        defer {
+            audioTask.cancel()
+            continuation.finish()
+            if revision == token {
+                audio = nil
+                driver.stopCaptionAudio()
+            }
+        }
+        message = nil
+        let results = Task { @MainActor in
+            for try await result in transcriber.results {
+                guard !Task.isCancelled, self.revision == token else { return }
+                let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                self.cues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
+                if !text.isEmpty { self.cues.append(Cue(range: result.range, text: text)) }
+                if self.cues.count > 64 { self.cues.removeFirst(self.cues.count - 64) }
+            }
+        }
+        do {
+            try await withTaskCancellationHandler {
+                _ = try await analyzer.analyzeSequence(input)
+            } onCancel: {
+                continuation.finish()
+                results.cancel()
+            }
+            results.cancel()
+            await analyzer.cancelAndFinishNow()
+            try await results.value
+        } catch {
+            results.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+    }
+}
+
+/// Speech may request a different sample rate or PCM representation than the tap.
+@MainActor
+private final class CaptionPCMConverter {
+    private let target: AVAudioFormat
+    private var converter: AVAudioConverter?
+
+    init(target: AVAudioFormat) { self.target = target }
+
+    func convert(_ input: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        if input.format == target { return input }
+        if converter?.inputFormat != input.format {
+            converter = AVAudioConverter(from: input.format, to: target)
+        }
+        guard let converter else { return nil }
+        let count = ceil(Double(input.frameLength) * target.sampleRate / input.format.sampleRate) + 32
+        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(count)) else { return nil }
+        var error: NSError?
+        let feed = CaptionConverterInput(input)
+        let status = converter.convert(to: output, error: &error) { _, state in
+            guard let buffer = feed.take() else { state.pointee = .noDataNow; return nil }
+            state.pointee = .haveData
+            return buffer
+        }
+        return status != .error && output.frameLength > 0 ? output : nil
+    }
+}
+
+// AVAudioConverter invokes this input block synchronously within convert().
+private final class CaptionConverterInput: @unchecked Sendable {
+    private var buffer: AVAudioPCMBuffer?
+    init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+    func take() -> AVAudioPCMBuffer? {
+        defer { buffer = nil }
+        return buffer
     }
 }

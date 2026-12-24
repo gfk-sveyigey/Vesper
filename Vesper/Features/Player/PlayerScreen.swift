@@ -330,6 +330,8 @@ struct PlayerScreen: View {
                     .ignoresSafeArea()
                     .opacity(controlsVisible && !isScrubbing ? 1 : 0)
                     .allowsHitTesting(false)
+                PlayerLiveCaptionOverlay(session: session,
+                                         bottom: safeInsets.bottom + (controlsVisible ? 100 : 30))
                 // Independent placement keeps the transport centered on the
                 // actual video, regardless of header/title/progress height.
                 transportControls(landscape: landscape)
@@ -770,8 +772,9 @@ struct PlayerScreen: View {
 
     private func subtitleMenu() -> UIMenu {
         let restoring = session.subtitleRestoreStatus
+        let live = session.liveCaptions.locale
         var actions = [menuAction(VesperLocalization.string("关闭字幕"),
-                                  selected: session.subtitlesExplicitlyOff || (session.selectedSubtitleID == nil && restoring == .none)) {
+                                  selected: live == nil && (session.subtitlesExplicitlyOff || (session.selectedSubtitleID == nil && restoring == .none))) {
             session.selectSubtitle(nil)
         }]
         actions += session.subtitleTracks.map { track in
@@ -786,6 +789,13 @@ struct PlayerScreen: View {
         actions.append(menuAction(VesperLocalization.string("字幕样式"), symbol: "textformat.size") {
             requestPanel(.subtitles)
         })
+        let languages = [("跟随系统语言", Locale.current.identifier), ("普通话", "zh-CN"),
+                         ("英语", "en-US"), ("日语", "ja-JP")]
+        actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: languages.map { label, identifier in
+            menuAction(VesperLocalization.string(label), selected: live?.identifier == identifier, enabled: session.canControl) {
+                session.enableLiveCaptions(locale: Locale(identifier: identifier))
+            }
+        }))
         return UIMenu(title: VesperLocalization.string("字幕"), image: UIImage(systemName: "captions.bubble"), children: actions)
     }
 
@@ -1730,5 +1740,46 @@ private struct PlayerBufferMask: Shape {
             path.addRect(CGRect(x: x, y: rect.minY, width: width, height: rect.height))
         }
         return path
+    }
+}
+
+@MainActor
+private struct PlayerLiveCaptionOverlay: View {
+    let session: PlaybackSession
+    let bottom: CGFloat
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct Request: Equatable {
+        let locale: Locale
+        let driver: ObjectIdentifier
+    }
+
+    var body: some View {
+        let driver = session.captionDriver
+        let active = scenePhase == .active && session.isPresented && session.isPlaying
+            && !session.isSeeking && !session.isLoading && !session.isPictureInPictureActive
+        let request = active ? session.liveCaptions.locale.flatMap { locale in
+            driver.map { Request(locale: locale, driver: ObjectIdentifier($0)) }
+        } : nil
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            if active, let text = session.liveCaptions.text(at: driver?.captionSourceTime)
+                ?? session.liveCaptions.message {
+                Text(verbatim: text)
+                    .font(.system(size: session.subtitleSize, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, bottom)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+        .allowsHitTesting(false)
+        .task(id: request) {
+            if request != nil, let driver { await session.liveCaptions.run(on: driver) }
+        }
     }
 }

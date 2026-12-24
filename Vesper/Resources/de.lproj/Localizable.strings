@@ -1192,3 +1192,14 @@
 
 "耳机空间音效" = "Kopfhörer-Raumklang";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Mehrkanalton wird in räumliches Stereo für Kopfhörer umgewandelt. Mono und Stereo bleiben unverändert. Die Wirkung hängt vom Wiedergabepfad der Engine ab.";
+
+/* Live captions */
+"实时字幕" = "Live-Untertitel";
+"跟随系统语言" = "Systemsprache";
+"普通话" = "Mandarin";
+"实时字幕暂不可用" = "Live-Untertitel sind vorübergehend nicht verfügbar";
+"此设备不支持实时字幕" = "Dieses Gerät unterstützt keine Live-Untertitel";
+"此设备不支持所选字幕语言" = "Dieses Gerät unterstützt die ausgewählte Untertitelsprache nicht";
+"正在准备实时字幕…" = "Live-Untertitel werden vorbereitet…";
+"无法准备字幕音频格式" = "Das Audioformat für Untertitel konnte nicht vorbereitet werden";
+"当前音轨无法提供实时字幕音频" = "Die aktuelle Tonspur kann nicht für Live-Untertitel verwendet werden";

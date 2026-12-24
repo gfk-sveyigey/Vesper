@@ -1192,3 +1192,14 @@
 
 "耳机空间音效" = "Audio spatial pour casque";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Convertit le son multicanal en stéréo spatiale pour casque. Le mono et la stéréo restent inchangés. L’effet dépend du chemin de lecture utilisé par le moteur.";
+
+/* Live captions */
+"实时字幕" = "Sous-titres en direct";
+"跟随系统语言" = "Langue du système";
+"普通话" = "Mandarin";
+"实时字幕暂不可用" = "Sous-titres en direct temporairement indisponibles";
+"此设备不支持实时字幕" = "Cet appareil ne prend pas en charge les sous-titres en direct";
+"此设备不支持所选字幕语言" = "Cet appareil ne prend pas en charge la langue de sous-titres sélectionnée";
+"正在准备实时字幕…" = "Préparation des sous-titres en direct…";
+"无法准备字幕音频格式" = "Impossible de préparer le format audio des sous-titres";
+"当前音轨无法提供实时字幕音频" = "La piste audio actuelle ne peut pas être utilisée pour les sous-titres en direct";

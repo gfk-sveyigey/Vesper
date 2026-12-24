@@ -366,3 +366,28 @@ public enum AetherSourcePrewarm {
 
     public static func discard() { AetherEngine.discardPrewarmedSources() }
 }
+
+extension AetherDriver {
+    public var captionSourceTime: Double? { engine?.sourceTime }
+
+    public func startCaptionAudio(
+        consume: @escaping @MainActor (AVAudioPCMBuffer, Double, Bool) -> Void,
+        ended: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>? {
+        guard let engine else { return nil }
+        let stream = engine.installAudioTap()
+        guard engine.audioTapHasDeliverySource else {
+            engine.removeAudioTap()
+            return nil
+        }
+        return Task { @MainActor in
+            for await sample in stream {
+                guard !Task.isCancelled else { return }
+                consume(sample.buffer, sample.sourceTime, sample.discontinuity)
+            }
+            if !Task.isCancelled { ended() }
+        }
+    }
+
+    public func stopCaptionAudio() { engine?.removeAudioTap() }
+}
