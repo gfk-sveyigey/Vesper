@@ -14,12 +14,15 @@ enum PlayerOrientationPolicy {
     }
 
     static func update(_ enabled: Bool, scene: UIWindowScene? = nil) {
+        let policyChanged = allowsLandscape != enabled
         allowsLandscape = enabled
         guard let scene = scene ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) else { return }
         scene.windows.forEach { window in
             if let controller = window.rootViewController { refresh(controller) }
         }
-        if !enabled { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
+        if !enabled, policyChanged, scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        }
     }
     private static func refresh(_ controller: UIViewController) {
         controller.setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -288,8 +291,13 @@ struct PlayerGestureSurface: UIViewRepresentable {
             guard let axis else { return }
             let fraction = (axis == .up || axis == .down) ? delta.y / max(bounds.height, 1) : delta.x / max(bounds.width, 1)
             let sign: CGFloat = (axis == .up || axis == .left) ? -1 : 1
-            panned?(region, fingers, axis, max(0, fraction * sign), phase)
-            if [.ended, .cancelled, .failed].contains(sender.state) { self.axis = nil }
+            let amount = max(0, fraction * sign)
+            panned?(region, fingers, axis, amount, phase)
+            if [.ended, .cancelled, .failed].contains(sender.state) {
+                // A quick swipe can cross the direction threshold only on release.
+                if phase == .began { panned?(region, fingers, axis, amount, sender.state) }
+                self.axis = nil
+            }
         }
         @objc private func pinch(_ sender: UIPinchGestureRecognizer) {
             if sender.state == .began {
@@ -307,6 +315,7 @@ struct PlayerGestureSurface: UIViewRepresentable {
 @MainActor
 final class PlayerSystemVolume: ObservableObject {
     @Published private(set) var value: Float = AVAudioSession.sharedInstance().outputVolume
+    let externalChanges = PassthroughSubject<Void, Never>()
     let view = SystemVolumeView(frame: CGRect(x: 0, y: 0, width: 160, height: 40))
     private var pendingRequest: Float?
     private var observation: NSKeyValueObservation?
@@ -324,19 +333,30 @@ final class PlayerSystemVolume: ObservableObject {
                 self?.applyPendingVolume()
             }
         }
-        observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
-            guard let value = change.newValue else { return }
+        observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
-                guard let self else { return }
-                if let pending = self.pendingValue {
-                    if abs(value - pending.value) < 0.015 { self.pendingValue = nil }
-                    else if Date() < pending.deadline { return }
-                    else { self.pendingValue = nil }
-                }
-                self.value = value
+                self?.refreshSystemVolume()
             }
         }
     }
+
+    func refreshSystemVolume() {
+        guard pendingRequest == nil else { return }
+        let actual = AVAudioSession.sharedInstance().outputVolume
+        if let pending = pendingValue {
+            if abs(actual - pending.value) < 0.015 {
+                pendingValue = nil
+                if actual != value { value = actual }
+                return
+            }
+            guard Date() >= pending.deadline else { return }
+            pendingValue = nil
+        }
+        guard actual != value else { return }
+        value = actual
+        externalChanges.send(())
+    }
+
     func set(_ value: Float) {
         let requested = min(1, max(0, value))
         pendingRequest = requested
@@ -423,14 +443,67 @@ struct PlayerVolumeBridge: UIViewRepresentable {
 }
 
 struct PlayerAirPlayButton: UIViewRepresentable {
+    var isAvailable: Bool
+
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.prioritizesVideoDevices = true
         view.tintColor = .white
-        view.activeTintColor = .systemBlue
+        view.activeTintColor = .white
         return view
     }
-    func updateUIView(_ view: AVRoutePickerView, context: Context) { }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {
+        view.isUserInteractionEnabled = isAvailable
+        view.alpha = isAvailable ? 1 : 0.4
+        view.accessibilityTraits = isAvailable ? .button : [.button, .notEnabled]
+    }
+}
+
+/// Tracks whether an external playback route is currently available.
+/// Route detection is enabled only while the player screen is on screen.
+@MainActor
+final class PlayerAirPlayAvailability: ObservableObject {
+    @Published private(set) var isAvailable = false
+
+    private let detector = AVRouteDetector()
+    private var notificationObserver: NSObjectProtocol?
+    private var isRunning = false
+
+    func start() {
+        guard !isRunning else {
+            refreshAvailability()
+            return
+        }
+        isRunning = true
+
+        notificationObserver = NotificationCenter.default.addObserver(
+            forName: .AVRouteDetectorMultipleRoutesDetectedDidChange,
+            object: detector,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAvailability()
+            }
+        }
+
+        detector.isRouteDetectionEnabled = true
+        refreshAvailability()
+    }
+
+    func stop() {
+        isRunning = false
+        detector.isRouteDetectionEnabled = false
+        if let notificationObserver {
+            NotificationCenter.default.removeObserver(notificationObserver)
+            self.notificationObserver = nil
+        }
+        isAvailable = false
+    }
+
+    private func refreshAvailability() {
+        guard isRunning else { return }
+        isAvailable = detector.multipleRoutesDetected
+    }
 }
 
 /// Own a stable native menu anchor and observe its public UIKit lifecycle.

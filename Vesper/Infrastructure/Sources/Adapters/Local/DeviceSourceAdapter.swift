@@ -3,7 +3,7 @@ import Foundation
 import Photos
 #endif
 
-struct DemoSourceAdapter: SourceAdapter {
+struct DeviceSourceAdapter: SourceAdapter {
     func media(in source: MediaSource) async throws -> [MediaItem] {
         if source.kind == .local {
             #if os(iOS)
@@ -30,26 +30,20 @@ struct DemoSourceAdapter: SourceAdapter {
                 try Task.checkCancellation()
                 let asset = assets.object(at: index)
                 let name = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? asset.localIdentifier
-                items.append(MediaItem(id: MediaID(sourceID: source.id, localID: asset.localIdentifier), title: name, resource: nil))
+                let dateAdded: Date?
+                if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
+                    dateAdded = asset.addedDate
+                } else {
+                    dateAdded = nil
+                }
+                items.append(MediaItem(id: MediaID(sourceID: source.id, localID: asset.localIdentifier),
+                                       title: name, resource: nil, dateAdded: dateAdded))
             }
             return items
             #else
             throw SourceFailure.unavailable
             #endif
         }
-        if source.kind == .emby {
-            return try await MediaSourceServices.catalog.rootItems(for: source)
-        }
-        try await Task.sleep(for: .milliseconds(250))
-        switch source.behavior {
-        case .empty: return []
-        case .failure: throw SourceFailure.unavailable
-        case .offline: throw SourceFailure.offline
-        case .content:
-            return (1...6).map { index in
-                MediaItem(id: MediaID(sourceID: source.id, localID: String(index)),
-                          title: "Demo \(index)", resource: nil)
-            }
-        }
+        throw SourceFailure.unavailable
     }
 }

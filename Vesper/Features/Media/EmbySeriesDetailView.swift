@@ -3,6 +3,7 @@ import UIKit
 
 struct EmbyPreviewFacts: View {
     let item: MediaItem
+    var seasonFacts: [String] = []
 
     var body: some View {
         let metadata = item.embyPresentation
@@ -18,7 +19,8 @@ struct EmbyPreviewFacts: View {
         case "Movie": VesperLocalization.string("电影")
         default: nil
         }
-        let tags = ([kind].compactMap { $0 } + (metadata?.genres ?? []).prefix(3))
+        let genres = (metadata?.genres ?? []).prefix(3)
+        let tags = ([kind].compactMap { $0 } + seasonFacts + genres)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: " · ")
         let details = [date, tags.isEmpty ? nil : tags].compactMap { $0 }.joined(separator: "  ")
@@ -28,6 +30,20 @@ struct EmbyPreviewFacts: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
+    }
+}
+
+enum EmbySeriesSeasonFacts {
+    @MainActor
+    static func initialEpisode(in episodes: [EmbyEpisode], playback: PlaybackSession) -> EmbyEpisode? {
+        episodes.first { !playback.effectivePlayed(for: $0.item) } ?? episodes.last
+    }
+
+    static func labels(season: Int?, seasonCount: Int, episodeCount: Int) -> [String] {
+        guard let season else { return [] }
+        let count = VesperLocalization.localized("\(episodeCount)集")
+        guard seasonCount > 1 else { return [count] }
+        return [VesperLocalization.localized("\(embySeasonName(season))/共\(seasonCount)季"), count]
     }
 }
 
@@ -116,12 +132,7 @@ struct EmbySeriesHeroFooter: View {
         if let mediaFacts { return mediaFacts }
         var facts = [series.subtitle].compactMap { $0 }
         if let runtime { facts.append(runtime) }
-        if let season {
-            if seasonCount > 1 {
-                facts.append(VesperLocalization.localized("\(embySeasonName(season))/共\(seasonCount)季"))
-            }
-            facts.append(VesperLocalization.localized("\(episodes.count)集"))
-        }
+        facts += EmbySeriesSeasonFacts.labels(season: season, seasonCount: seasonCount, episodeCount: episodes.count)
         return facts
     }
 
@@ -132,8 +143,13 @@ struct EmbySeriesHeroFooter: View {
         guard let selectedEpisode else { return VesperLocalization.string("开始播放") }
         let played = selectedEpisodeIsPlayed
         let position = selectedEpisodeResumePosition
-        guard played || position > 0 else { return selectedEpisodeLabel(selectedEpisode) }
         let number = String(format: "%02d", selectedEpisode.number ?? 0)
+        guard played || position > 0 else { return selectedEpisodeLabel(selectedEpisode) }
+        if seriesSeasonCount > 1 {
+            let season = String(format: "%02d", selectedEpisode.season)
+            let key = played ? "重新播放 S%@E%@" : "继续播放 S%@E%@"
+            return String(format: VesperLocalization.string(key), season, number)
+        }
         let key = played ? "重新播放 E%@" : "继续播放 E%@"
         return String(format: VesperLocalization.string(key), number)
     }
@@ -225,9 +241,7 @@ struct MediaDetailView: View {
     @State private var clearedServerProgress = false
     @State private var carouselDetailReady = false
     @State private var detailDataReady = false
-    @State private var screenshots: [Data] = []
-    @State private var initialEpisodeArtworkIDs: Set<MediaID> = []
-    @State private var preparedArtwork: [MediaID: Data] = [:]
+    @State private var screenshotURLs: [URL] = []
     private var detailContentReady: Bool {
         detailDataReady && (!series.isEmbySeries || pendingInitialEpisodeID == nil)
     }
@@ -255,6 +269,7 @@ struct MediaDetailView: View {
         return result
     }
     private var isEpisode: Bool { episode != nil || item.embyItemType == "Episode" }
+    private var showsScreenshots: Bool { isEpisode || item.embyItemType == "Movie" }
 
     private var runtime: String? {
         guard let duration = playableItem.duration, duration.isFinite, duration > 0 else { return nil }
@@ -388,24 +403,27 @@ struct MediaDetailView: View {
             guard loadedSeriesID != series.id else { return }
             await loadDetail()
         }
+        .task(id: "\(series.id.sourceID):\(series.id.localID):\(reloadID):\(showsScreenshots)") {
+            screenshotURLs = []
+            guard showsScreenshots else { return }
+            let urls = await library.seriesCatalog.screenshotURLs(for: series, source: source)
+            guard !Task.isCancelled else { return }
+            screenshotURLs = urls
+        }
     }
 
-    // A recommendation can open another instance of this view.
     private func recommendationDestination(for item: MediaItem) -> AnyView {
-        if item.isEmbySeries {
-            if isEpisode { return AnyView(MediaDetailView(source: source, series: item)) }
-            return AnyView(
-                MediaDetailView(source: source, series: item)
-                    .navigationTransition(.zoom(sourceID: item.id, in: recommendationZoom))
-            )
+        let detail = MediaDetailView(source: source, series: item)
+        if !isEpisode && (item.isEmbySeries || item.embyItemType == "Movie") {
+            return AnyView(detail.navigationTransition(.zoom(sourceID: item.id, in: recommendationZoom)))
         }
-        return AnyView(MediaDetailView(source: source, series: item))
+        return AnyView(detail)
     }
 
     private func hero(viewportWidth: CGFloat) -> some View {
         GeometryReader { geometry in
             EmbyFeaturedPage(source: source, item: item, size: geometry.size,
-                             artwork: nil, artworkIsPrepared: false, featuredArtwork: nil,
+                             featuredArtwork: nil,
                              featuredArtworkIsPrepared: false,
                              initialHeroArtwork: initialHeroArtwork,
                              crossfadesArtwork: true,
@@ -434,7 +452,8 @@ struct MediaDetailView: View {
                                                                    setPlayed(!played, for: item)
                                                                }),
                              seriesFooterOpacity: detailContentReady
-                                && (!startsWithCarouselInformationHidden || carouselDetailReady) ? 1 : 0)
+                                && (!startsWithCarouselInformationHidden || carouselDetailReady) ? 1 : 0,
+                             posterScrollOffset: geometry.frame(in: .scrollView(axis: .vertical)).minY)
                 .animation(reduceMotion ? nil : .easeIn(duration: 0.3), value: detailContentReady)
                 .modifier(EmbyPosterStretch(geometry: geometry))
         }
@@ -469,17 +488,20 @@ struct MediaDetailView: View {
             let queue: [MediaItem]
             do {
                 let episodes = try await library.seriesCatalog.seriesEpisodes(for: parent, source: source)
-                if let index = episodes.firstIndex(where: { $0.id == playable.id }) {
-                    queue = [playable] + episodes.dropFirst(index + 1).map(\.item)
-                } else {
-                    queue = [playable]
-                }
+                queue = playbackQueue(startingWith: playable, episodes: episodes)
             } catch {
                 queue = [playable]
             }
             playback.play(playable, in: source, queue: queue, audio: audio, subtitle: subtitle,
                           streams: streams)
         }
+    }
+
+    private func playbackQueue(startingWith item: MediaItem, episodes: [EmbyEpisode]) -> [MediaItem] {
+        var queue = episodes.map(\.item)
+        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return [item] }
+        queue[index] = item
+        return queue
     }
 
     private var detailToolbar: some View {
@@ -672,26 +694,8 @@ struct MediaDetailView: View {
         return details.isEmpty ? version.name : "\(version.name) · \(details)"
     }
 
-    private func versionSummary(_ version: EmbyMediaVersionDetails) -> String {
-        [version.fileName, version.container?.uppercased(), version.mimeType, version.protocolName,
-         version.size.map(Self.byteCountLabel),
-         version.bitRate.map(Self.bitRateLabel), version.duration.map(Self.durationLabel)]
-            .compactMap { $0 }.joined(separator: " · ")
-    }
-
     private static func byteCountLabel(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
-    private static func bitRateLabel(_ bitsPerSecond: Int) -> String {
-        bitsPerSecond >= 1_000_000
-            ? String(format: "%.1f Mbit/s", Double(bitsPerSecond) / 1_000_000)
-            : String(format: "%.0f kbit/s", Double(bitsPerSecond) / 1_000)
-    }
-
-    private static func durationLabel(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "" }
-        return Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
     }
 
     @ViewBuilder
@@ -716,26 +720,6 @@ struct MediaDetailView: View {
             .buttonStyle(.plain)
             .padding(.horizontal, CGFloat(layout[.endPadding]))
         }
-    }
-
-    @ViewBuilder
-    private func capabilitySummary(_ version: EmbyMediaVersionDetails) -> some View {
-        let capabilities = [
-            version.supportsDirectPlay == true ? "直接播放" : nil,
-            version.supportsDirectStream == true ? "直接串流" : nil,
-            version.supportsTranscoding == true ? "支持转码" : nil,
-            version.isRemote == true ? "远程媒体" : nil,
-            version.hasMixedProtocols == true ? "混合协议" : nil
-        ].compactMap { $0 }
-        if !capabilities.isEmpty {
-            Text(verbatim: capabilities.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private func streamSectionTitle(_ type: String, count: Int) -> String {
-        let title = type == "Video" ? "视频轨道" : type == "Audio" ? "音轨" : "字幕"
-        return "\(title)（\(count)）"
     }
 
     @ViewBuilder
@@ -864,9 +848,6 @@ struct MediaDetailView: View {
                                     isBusy: busy.contains(episode.id), isSelected: episode.id == selectedEpisodeID,
                                     open: { openedEpisodeID = episode.id },
                                     clear: { clearProgress(for: episode) },
-                                    preloadedData: preparedArtwork[episode.id],
-                                    artworkIsPrepared: detailDataReady && initialEpisodeArtworkIDs.contains(episode.id),
-                                    allowsArtworkLoading: detailContentReady,
                                     setPlayed: { played in
                                         setPlayed(played, for: episode.item)
                                     })
@@ -916,12 +897,37 @@ struct MediaDetailView: View {
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 shelf {
                     ForEach(similar) { item in
+                        let aspectRatio: CGFloat = 2.0 / 3.0
+                        let artworkRequest = MediaGridCardArtworkRequest(
+                            identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|recommendation",
+                            load: {
+                                await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                                       imageOrientation: .portrait)
+                            }
+                        )
                         Button { openedRecommendation = item } label: {
-                            MediaThumbnail(source: source, item: item, imageOrientation: .portrait,
-                                           preloadedData: preparedArtwork[item.id], artworkIsPrepared: detailDataReady)
-                                .frame(width: CGFloat(layout[.itemWidth]), height: CGFloat(layout[.itemHeight]))
-                                .mediaArtworkBorder()
-                                .matchedTransitionSource(id: item.id, in: recommendationZoom)
+                            MediaGridCard(
+                                artworkRequest: artworkRequest,
+                                style: MediaGridCardStyle(
+                                    cardWidth: CGFloat(layout[.itemWidth]),
+                                    cardHeight: CGFloat(layout[.itemHeight]),
+                                    imageAspectRatio: aspectRatio,
+                                    fixedImageHeight: CGFloat(layout[.itemHeight]),
+                                    borderWidth: 1
+                                ),
+                                artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: item.id,
+                                                                                              namespace: recommendationZoom),
+                                placeholder: { state in
+                                    if case .unavailable = state {
+                                        MediaCardBackdrop(showsMissingArtwork: true)
+                                    } else if case .failed(_) = state {
+                                        MediaCardBackdrop(showsMissingArtwork: true)
+                                    } else {
+                                        MediaCardBackdrop()
+                                    }
+                                },
+                                title: { EmptyView() }
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(verbatim: item.title))
@@ -941,25 +947,35 @@ struct MediaDetailView: View {
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 shelf {
                     ForEach(credits) { credit in
-                        Button { openedPerson = credit.person } label: {
-                            VStack(spacing: 6) {
-                                Group {
-                                    if let image = credit.image {
-                                        MediaThumbnail(source: source, item: image, aspectRatio: 1,
-                                                       imageOrientation: .square,
-                                                       preloadedData: preparedArtwork[image.id],
-                                                       missingArtworkSymbol: "person.crop.circle.fill", artworkIsPrepared: detailDataReady)
-                                    } else {
-                                        MediaCardBackdrop(showsMissingArtwork: true,
-                                                          missingArtworkSymbol: "person.crop.circle.fill")
-                                    }
-                                }
-                                .frame(width: 78, height: 78)
-                                .clipShape(Circle())
-                                Text(verbatim: credit.person.name).font(.subheadline).lineLimit(1)
-                                Text(verbatim: credit.role).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        let artworkKey = credit.image.map { AppCacheStore.embyArtworkKey(for: $0, source: source) }
+                        let artworkRequest = MediaGridCardArtworkRequest(
+                            identity: "\(source.id)|\(credit.id)|\(artworkKey ?? "no-image")",
+                            load: {
+                                guard let image = credit.image else { return nil }
+                                return await MediaThumbnailLoader.shared.load(image, source: source, aspectRatio: 1,
+                                                                               imageOrientation: .square)
                             }
-                            .frame(width: 104)
+                        )
+                        Button { openedPerson = credit.person } label: {
+                            MediaGridCard(
+                                artworkRequest: artworkRequest,
+                                style: MediaGridCardStyle(
+                                    cardWidth: 104,
+                                    artworkWidth: 78,
+                                    imageAspectRatio: 1,
+                                    fixedImageHeight: 78,
+                                    usesCircularArtwork: true,
+                                    titleFont: .subheadline,
+                                    metadataFont: .caption,
+                                    metadataColor: .secondary
+                                ),
+                                placeholder: { _ in
+                                    MediaCardBackdrop(showsMissingArtwork: true,
+                                                      missingArtworkSymbol: "person.crop.circle.fill")
+                                },
+                                title: { Text(verbatim: credit.person.name) },
+                                metadata: { Text(verbatim: credit.role) }
+                            )
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1028,7 +1044,7 @@ struct MediaDetailView: View {
 
     @ViewBuilder
     private var screenshotSection: some View {
-        if !series.isEmbySeries && !screenshots.isEmpty {
+        if !series.isEmbySeries && !screenshotURLs.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("预览图")
                     .font(.system(size: 17, weight: .semibold))
@@ -1036,17 +1052,15 @@ struct MediaDetailView: View {
                     .padding(.horizontal, CGFloat(layout[.endPadding]))
                     .padding(.vertical, CGFloat(layout[.titlePadding]))
                 shelf {
-                    ForEach(screenshots.indices, id: \.self) { index in
-                        if let image = UIImage(data: screenshots[index]) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: layout.episodeCardWidth,
-                                       height: layout.episodeCardWidth * 9 / 16)
-                                .clipped()
-                                .mediaArtworkBorder()
-                                .accessibilityLabel("预览图 \(index + 1)")
-                        }
+                    ForEach(screenshotURLs.indices, id: \.self) { index in
+                        let url = screenshotURLs[index]
+                        MediaDetailScreenshotCard(url: url, source: source, catalog: library.seriesCatalog)
+                            .id(url)
+                            .frame(width: layout.episodeCardWidth, height: layout.episodeCardWidth * 9 / 16)
+                            .mediaArtworkBorder()
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("预览图 \(index + 1)")
+                            .accessibilityAddTraits(.isImage)
                     }
                 }
             }
@@ -1101,11 +1115,6 @@ struct MediaDetailView: View {
         loadError = nil
         detailDataReady = false
         pendingInitialEpisodeID = nil
-        preparedArtwork = [:]
-        initialEpisodeArtworkIDs = []
-        screenshots = []
-        async let previewImages: [Data] = (isEpisode || item.embyItemType == "Movie")
-            ? repository.screenshotData(for: item, source: source) : []
         async let info = repository.detailMetadata(for: series, source: source)
         async let recommendations = isEpisode ? nil : try? repository.similarTitles(for: series, source: source)
         if series.isEmbySeries { await loadEpisodes() }
@@ -1122,73 +1131,23 @@ struct MediaDetailView: View {
                 loadedSeriesID = series.isEmbySeries ? series.id : nil
             }
         }
-        let relatedTitles = await recommendations
-        if !Task.isCancelled {
-            similar = relatedTitles ?? []
-            // Only prepare a bounded window around the initial resume target.
-            let targetID = pendingInitialEpisodeID ?? selectedEpisodeID
-            let targetIndex = episodes.firstIndex { $0.id == targetID } ?? 0
-            let initialEpisodes = episodes.isEmpty ? [] : Array(episodes[
-                max(0, targetIndex - 2)..<min(episodes.count, targetIndex + 5)
-            ])
-            initialEpisodeArtworkIDs = Set(initialEpisodes.map(\.id))
-            let images = initialEpisodes.map { ($0.item, EmbyImageOrientation.landscape) }
-                + similar.map { ($0, EmbyImageOrientation.portrait) }
-                + (metadata?.credits.compactMap(\.image) ?? []).map { ($0, EmbyImageOrientation.square) }
-            let artwork = await prepareDetailArtwork(images)
+        guard !Task.isCancelled else { return }
+        detailDataReady = true
+        if startsWithCarouselInformationHidden {
+            await Task.yield()
             guard !Task.isCancelled else { return }
-            let previews = await previewImages
-            guard !Task.isCancelled else { return }
-            preparedArtwork = artwork
-            screenshots = previews
-            detailDataReady = true
-            if startsWithCarouselInformationHidden {
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                carouselDetailReady = true
-            }
+            carouselDetailReady = true
         }
-    }
 
-    private func prepareDetailArtwork(_ images: [(MediaItem, EmbyImageOrientation)]) async -> [MediaID: Data] {
-        let source = source
-        return await withTaskGroup(of: (MediaID, Data?).self) { tasks in
-            var pending = images.makeIterator()
-            func enqueueNext() {
-                guard let (item, orientation) = pending.next() else { return }
-                tasks.addTask {
-                    (item.id, await MediaThumbnailLoader.shared.load(item, source: source, imageOrientation: orientation))
-                }
-            }
-            for _ in 0..<6 { enqueueNext() }
-            var result: [MediaID: Data] = [:]
-            for await (id, data) in tasks {
-                guard !Task.isCancelled else { tasks.cancelAll(); break }
-                result[id] = data
-                enqueueNext()
-            }
-            return result
-        }
+        let relatedTitles = await recommendations
+        guard !Task.isCancelled else { return }
+        similar = relatedTitles ?? []
     }
 
     private func resetTrackSelection(for version: EmbyMediaVersionDetails) {
         let preferredAudio = EmbyTrackPreferences.selection(version.streams, type: "Audio")
         selectedAudioIndex = preferredAudio ?? version.streams.first(where: { $0.type == "Audio" })?.id
         selectedSubtitleIndex = EmbyTrackPreferences.selection(version.streams, type: "Subtitle")
-    }
-
-    private func clearItemProgress() {
-        let target = item
-        guard busy.insert(target.id).inserted else { return }
-        Task {
-            defer { busy.remove(target.id) }
-            do {
-                try await playback.clearProgress(for: target, source: source)
-                clearedServerProgress = true
-            } catch {
-                actionError = error.localizedDescription
-            }
-        }
     }
 
     private func loadEpisodes() async {
@@ -1202,22 +1161,13 @@ struct MediaDetailView: View {
             try Task.checkCancellation()
             episodes = fetched
             seasonNumbers = Array(Set(fetched.map(\.season))).sorted()
-            let target = fetched.first(where: shouldResume) ?? fetched.last
+            let target = EmbySeriesSeasonFacts.initialEpisode(in: fetched, playback: playback)
             selectedSeason = target?.season ?? seasonNumbers.first
             selectedEpisodeID = nil
             pendingInitialEpisodeID = target?.id
         } catch {
             if !Task.isCancelled { loadError = error.localizedDescription }
         }
-    }
-
-    private func shouldResume(_ episode: EmbyEpisode) -> Bool {
-        if playback.effectivePlayed(for: episode.item) { return false }
-        let position = resumePosition(episode)
-        if position > 0, let duration = episode.item.duration, duration > 0, position < duration * 0.95 {
-            return true
-        }
-        return !playback.effectivePlayed(for: episode.item)
     }
 
     private func commitSelectedEpisode(_ id: MediaID?) {
@@ -1242,7 +1192,7 @@ struct MediaDetailView: View {
         let audio = selectedVersion.streams.first { $0.type == "Audio" && $0.id == selectedAudioIndex }
         let subtitle = selectedVersion.streams.first { $0.type == "Subtitle" && $0.id == selectedSubtitleIndex }
         playback.play(playable, in: source,
-                      queue: Array(episodes.dropFirst(episodes.firstIndex(where: { $0.id == selected.id }) ?? 0).map(\.item)),
+                      queue: playbackQueue(startingWith: playable, episodes: episodes),
                       audio: audio, subtitle: subtitle, streams: selectedVersion.streams)
     }
 
@@ -1292,5 +1242,36 @@ extension EmbyEpisode {
     var displayTitle: String {
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? numberLabel : title
+    }
+}
+
+private struct MediaDetailScreenshotCard: View {
+    let url: URL
+    let source: MediaSource
+    let catalog: any SeriesMediaCatalogService
+
+    private var artworkRequest: MediaGridCardArtworkRequest {
+        MediaGridCardArtworkRequest(identity: url.absoluteString) {
+            await catalog.screenshotData(at: url, source: source)
+        }
+    }
+
+    var body: some View {
+        MediaGridCard(
+            artworkRequest: artworkRequest,
+            style: MediaGridCardStyle(imageAspectRatio: 16.0 / 9.0,
+                                      artworkContentMode: .fill,
+                                      imageCornerRadius: 12),
+            placeholder: { state in
+                if case .unavailable = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else if case .failed(_) = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else {
+                    MediaCardBackdrop()
+                }
+            },
+            title: { EmptyView() }
+        )
     }
 }

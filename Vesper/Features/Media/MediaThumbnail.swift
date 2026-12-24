@@ -17,9 +17,9 @@ struct MediaThumbnail: View {
     var cacheOnly = false
     var cornerRadius: CGFloat = 12
     var fixedHeight: CGFloat? = nil
-    var preloadedData: Data? = nil
+    var preloadedImage: UIImage? = nil
     var missingArtworkSymbol: String? = nil
-    var artworkIsPrepared = false
+    private var artworkIsPrepared: Bool { preloadedImage != nil }
     var mirroredEdgeFraction: CGFloat = 0
     var showsMissingArtwork = true
     var usesMediaCardBackdrop = true
@@ -34,7 +34,7 @@ struct MediaThumbnail: View {
     }
 
     private var loadKey: String {
-        "\(AppCacheStore.embyArtworkKey(for: item, source: source)):\(aspectRatio):\(imageOrientation.rawValue):\(cacheOnly):\(prefersLandscapeMovieArtwork && item.embyItemType == "Movie"):\(ImageCacheDebugSettings.ignoresLocalCache)"
+        "\(AppCacheStore.embyArtworkKey(for: item, source: source)):\(aspectRatio):\(imageOrientation.rawValue):\(cacheOnly):\(prefersLandscapeMovieArtwork && item.embyItemType == "Movie")"
     }
 
     var body: some View {
@@ -77,11 +77,11 @@ struct MediaThumbnail: View {
                 diagnostics: logsQueueDiagnostics, cacheOnly: cacheOnly,
                 prefersLandscapeMovieArtwork: prefersLandscapeMovieArtwork
             )
+            let image = await MediaThumbnailLoader.prepareForDisplay(data, cacheKey: key)
             guard !Task.isCancelled else {
                 if logsQueueDiagnostics { PlayerQueueDiagnostic.write("thumbnail.cancelled item=\(item.id.localID)") }
                 return
             }
-            let image = data.flatMap { UIImage(data: $0) }
             loadedArtwork = LoadedArtwork(key: key, image: image)
             if logsQueueDiagnostics { PlayerQueueDiagnostic.write("thumbnail.end item=\(item.id.localID) bytes=\(data?.count ?? 0) decoded=\(image != nil)") }
         }
@@ -97,13 +97,12 @@ struct MediaThumbnail: View {
     }
 
     private var cover: UIImage? {
-        if artworkIsPrepared { return preloadedData.flatMap { UIImage(data: $0) } }
+        if let preloadedImage { return preloadedImage }
         return loadedArtwork?.key == loadKey ? loadedArtwork?.image : nil
     }
 
     private var artworkIdentity: Int? {
-        if artworkIsPrepared { return preloadedData?.hashValue }
-        return loadedArtwork?.key == loadKey ? loadedArtwork?.image.map { ObjectIdentifier($0).hashValue } : nil
+        return cover.map { ObjectIdentifier($0).hashValue }
     }
 
     private var artwork: some View {
@@ -177,8 +176,8 @@ struct MediaThumbnail: View {
 }
 
 struct EmbyFeaturedArtwork: Sendable {
-    var poster: Data?
-    var logo: Data?
+    var poster: UIImage?
+    var logo: UIImage?
 }
 
 private struct CarouselArtworkPartResult: Sendable {
@@ -189,17 +188,29 @@ private struct CarouselArtworkPartResult: Sendable {
 
     let id: MediaID
     let part: Part
-    let data: Data?
+    let image: UIImage?
 }
 
 @MainActor
 final class MediaThumbnailLoader {
     static let shared = MediaThumbnailLoader()
     private let durationCache = NSCache<NSString, NSNumber>()
+    private static let preparedImages = NSCache<NSString, UIImage>()
     private var pendingEmbyImages: [String: Task<Data?, Never>] = [:]
 
     private init() {
         durationCache.countLimit = 256
+        Self.preparedImages.countLimit = 256
+    }
+
+    static func prepareForDisplay(_ data: Data?, cacheKey: String? = nil) async -> UIImage? {
+        let key = cacheKey as NSString?
+        if let key, let image = preparedImages.object(forKey: key) { return image }
+        guard !Task.isCancelled, let data, let image = UIImage(data: data) else { return nil }
+        let prepared = await image.byPreparingForDisplay() ?? image
+        guard !Task.isCancelled else { return nil }
+        if let key { preparedImages.setObject(prepared, forKey: key) }
+        return prepared
     }
 
     func prepareCarouselArtwork(
@@ -214,7 +225,9 @@ final class MediaThumbnailLoader {
                     CarouselArtworkPartResult(
                         id: item.id,
                         part: .logo,
-                        data: await self.featuredLogo(for: item, source: source, service: service)
+                        image: await Self.prepareForDisplay(
+                            self.featuredLogo(for: item, source: source, service: service),
+                            cacheKey: "\(AppCacheStore.scope(for: source))|\(item.id.localID)|logo")
                     )
                 }
                 group.addTask {
@@ -223,20 +236,24 @@ final class MediaThumbnailLoader {
                         poster = await self.load(item, source: source, aspectRatio: 3.0 / 5.0,
                                                  imageOrientation: .portrait)
                     }
-                    return CarouselArtworkPartResult(id: item.id, part: .poster, data: poster)
+                    return CarouselArtworkPartResult(id: item.id, part: .poster,
+                                                    image: await Self.prepareForDisplay(
+                                                        poster,
+                                                        cacheKey: "\(AppCacheStore.scope(for: source))|\(item.id.localID)|poster"))
                 }
             }
             var result: [MediaID: EmbyFeaturedArtwork] = [:]
-            var logos: [MediaID: Data] = [:]
+            var logos: [MediaID: UIImage] = [:]
             for await update in group {
+                guard !Task.isCancelled else { break }
                 switch update.part {
                 case .poster:
-                    guard let poster = update.data else { continue }
+                    guard let poster = update.image else { continue }
                     let artwork = EmbyFeaturedArtwork(poster: poster, logo: logos[update.id])
                     result[update.id] = artwork
                     onArtworkReady?(update.id, artwork)
                 case .logo:
-                    guard let logo = update.data else { continue }
+                    guard let logo = update.image else { continue }
                     logos[update.id] = logo
                     guard var artwork = result[update.id] else { continue }
                     artwork.logo = logo
@@ -250,28 +267,27 @@ final class MediaThumbnailLoader {
 
     func featuredArtwork(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService = MediaSourceServices.artwork) async -> EmbyFeaturedArtwork {
         guard item.id.sourceID == source.id else { return .init() }
-        async let logo = featuredLogo(for: item, source: source, service: service)
-        async let poster = textlessPoster(for: item, source: source, service: service)
+        let scope = AppCacheStore.scope(for: source)
+        async let logo = Self.prepareForDisplay(featuredLogo(for: item, source: source, service: service),
+                                               cacheKey: "\(scope)|\(item.id.localID)|logo")
+        async let poster = Self.prepareForDisplay(textlessPoster(for: item, source: source, service: service),
+                                                 cacheKey: "\(scope)|\(item.id.localID)|poster")
         return await EmbyFeaturedArtwork(poster: poster, logo: logo)
     }
 
     private func featuredLogo(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService) async -> Data? {
         let key = "featured-logo|\(AppCacheStore.scope(for: source))|\(item.id.localID)"
-        let ignoresCache = ImageCacheDebugSettings.ignoresLocalCache
-        let (cached, generation) = await AppCacheStore.shared.image(key: key, ignoringLocalCache: ignoresCache)
+        let (cached, generation) = await AppCacheStore.shared.image(key: key)
         if let cached, UIImage(data: cached) != nil { return cached }
         guard let data = await service.artworkData(for: item, source: source, purpose: .logo, orientation: .landscape, allowsRemotePrimary: false, prefersLandscapeMovieArtwork: false),
               UIImage(data: data) != nil, !Task.isCancelled else { return nil }
-        if !ignoresCache {
-            await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
-        }
+        await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
         return data
     }
 
     private func textlessPoster(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService) async -> Data? {
         let key = "featured-textless|\(AppCacheStore.embyArtworkKey(for: item, source: source))"
-        let ignoresCache = ImageCacheDebugSettings.ignoresLocalCache
-        let (cached, generation) = await AppCacheStore.shared.image(key: key, ignoringLocalCache: ignoresCache)
+        let (cached, generation) = await AppCacheStore.shared.image(key: key)
         if let cached, UIImage(data: cached) != nil { return cached }
         for url in await service.featuredPosterCandidates(for: item, source: source) {
             guard !Task.isCancelled else { return nil }
@@ -282,9 +298,7 @@ final class MediaThumbnailLoader {
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   data.count <= 8 * 1024 * 1024, UIImage(data: data) != nil else { continue }
             guard !Task.isCancelled else { return nil }
-            if !ignoresCache {
-                await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
-            }
+            await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
             return data
         }
         return nil
@@ -296,15 +310,13 @@ final class MediaThumbnailLoader {
               prefersLandscapeMovieArtwork: Bool = false) async -> Data? {
         guard item.id.sourceID == source.id, !Task.isCancelled else { return nil }
         switch source.kind {
-        case .demo: return nil
         case .emby:
             let prefersLandscape = prefersLandscapeMovieArtwork && item.embyItemType == "Movie"
             let variant = prefersLandscape ? "|movie-landscape" : ""
             let key = "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(imageOrientation.rawValue)\(variant)"
-            let ignoresCache = ImageCacheDebugSettings.ignoresLocalCache
-            let (data, generation) = await AppCacheStore.shared.image(key: key, ignoringLocalCache: ignoresCache)
+            let (data, generation) = await AppCacheStore.shared.image(key: key)
             if let data, UIImage(data: data) != nil { return data }
-            let requestKey = "\(key)|\(generation)|\(ignoresCache)|remote:\(allowsRemotePrimary)"
+            let requestKey = "\(key)|\(generation)|remote:\(allowsRemotePrimary)"
             if let pending = pendingEmbyImages[requestKey] { return await pending.value }
             guard !cacheOnly, !Task.isCancelled else { return nil }
             let task = Task { () -> Data? in
@@ -314,9 +326,7 @@ final class MediaThumbnailLoader {
                             orientation: imageOrientation, allowsRemotePrimary: allowsRemotePrimary,
                             prefersLandscapeMovieArtwork: prefersLandscape),
                       UIImage(data: data) != nil else { return nil }
-                if !ignoresCache {
-                    await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
-                }
+                await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
                 return data
             }
             pendingEmbyImages[requestKey] = task
@@ -361,25 +371,56 @@ final class MediaThumbnailLoader {
             guard let resource = try? await PlaybackResourceResolver().resolve(item, source: source) else { return 0 }
             defer { resource.release() }
             let values = try? resource.url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-            let key = "\(source.id):\(item.id.localID):\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values?.fileSize ?? 0)" as NSString
-            if let cached = durationCache.object(forKey: key) { return cached.doubleValue }
-            let asset = AVURLAsset(url: resource.url)
-            guard let time = try? await asset.load(.duration), time.seconds.isFinite, time.seconds > 0, !Task.isCancelled else { return 0 }
-            durationCache.setObject(NSNumber(value: time.seconds), forKey: key)
-            return time.seconds
-        case .demo: return 0
+            return await localDuration(item, url: resource.url, values: values)
         }
     }
 
+    func deviceListMetadata(_ item: MediaItem, source: MediaSource) async -> (duration: Double, byteCount: Int?) {
+        guard item.id.sourceID == source.id, !Task.isCancelled else { return (0, nil) }
+        switch source.kind {
+        case .emby:
+            return (0, nil)
+        case .photos:
+            let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            guard status == .authorized || status == .limited,
+                  let asset = PHAsset.fetchAssets(withLocalIdentifiers: [item.id.localID], options: nil).firstObject else {
+                return (0, nil)
+            }
+            if #available(iOS 27.0, *) {
+                let resources = PHAssetResource.assetResources(for: asset)
+                let video = resources.first { $0.type == .fullSizeVideo } ?? resources.first { $0.type == .video }
+                if let bytes = video?.dataSize, bytes > 0 { return (asset.duration, bytes) }
+            }
+            let bytes = await PhotoVideoFileSizeRequest().load(asset, deliveryMode: .highQualityFormat, logsDiagnostics: false)
+            return (asset.duration, bytes)
+        case .local:
+            guard let resource = try? await PlaybackResourceResolver().resolve(item, source: source) else { return (0, nil) }
+            defer { resource.release() }
+            let values = try? resource.url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let duration = await localDuration(item, url: resource.url, values: values, probesUnsupportedFormats: true)
+            return (duration, values?.fileSize)
+        }
+    }
+
+    private func localDuration(_ item: MediaItem, url: URL, values: URLResourceValues?,
+                               probesUnsupportedFormats: Bool = false) async -> Double {
+        let key = "\(item.id.sourceID):\(item.id.localID):\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values?.fileSize ?? 0)" as NSString
+        if let cached = durationCache.object(forKey: key) { return cached.doubleValue }
+        var duration = (try? await AVURLAsset(url: url).load(.duration))?.seconds ?? 0
+        if probesUnsupportedFormats, !duration.isFinite || duration <= 0, !Task.isCancelled {
+            duration = await VideoImporter.shared.probeDuration(at: url)
+        }
+        guard duration.isFinite, duration > 0, !Task.isCancelled else { return 0 }
+        durationCache.setObject(NSNumber(value: duration), forKey: key)
+        return duration
+    }
+
     private func cachedImage(key: String, cacheOnly: Bool, generate: () async -> Data?) async -> Data? {
-        let ignoresCache = ImageCacheDebugSettings.ignoresLocalCache
-        let (data, generation) = await AppCacheStore.shared.image(key: key, ignoringLocalCache: ignoresCache)
+        let (data, generation) = await AppCacheStore.shared.image(key: key)
         if let data, UIImage(data: data) != nil { return data }
         guard !cacheOnly, !Task.isCancelled,
               let data = await generate(), UIImage(data: data) != nil, !Task.isCancelled else { return nil }
-        if !ignoresCache {
-            await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
-        }
+        await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
         return data
     }
 }
@@ -447,9 +488,8 @@ struct MediaThumbnailMenu<Actions: View>: ViewModifier {
     var historyEntry: PlaybackHistoryEntry? = nil
     var artworkItem: MediaItem? = nil
     var previewTitle: String? = nil
-    var preloadedData: Data? = nil
-    var artworkIsPrepared = false
     var showsEmbyFacts = false
+    var showsSeriesSeasonFacts = false
     var openEmbyDetails: (() -> Void)? = nil
     @ViewBuilder let actions: () -> Actions
     @State private var shareResource: ResolvedPlaybackResource?
@@ -529,8 +569,8 @@ struct MediaThumbnailMenu<Actions: View>: ViewModifier {
             } preview: {
                 MediaThumbnailPreview(source: source, item: item, historyEntry: historyEntry,
                                       artworkItem: artworkItem, previewTitle: previewTitle,
-                                      preloadedData: preloadedData, artworkIsPrepared: artworkIsPrepared,
-                                      showsEmbyFacts: showsEmbyFacts)
+                                      showsEmbyFacts: showsEmbyFacts,
+                                      seriesFactsPlayback: showsSeriesSeasonFacts ? playback : nil)
             }
             .sheet(isPresented: $showingShare, onDismiss: {
                 shareResource?.release()
@@ -595,12 +635,13 @@ struct MediaThumbnailPreview: View {
     var historyEntry: PlaybackHistoryEntry? = nil
     var artworkItem: MediaItem? = nil
     var previewTitle: String? = nil
-    var preloadedData: Data? = nil
-    var artworkIsPrepared = false
     var showsEmbyFacts = false
     var usesLandscapeArtwork = false
+    var serverResume: EmbyResumeEntry? = nil
+    var seriesFactsPlayback: PlaybackSession? = nil
     @AppStorage("language.code") private var languageCode = "system"
     @State private var duration: Double = 0
+    @State private var seasonFacts: [String] = []
     private var displayName: String {
         previewTitle ?? (VideoImporter.isVideoType(URL(fileURLWithPath: item.title)) ? (item.title as NSString).deletingPathExtension : item.title)
     }
@@ -610,19 +651,21 @@ struct MediaThumbnailPreview: View {
             MediaThumbnail(source: source, item: artworkItem ?? item, aspectRatio: aspectRatio,
                            imageOrientation: usesLandscapeArtwork ? .landscape : .portrait,
                            allowsRemotePrimary: !usesLandscapeArtwork, cacheOnly: true,
-                           preloadedData: preloadedData, artworkIsPrepared: artworkIsPrepared,
                            usesMediaCardBackdrop: historyEntry == nil || usesLandscapeArtwork,
                            prefersLandscapeMovieArtwork: usesLandscapeArtwork)
                 .frame(width: 200, height: 200 / aspectRatio)
                 .mediaArtworkBorder()
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: displayName).lineLimit(previewTitle == nil ? 2 : nil)
-                if let historyEntry {
+                if historyEntry != nil || serverResume != nil {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(historyEntry.watchedAt, format: .dateTime.hour().minute()
-                            .locale(VesperLocalization.locale(for: languageCode)))
-                        if historyEntry.duration.isFinite && historyEntry.duration > 0 {
-                            let minutes = (historyEntry.duration / 60).rounded()
+                        if let watchedAt = historyEntry?.watchedAt ?? serverResume?.lastPlayedAt {
+                            Text(watchedAt, format: .dateTime.hour().minute()
+                                .locale(VesperLocalization.locale(for: languageCode)))
+                        }
+                        if let runtime = historyEntry?.duration ?? serverResume?.item.duration,
+                           runtime.isFinite, runtime > 0 {
+                            let minutes = (runtime / 60).rounded()
                             Text(verbatim: Measurement(value: max(1, minutes), unit: UnitDuration.minutes)
                                 .formatted(.measurement(width: .wide, usage: .asProvided,
                                                         numberFormatStyle: .number.precision(.fractionLength(0)))
@@ -632,7 +675,7 @@ struct MediaThumbnailPreview: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 } else if showsEmbyFacts {
-                    EmbyPreviewFacts(item: item)
+                    EmbyPreviewFacts(item: item, seasonFacts: seasonFacts)
                 } else if duration > 0 {
                     Text(verbatim: mediaTimeLabel(duration))
                         .font(.subheadline)
@@ -643,8 +686,20 @@ struct MediaThumbnailPreview: View {
         .padding(14)
         .frame(width: 228)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
-        .task {
-            if historyEntry == nil && !showsEmbyFacts {
+        .task(id: item.id) {
+            seasonFacts = []
+            guard historyEntry == nil, serverResume == nil else { return }
+            if showsEmbyFacts {
+                guard source.kind == .emby, item.isEmbySeries, let seriesFactsPlayback,
+                      let episodes = try? await MediaSourceServices.seriesCatalog.seriesEpisodes(for: item, source: source),
+                      !Task.isCancelled,
+                      let selected = EmbySeriesSeasonFacts.initialEpisode(in: episodes, playback: seriesFactsPlayback) else { return }
+                seasonFacts = EmbySeriesSeasonFacts.labels(
+                    season: selected.season,
+                    seasonCount: Set(episodes.map(\.season)).count,
+                    episodeCount: episodes.filter { $0.season == selected.season }.count
+                )
+            } else {
                 duration = await MediaThumbnailLoader.shared.duration(item, source: source)
             }
         }
@@ -657,10 +712,6 @@ private struct MediaVideoShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) { }
-}
-
-func mediaDisplayName(_ title: String) -> String {
-    VideoImporter.isVideoType(URL(fileURLWithPath: title)) ? (title as NSString).deletingPathExtension : title
 }
 
 @MainActor

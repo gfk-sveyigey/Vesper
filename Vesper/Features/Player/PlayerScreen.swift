@@ -3,7 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 import AVFoundation
 import QuartzCore
-import PlaybackContracts
 
 /// An Observation tracking boundary: timeline changes invalidate this region only.
 private struct PlayerTimelineRegion<Content: View>: View {
@@ -11,30 +10,120 @@ private struct PlayerTimelineRegion<Content: View>: View {
     var body: some View { content() }
 }
 
+private struct PlayerTimelinePress: UIGestureRecognizerRepresentable {
+    let onPress: (UIGestureRecognizer.State, CGFloat) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = 0
+        recognizer.allowableMovement = .greatestFiniteMagnitude
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        // Window coordinates stay stable while the progress bar scales under the finger.
+        onPress(recognizer.state, recognizer.location(in: recognizer.view?.window).x)
+    }
+}
+
 private enum PlayerPanel: String, Identifiable {
     case queue, gestures, danmaku, danmakuSearch, subtitles, synopsis, details, more
     var id: String { rawValue }
 }
 
+private struct PlayerVolumeGlyph: View {
+    let level: Double
+    let isMuted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var slash: Path {
+        Path { path in
+            path.move(to: CGPoint(x: 3, y: 2))
+            path.addLine(to: CGPoint(x: 24, y: 20))
+        }
+    }
+
+    var body: some View {
+        let slashProgress: CGFloat = isMuted ? 1 : 0
+        ZStack {
+            ZStack(alignment: .leading) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 14, height: 22)
+                    .offset(x: isMuted ? 5 : 0)
+
+                ForEach(0..<3) { index in
+                    let step = CGFloat(index)
+                    let isLit = level > Double(index) / 3
+                    let fadeOrder = isMuted ? 2 - index : index
+                    Path { path in
+                        let x = 15 + step * 4
+                        let halfHeight = 3 + step * 2.5
+                        path.move(to: CGPoint(x: x, y: 11 - halfHeight))
+                        path.addQuadCurve(to: CGPoint(x: x, y: 11 + halfHeight),
+                                          control: CGPoint(x: x + 3, y: 11))
+                    }
+                    .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .opacity(isLit ? 1 : 0.25)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isLit)
+                    .opacity(isMuted ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18).delay(Double(fadeOrder) * 0.035),
+                               value: isMuted)
+                }
+
+                slash.trim(from: 0, to: slashProgress)
+                    .stroke(style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .blendMode(.destinationOut)
+            }
+            .compositingGroup()
+
+            slash.trim(from: 0, to: slashProgress)
+                .stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        }
+        .frame(width: 27, height: 22)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isMuted)
+    }
+}
+
 struct PlayerScreen: View {
     @ObservedObject var session: PlaybackSession
     @StateObject private var volume = PlayerSystemVolume()
+    @StateObject private var airPlayAvailability = PlayerAirPlayAvailability()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Namespace private var playbackOptionsGlass
+    @AppStorage(PlaybackPreferences.alwaysShowsMoreControlsKey) private var alwaysShowsMoreControls = false
+    @AppStorage(PlaybackDiagnostics.controlTopPortraitSpacingKey) private var topPortraitSpacing = PlaybackDiagnostics.defaultControlTopPortraitSpacing
+    @AppStorage(PlaybackDiagnostics.controlTopLandscapeSpacingKey) private var topLandscapeSpacing = PlaybackDiagnostics.defaultControlTopLandscapeSpacing
+    @AppStorage(PlaybackDiagnostics.controlBottomPortraitSpacingKey) private var bottomPortraitSpacing = PlaybackDiagnostics.defaultControlBottomPortraitSpacing
+    @AppStorage(PlaybackDiagnostics.controlBottomLandscapeSpacingKey) private var bottomLandscapeSpacing = PlaybackDiagnostics.defaultControlBottomLandscapeSpacing
+    @AppStorage(PlaybackDiagnostics.controlScrimOpacityKey) private var storedControlScrimOpacity = PlaybackDiagnostics.defaultControlScrimOpacity
+    @AppStorage(PlaybackDiagnostics.controlGlassClearKey) private var controlGlassClear = false
     @State private var controlsVisible = false
+    @State private var moreControlsExpanded = false
+    @State private var isMoreControlsSwipe = false
     @State private var autoHideRevision = 0
     @State private var volumeExpanded = false
     @State private var volumeResetRevision = 0
+    @State private var showsSystemVolume = false
+    @State private var systemVolumeRevision = 0
     @State private var volumeDragStart: Float?
     @State private var menuPresented = false
-    @State private var scrubShowsControls = true
-    @State private var scrubPreviews = true
+    private enum ScrubSource { case timeline, surface }
+    private struct ScrubHandoff {
+        let id = UUID()
+        let frameMarker: Double?
+    }
+    @State private var scrubSource: ScrubSource?
+    @State private var scrubID: UUID?
+    @State private var scrubImage: UIImage?
+    @State private var scrubHandoff: ScrubHandoff?
     @State private var scrubTime: Double = 0
     @State private var scrubStart: Double = 0
-    @State private var isScrubbing = false
+    @State private var timelineDragOrigin: (x: CGFloat, width: CGFloat)?
     @State private var resumeAfterScrub = false
-    @State private var lastPreview = Date.distantPast
+    @State private var loadingIndicatorVisible = false
     @State private var panel: PlayerPanel?
     @State private var pendingPanel: PlayerPanel?
     @State private var pendingRotation: Bool?
@@ -57,60 +146,133 @@ struct PlayerScreen: View {
     @State private var showingNotice = false
     @State private var debugInfoVisible = false
 
+    private var isScrubbing: Bool { scrubID != nil }
+    private var showsMoreControls: Bool { alwaysShowsMoreControls || moreControlsExpanded }
+    private let bottomButtonSize: CGFloat = 44
+    private let bottomControlSpacing: CGFloat = 8
+    private func edgeSpacing(_ stored: Int) -> CGFloat {
+        CGFloat(min(max(stored, PlaybackDiagnostics.controlEdgeSpacingRange.lowerBound),
+                    PlaybackDiagnostics.controlEdgeSpacingRange.upperBound))
+    }
+    private func topEdgeSpacing(landscape: Bool, safeTop: CGFloat) -> CGFloat {
+        edgeSpacing(landscape ? topLandscapeSpacing : topPortraitSpacing) + (landscape ? 0 : safeTop)
+    }
+    private func bottomEdgeSpacing(landscape: Bool) -> CGFloat {
+        edgeSpacing(landscape ? bottomLandscapeSpacing : bottomPortraitSpacing)
+    }
+    private var controlGlass: Glass { controlGlassClear ? .clear : .regular }
+    private var controlScrimOpacity: Double {
+        let range = PlaybackDiagnostics.controlScrimOpacityRange
+        return Double(min(max(storedControlScrimOpacity, range.lowerBound), range.upperBound)) / 100
+    }
+    private var needsLoadingIndicator: Bool { (session.isLoading || session.isSeeking) && !isScrubbing }
+    private var showsTransportControls: Bool {
+        controlsVisible && !isScrubbing && session.errorMessage == nil && !session.isLoading
+    }
     private var canAutoHide: Bool {
         controlsVisible && session.isPlaying && !session.isLoading && !session.isSeeking
-            && !isScrubbing && !importingDanmaku && !volumeExpanded && volumeDragStart == nil && !menuPresented && panel == nil && !voiceOver && session.errorMessage == nil
+            && !isScrubbing && !isMoreControlsSwipe && !importingDanmaku && !volumeExpanded && !showsSystemVolume && volumeDragStart == nil && !menuPresented && panel == nil && !voiceOver && session.errorMessage == nil
     }
     private var screen: UIScreen? { session.videoView?.window?.windowScene?.screen }
-    private var showsOtherControls: Bool { controlsVisible && !isScrubbing }
+    private var canShowSystemVolume: Bool {
+        scenePhase != .background && session.isPresented && panel == nil && !importingDanmaku
+    }
+    private var needsSystemVolumePolling: Bool {
+        // Supplement volume notifications while the visible player may lack audio focus.
+        canShowSystemVolume && (!session.isPlaying || scenePhase == .inactive)
+    }
 
     var body: some View {
         observedPlayer
             .task { await session.monitorDownloadSpeed() }
+            .task(id: needsSystemVolumePolling) {
+                guard needsSystemVolumePolling else { return }
+                while !Task.isCancelled {
+                    volume.refreshSystemVolume()
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                }
+            }
             .task(id: hudRevision) { await dismissHUDWhenReady() }
             .task(id: autoHideRevision) { await autoHideControlsWhenReady() }
             .task(id: volumeResetRevision) { await resetVolumeWhenReady() }
+            .task(id: systemVolumeRevision) { await hideSystemVolumeWhenReady() }
+            .task(id: scrubID) { await updateScrubPreview() }
+            .task(id: needsLoadingIndicator) {
+                loadingIndicatorVisible = false
+                guard needsLoadingIndicator else { return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                if !Task.isCancelled && needsLoadingIndicator { loadingIndicatorVisible = true }
+            }
             .fileImporter(isPresented: $importingDanmaku, allowedContentTypes: [.xml], onCompletion: handleDanmakuImport)
     }
 
     private var observedPlayer: some View {
+        playerWithPlaybackObservers
+            .onChange(of: volume.value) { old, new in
+                if new > 0.001 && old != new && session.isMuted { session.unmute() }
+            }
+            .onReceive(volume.externalChanges) { _ in
+                guard canShowSystemVolume else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showsSystemVolume = true }
+                systemVolumeRevision += 1
+                autoHideRevision += 1
+            }
+            .onChange(of: volumeDragStart) { _, _ in
+                autoHideRevision += 1
+                if showsSystemVolume { systemVolumeRevision += 1 }
+            }
+            .onChange(of: voiceOver) { _, _ in revealControls() }
+            .onChange(of: alwaysShowsMoreControls) { _, _ in setMoreControlsExpanded(false) }
+            .onChange(of: panel) { _, _ in revealControls() }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase != .active else { return }
+                if phase == .background { showsSystemVolume = false }
+                finishScrubbing(commit: false)
+                clearScrubPreview()
+            }
+    }
+
+    private var playerWithPlaybackObservers: some View {
+        playerWithLifecycleObservers
+            .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
+            .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
+            .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
+            .onChange(of: session.errorMessage) { _, message in if message != nil { revealControls() } }
+            .onChange(of: session.playbackNotice) { _, message in if message != nil { showingNotice = true; revealControls() } }
+            .onChange(of: session.playbackTransitionNotice) { _, notice in
+                guard let notice else { return }
+                showHUD(notice.message, symbol: "arrow.triangle.2.circlepath", duration: 3)
+            }
+            .onChange(of: session.automaticSkipNotice) { _, notice in
+                guard let notice else { return }
+                showHUD(VesperLocalization.string(notice.kind == .intro ? "已跳过片头" : "已跳过片尾"),
+                        symbol: notice.kind == .intro ? "forward.fill" : "forward.end.fill")
+            }
+    }
+
+    private var playerWithLifecycleObservers: some View {
         presentedPlayer
         .onAppear {
             PlayerOrientationPolicy.update(true, scene: session.videoView?.window?.windowScene)
             session.playerDidAppear()
+            airPlayAvailability.start()
             brightnessScreen = screen
             originalBrightness = screen?.brightness
             scrubTime = session.currentTime
             setControlsVisible(voiceOver || session.errorMessage != nil)
         }
         .onDisappear {
-            if isScrubbing { finishScrubbing(commit: scrubPreviews) }
+            airPlayAvailability.stop()
+            finishScrubbing(commit: false)
+            clearScrubPreview()
             if let originalBrightness { brightnessScreen?.brightness = originalBrightness }
         }
         .onChange(of: session.currentItem?.id) { _, _ in
-            isScrubbing = false
+            resetScrubbing()
             scrubTime = 0
+            showsSystemVolume = false
             setControlsVisible(voiceOver)
         }
-        .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
-        .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
-        .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
-        .onChange(of: session.errorMessage) { _, message in if message != nil { revealControls() } }
-        .onChange(of: session.playbackNotice) { _, message in if message != nil { showingNotice = true; revealControls() } }
-        .onChange(of: session.playbackTransitionNotice) { _, notice in
-            guard let notice else { return }
-            showHUD(notice.message, symbol: "arrow.triangle.2.circlepath", duration: 3)
-        }
-        .onChange(of: session.automaticSkipNotice) { _, notice in
-            guard let notice else { return }
-            showHUD(VesperLocalization.string(notice.kind == .intro ? "已跳过片头" : "已跳过片尾"),
-                    symbol: notice.kind == .intro ? "forward.fill" : "forward.end.fill")
-        }
-        .onChange(of: volume.value) { old, new in if new > 0.001 && old != new && session.isMuted { session.unmute() } }
-        .onChange(of: volumeDragStart) { _, _ in autoHideRevision += 1 }
-        .onChange(of: voiceOver) { _, _ in revealControls() }
-        .onChange(of: panel) { _, _ in revealControls() }
-        .onChange(of: scenePhase) { _, phase in if phase != .active && isScrubbing { finishScrubbing(commit: scrubPreviews) } }
     }
 
     @MainActor private func autoHideControlsWhenReady() async {
@@ -129,20 +291,24 @@ struct PlayerScreen: View {
         withTransaction(transaction) { volumeExpanded = false; volumeDragStart = nil }
     }
 
+    @MainActor private func hideSystemVolumeWhenReady() async {
+        guard showsSystemVolume, volumeDragStart == nil else { return }
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        guard !Task.isCancelled, showsSystemVolume, volumeDragStart == nil else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showsSystemVolume = false }
+        autoHideRevision += 1
+    }
+
     private var presentedPlayer: some View {
-        // Read safe-area margins outside the edge-to-edge viewport. Video,
-        // transport and UIKit rotation now share the full-screen midpoint;
-        // only the peripheral controls are inset into the safe area.
+        // Read the status-bar and lateral insets outside the full-screen viewport.
         GeometryReader { safeGeometry in
             GeometryReader { geometry in
+            let landscape = geometry.size.width > geometry.size.height
+            let safeInsets = safeGeometry.safeAreaInsets
+            let topControlInset = topEdgeSpacing(landscape: landscape, safeTop: safeInsets.top)
             ZStack {
                 Color.black.ignoresSafeArea()
-                if let view = session.videoView {
-                    PlayerVideoSurface(videoView: view, videoSize: session.videoSize,
-                                       fillsScreen: session.fillsScreen, isActive: session.isPresented)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                }
+                videoLayers(viewportSize: geometry.size)
                 DanmakuOverlay(session: session, document: session.danmaku)
                     .id(ObjectIdentifier(session.danmaku))
                 if debugInfoVisible && !isScrubbing {
@@ -160,35 +326,22 @@ struct PlayerScreen: View {
                 }, panned: handlePan)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
-                LinearGradient(colors: [.black.opacity(0.6), .clear, .clear, .black.opacity(0.75)],
-                               startPoint: .top, endPoint: .bottom)
+                Color.black.opacity(controlScrimOpacity)
                     .ignoresSafeArea()
-                    .opacity(showsOtherControls ? 1 : 0)
+                    .opacity(controlsVisible && !isScrubbing ? 1 : 0)
                     .allowsHitTesting(false)
                 // Independent placement keeps the transport centered on the
                 // actual video, regardless of header/title/progress height.
-                transportControls
+                transportControls(landscape: landscape)
                     .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                    .opacity(showsOtherControls && session.errorMessage == nil && !session.isLoading ? 1 : 0)
-                    .allowsHitTesting(showsOtherControls && session.errorMessage == nil && !session.isLoading)
-                    .accessibilityHidden(!showsOtherControls || session.errorMessage != nil || session.isLoading)
-                VStack {
-                    topControls(availableWidth: max(0, geometry.size.width - safeGeometry.safeAreaInsets.leading - safeGeometry.safeAreaInsets.trailing - (geometry.size.width > geometry.size.height ? 24 : 40)), landscape: geometry.size.width > geometry.size.height)
-                        .opacity(showsOtherControls ? 1 : 0)
-                        .allowsHitTesting(showsOtherControls)
-                        .accessibilityHidden(!showsOtherControls)
-                    Spacer(minLength: 0)
-                    bottomControls(landscape: geometry.size.width > geometry.size.height)
-                }
-                .padding(.horizontal, geometry.size.width > geometry.size.height ? 12 : 20)
-                .padding(.vertical, 12)
-                .padding(safeGeometry.safeAreaInsets)
-                // Keep the Menu mounted while fading the controls, so a
-                // system menu never loses its presentation anchor mid-use.
-                .opacity(controlsVisible || isScrubbing ? 1 : 0)
-                .allowsHitTesting(controlsVisible)
-                .accessibilityHidden(!controlsVisible)
-                if (session.isLoading || session.isSeeking) && !isScrubbing {
+                    .opacity(showsTransportControls ? 1 : 0)
+                    .allowsHitTesting(showsTransportControls && !isScrubbing)
+                    .accessibilityHidden(!showsTransportControls || isScrubbing)
+                peripheralControls(landscape: landscape, viewportWidth: geometry.size.width,
+                                   safeInsets: safeInsets,
+                                   topInset: topControlInset,
+                                   bottomInset: bottomEdgeSpacing(landscape: landscape))
+                if needsLoadingIndicator && loadingIndicatorVisible {
                     VStack(spacing: 12) {
                         ProgressView().controlSize(.large).tint(.white)
                             .accessibilityLabel("正在加载")
@@ -198,7 +351,7 @@ struct PlayerScreen: View {
                     }
                     .allowsHitTesting(false)
                 }
-                if !hudText.isEmpty && !(isScrubbing && scrubShowsControls) {
+                if !hudText.isEmpty && scrubSource != .timeline {
                     VStack {
                         HStack(spacing: 8) {
                             Image(systemName: hudSymbol)
@@ -210,8 +363,8 @@ struct PlayerScreen: View {
                         .font(.caption.monospacedDigit())
                         .lineLimit(1)
                         .padding(.horizontal, 12).padding(.vertical, 6)
-                        .glassEffect(.regular, in: Capsule())
-                        .padding(.top, safeGeometry.safeAreaInsets.top + (controlsVisible ? 62 : 8))
+                        .glassEffect(controlGlass, in: Capsule())
+                        .padding(.top, controlsVisible ? topControlInset + 50 : safeInsets.top + 8)
                         Spacer()
                     }
                     .allowsHitTesting(false)
@@ -232,7 +385,7 @@ struct PlayerScreen: View {
         .background {
             PlayerInterfaceRefreshDriver(
                 isActive: scenePhase == .active && session.isPresented && panel == nil
-                    && (controlsVisible || menuPresented || showingNotice || regionsVisible || !hudText.isEmpty)
+                    && (controlsVisible || showsSystemVolume || menuPresented || showingNotice || regionsVisible || !hudText.isEmpty)
             )
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -276,7 +429,9 @@ struct PlayerScreen: View {
     }
 
     private func topControls(availableWidth: CGFloat, landscape: Bool) -> some View {
-        ZStack(alignment: .trailing) {
+        let showsButtons = controlsVisible && (landscape || !(volumeExpanded || showsSystemVolume))
+        let showsVolume = controlsVisible || showsSystemVolume
+        return ZStack(alignment: .trailing) {
             HStack(spacing: 10) {
                 glassButton("关闭", symbol: "xmark", iconSize: 19) { session.stop() }
                 HStack(spacing: 16) {
@@ -287,27 +442,48 @@ struct PlayerScreen: View {
                     .buttonStyle(.plain)
                     .disabled(!session.isPictureInPicturePossible)
                     .accessibilityLabel("画中画")
-                    PlayerAirPlayButton().frame(width: 44, height: 44).accessibilityLabel("投屏")
+                    PlayerAirPlayButton(isAvailable: airPlayAvailability.isAvailable)
+                        .frame(width: 44, height: 44)
+                        .accessibilityLabel("投屏")
                 }
-                .glassEffect(.regular.interactive(), in: Capsule())
+                .glassEffect(controlGlass.interactive(), in: Capsule())
                 Spacer(minLength: 0)
             }
-            .opacity(volumeExpanded && !landscape ? 0 : 1)
-            .allowsHitTesting(!volumeExpanded || landscape)
-            .accessibilityHidden(volumeExpanded && !landscape)
+            .opacity(showsButtons ? 1 : 0)
+            .allowsHitTesting(showsButtons)
+            .accessibilityHidden(!showsButtons)
             volumeControl(width: min(240, availableWidth), landscape: landscape)
+                .opacity(showsVolume ? 1 : 0)
+                .allowsHitTesting(showsVolume)
+                .accessibilityHidden(!showsVolume)
         }
         .frame(height: 44)
     }
 
+    private func peripheralControls(landscape: Bool, viewportWidth: CGFloat,
+                                    safeInsets: EdgeInsets, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        let horizontalPadding: CGFloat = landscape ? 12 : 20
+        let availableWidth = max(0, viewportWidth - safeInsets.leading - safeInsets.trailing - horizontalPadding * 2)
+        return VStack {
+            topControls(availableWidth: availableWidth, landscape: landscape)
+                .opacity(isScrubbing ? 0 : 1)
+                .allowsHitTesting(!isScrubbing)
+                .accessibilityHidden(isScrubbing)
+            Spacer(minLength: 0)
+            // Keep the Menu mounted so it never loses its presentation anchor.
+            bottomControls(landscape: landscape, availableWidth: availableWidth, bottomInset: bottomInset)
+                .opacity(controlsVisible ? 1 : 0)
+                .allowsHitTesting(controlsVisible)
+                .accessibilityHidden(!controlsVisible)
+        }
+        .padding(.leading, safeInsets.leading + horizontalPadding)
+        .padding(.trailing, safeInsets.trailing + horizontalPadding)
+        .padding(.top, topInset)
+        .padding(.bottom, bottomInset)
+    }
+
     private var audioIsMuted: Bool { session.isMuted || volume.value <= 0.001 }
     private var displayedVolume: Double { audioIsMuted ? 0 : Double(volume.value) }
-    private var volumeSymbol: String {
-        if audioIsMuted { return "speaker.slash.fill" }
-        if volume.value < 0.34 { return "speaker.wave.1.fill" }
-        if volume.value < 0.67 { return "speaker.wave.2.fill" }
-        return "speaker.wave.3.fill"
-    }
     private func toggleAudioMute() {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
             if audioIsMuted {
@@ -318,56 +494,66 @@ struct PlayerScreen: View {
     }
 
     private func volumeControl(width: CGFloat, landscape: Bool) -> some View {
-        let expanded = landscape || volumeExpanded
-        return ZStack(alignment: .trailing) {
-            GeometryReader { geometry in
-                let trackWidth = max(0, geometry.size.width - 72)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.2))
-                    Rectangle().fill(.white)
-                        .frame(width: trackWidth * CGFloat(displayedVolume))
-                }
-                .frame(width: trackWidth, height: 8).clipShape(Capsule())
-                .offset(x: 16)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: audioIsMuted)
+        let expanded = landscape || volumeExpanded || showsSystemVolume
+        return Color.clear
+            .frame(width: expanded ? max(44, width) : 44, height: 44)
+            .overlay(alignment: .trailing) {
+                Capsule().fill(.white.opacity(0.2))
+                    .overlay {
+                        Rectangle().fill(.white)
+                            .scaleEffect(x: CGFloat(displayedVolume), y: 1, anchor: .leading)
+                            .animation(reduceMotion || volumeDragStart != nil ? nil : .easeOut(duration: 0.18),
+                                       value: displayedVolume)
+                    }
+                    .clipShape(Capsule())
+                    .frame(width: max(0, width - 72), height: 8)
+                    .padding(.trailing, 56)
+                    .opacity(expanded ? 1 : 0)
             }
-            .frame(height: 8)
-            .opacity(expanded ? 1 : 0)
-            .clipped()
+            .clipShape(Capsule())
             .allowsHitTesting(false)
-            Image(systemName: volumeSymbol)
-                .font(.system(size: 17, weight: .medium))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 44, height: 44)
-                .allowsHitTesting(false)
-            PlayerVolumeTouchSurface(expanded: expanded, tapped: { onIcon in
-                revealControls()
-                if !expanded { volumeExpanded = true }
-                else if onIcon { toggleAudioMute() }
-                else if !landscape { volumeExpanded = false }
-            }, dragged: { translation, phase in
-                guard expanded else { return }
-                if phase == .began {
-                    volumeDragStart = volume.value
-                }
-                guard let start = volumeDragStart else { return }
-                session.unmute()
-                volume.set(start + Float(translation / max(width - 32, 1)))
-                if phase == .ended || phase == .cancelled || phase == .failed {
-                    volumeDragStart = nil
-                    volume.finishAdjustment(origin: "capsule")
-                }
-            })
-        }
-        .frame(width: expanded ? width : 44, height: 44)
-        .clipShape(Capsule())
-        .glassEffect(.regular.interactive(), in: Capsule())
+            .glassEffect(controlGlass.interactive(), in: Capsule())
+            .overlay(alignment: .trailing) {
+                PlayerVolumeGlyph(level: Double(volume.value), isMuted: audioIsMuted)
+                    .frame(width: 44, height: 44)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                PlayerVolumeTouchSurface(expanded: expanded, tapped: { onIcon in
+                    if showsSystemVolume {
+                        if onIcon { toggleAudioMute() }
+                        systemVolumeRevision += 1
+                        return
+                    }
+                    revealControls()
+                    if !expanded { volumeExpanded = true }
+                    else if onIcon { toggleAudioMute() }
+                    else if !landscape { volumeExpanded = false }
+                }, dragged: { translation, phase in
+                    guard expanded else { return }
+                    if phase == .began {
+                        volumeDragStart = volume.value
+                    }
+                    guard let start = volumeDragStart else { return }
+                    session.unmute()
+                    volume.set(start + Float(translation / max(width - 32, 1)))
+                    if phase == .ended || phase == .cancelled || phase == .failed {
+                        volumeDragStart = nil
+                        volume.finishAdjustment(origin: "capsule")
+                    }
+                })
+            }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: expanded)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("音量")
         .accessibilityValue(Text(verbatim: String(format: "%d%%", Int(displayedVolume * 100))))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
+            if showsSystemVolume {
+                toggleAudioMute()
+                systemVolumeRevision += 1
+                return
+            }
             revealControls()
             if landscape { toggleAudioMute() } else { volumeExpanded.toggle() }
         }
@@ -378,24 +564,24 @@ struct PlayerScreen: View {
         }
     }
 
-    private var transportControls: some View {
-        HStack(spacing: 32) {
-            glassButton("快退", symbol: skipSymbol(backward: true), size: 60) {
-                session.seek(to: session.currentTime - PlayerGesturePreferences.skipInterval)
+    private func transportControls(landscape: Bool) -> some View {
+        HStack(spacing: landscape ? 64 : 32) {
+            glassButton("快退", symbol: skipSymbol(backward: true), size: 60, iconSize: 27) {
+                session.seekManually(to: session.currentTime - PlayerGesturePreferences.skipInterval)
             }.disabled(!session.canSeek)
             glassButton(session.isPlaying ? "暂停" : "播放",
-                        symbol: session.isPlaying ? "pause.fill" : "play.fill", size: 88) {
+                        symbol: session.isPlaying ? "pause.fill" : "play.fill", size: 88, iconSize: 38) {
                 session.togglePlayback()
             }.disabled(!session.canControl)
-            glassButton("快进", symbol: skipSymbol(backward: false), size: 60) {
-                session.seek(to: session.currentTime + PlayerGesturePreferences.skipInterval)
+            glassButton("快进", symbol: skipSymbol(backward: false), size: 60, iconSize: 27) {
+                session.seekManually(to: session.currentTime + PlayerGesturePreferences.skipInterval)
             }.disabled(!session.canSeek)
         }
         .fixedSize()
     }
 
-    private func bottomControls(landscape: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func bottomControls(landscape: Bool, availableWidth: CGFloat, bottomInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: bottomControlSpacing) {
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     if let subtitle = session.playbackSubtitle, !subtitle.isEmpty {
@@ -406,31 +592,62 @@ struct PlayerScreen: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if landscape { expandedPlaybackOptions }
-                else { playbackOptionsMenu }
+                playbackOptions(expanded: landscape && !showsMoreControls)
             }
-            .opacity(showsOtherControls ? 1 : 0)
-            .allowsHitTesting(showsOtherControls)
-            .accessibilityHidden(!showsOtherControls)
+            .opacity(isScrubbing ? 0 : 1)
+            .allowsHitTesting(!isScrubbing)
+            .accessibilityHidden(isScrubbing)
             progressRow
-                .padding(.horizontal, 12)
-                .background {
-                    Color.clear
-                        .frame(height: 56.0 * 2 / 3)
-                        .glassEffect(.regular, in: Capsule())
-                        .allowsHitTesting(false)
-                }
-                .scaleEffect(isScrubbing ? 1.06 : 1)
-            bottomActions(landscape: landscape)
-                .opacity(showsOtherControls ? 1 : 0)
-                .allowsHitTesting(showsOtherControls)
-                .accessibilityHidden(!showsOtherControls)
+                .scaleEffect(scrubSource == .timeline ? 1.06 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: scrubSource)
+            bottomActions(landscape: landscape, availableWidth: availableWidth)
+                .offset(y: showsMoreControls ? 0 : bottomInset)
+                .allowsHitTesting(showsMoreControls && !isScrubbing)
+                .accessibilityHidden(!showsMoreControls || isScrubbing)
         }
-        .animation(.easeInOut(duration: 0.18), value: isScrubbing)
+        // Keep the row mounted; translate the timeline by the space the row occupied.
+        .offset(y: showsMoreControls ? 0 : bottomButtonSize + bottomControlSpacing)
     }
 
     private var progressRow: some View {
-        PlayerTimelineRegion { progressRowContent }
+        PlayerTimelineRegion {
+            GeometryReader { geometry in
+                progressRowContent
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        Color.clear
+                            .glassEffect(controlGlass, in: Capsule())
+                            .allowsHitTesting(false)
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(PlayerTimelinePress { phase, x in
+                        switch phase {
+                        case .began:
+                            beginScrubbing(.timeline)
+                            if scrubSource == .timeline {
+                                timelineDragOrigin = (x, max(geometry.size.width, 1))
+                            }
+                        case .changed, .ended:
+                            guard let origin = timelineDragOrigin, scrubSource == .timeline else { return }
+                            let distance = x - origin.x
+                            updateScrubbing(scrubStart + Double(distance / origin.width) * session.duration)
+                            if phase == .ended { finishScrubbing(commit: scrubTime != scrubStart) }
+                        case .cancelled, .failed:
+                            if scrubSource == .timeline { finishScrubbing(commit: false) }
+                        default: break
+                        }
+                    })
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue(timeLabel(isScrubbing ? scrubTime : session.currentTime))
+            .accessibilityAdjustableAction { direction in
+                session.seekManually(to: session.currentTime + (direction == .increment ? PlayerGesturePreferences.skipInterval : -PlayerGesturePreferences.skipInterval))
+                revealControls()
+            }
+        }
+        .frame(height: 44)
     }
 
     private var progressRowContent: some View {
@@ -444,7 +661,6 @@ struct PlayerScreen: View {
                 .frame(minWidth: 40, alignment: .trailing)
         }
         .font(.caption.monospacedDigit())
-        .animation(.easeInOut(duration: 0.18), value: isScrubbing)
     }
 
     private var progressBar: some View {
@@ -468,35 +684,35 @@ struct PlayerScreen: View {
                     }
             }
             .frame(height: 44)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    guard session.canSeek else { return }
-                    if !isScrubbing { beginScrubbing() }
-                    updateScrubbing(scrubStart + Double(value.translation.width / max(geometry.size.width, 1)) * session.duration)
-                }
-                .onEnded { value in
-                    guard isScrubbing else { return }
-                    updateScrubbing(scrubStart + Double(value.translation.width / max(geometry.size.width, 1)) * session.duration)
-                    finishScrubbing()
-                })
         }
         .frame(height: 44)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("播放进度")
-        .accessibilityValue(timeLabel(isScrubbing ? scrubTime : session.currentTime))
-        .accessibilityAdjustableAction { direction in
-            session.seek(to: session.currentTime + (direction == .increment ? PlayerGesturePreferences.skipInterval : -PlayerGesturePreferences.skipInterval))
-            revealControls()
-        }
     }
 
-    private var playbackOptionsMenu: some View {
-        PlayerMenuButton(symbol: "ellipsis", accessibilityTitle: VesperLocalization.string("播放选项"),
-                         makeMenu: { UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu()]) },
-                         visibilityChanged: menuVisibilityChanged)
-            .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: Circle())
+    private func playbackOptions(expanded: Bool) -> some View {
+        GlassEffectContainer(spacing: 16) {
+            HStack(spacing: 16) {
+                if expanded {
+                    HStack(spacing: 16) {
+                        playbackOptionButton("播放速度", symbol: "speedometer", menu: speedMenu)
+                        playbackOptionButton("音频", symbol: "waveform", menu: audioMenu)
+                        playbackOptionButton("字幕", symbol: "captions.bubble", menu: subtitleMenu)
+                    }
+                    .glassEffect(controlGlass.interactive(), in: Capsule())
+                    .glassEffectID("player-options-origin", in: playbackOptionsGlass)
+                    .glassEffectTransition(.matchedGeometry)
+                }
+                playbackOptionButton("播放选项", symbol: "ellipsis") {
+                    if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu()]) }
+                    return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu()])
+                }
+                .transaction { transaction in transaction.animation = nil }
+                .glassEffect(controlGlass.interactive(), in: Circle())
+                .glassEffectID(expanded ? "player-options-menu" : "player-options-origin", in: playbackOptionsGlass)
+                .glassEffectTransition(.matchedGeometry)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: expanded)
     }
 
     private func danmakuMenu() -> UIMenu {
@@ -586,23 +802,10 @@ struct PlayerScreen: View {
         return UIMenu(title: VesperLocalization.string("音频"), image: UIImage(systemName: "waveform"), children: actions)
     }
 
-    private var expandedPlaybackOptions: some View {
-        HStack(spacing: 16) {
-            landscapeMenu("播放速度", symbol: "speedometer", menu: speedMenu)
-            landscapeMenu("音频", symbol: "waveform", menu: audioMenu)
-            landscapeMenu("字幕", symbol: "captions.bubble", menu: subtitleMenu)
-            landscapeMenu("播放选项", symbol: "ellipsis", menu: { UIMenu(children: [danmakuMenu(), introOutroMenu()]) })
-        }
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("播放选项")
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
     private var diagnosticOverlay: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             VStack(alignment: .leading, spacing: 5) {
-                Text("\(VesperLocalization.string("播放调试信息")) · \(session.diagnosticEngineTitle)")
+                Text("播放调试信息")
                     .font(.caption.weight(.semibold))
                 let metrics = session.diagnosticMetrics
                 if metrics.isEmpty {
@@ -629,46 +832,38 @@ struct PlayerScreen: View {
         }
     }
 
-    private func bottomActions(landscape: Bool) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 12) {
-                compactAction("视频简介", symbol: "text.book.closed") { requestPanel(.synopsis) }
-                compactAction("详细信息", symbol: "info.circle") { requestPanel(.details) }
+    private func bottomActions(landscape: Bool, availableWidth: CGFloat) -> some View {
+        let spacing = max(0, min(12, (availableWidth - 6 * bottomButtonSize) / 5))
+        return HStack(spacing: 0) {
+            HStack(spacing: spacing) {
+                bottomAction("详细信息", symbol: "info.circle") { requestPanel(.details) }
                     .disabled(!session.canShowMediaDetails)
+                bottomAction("显示调试信息", symbol: "ladybug") { debugInfoVisible.toggle() }
             }
-            .glassEffect(.regular.interactive(), in: Capsule())
-            PlayerActionButton(title: VesperLocalization.string("显示调试信息"), symbol: "ladybug", pointSize: 14) {
-                revealControls()
-                debugInfoVisible.toggle()
+            .glassEffect(controlGlass.interactive(), in: Capsule())
+            Spacer(minLength: spacing)
+            HStack(spacing: spacing) {
+                HStack(spacing: spacing) {
+                    bottomAction(landscape ? "竖屏" : "横屏", symbol: "rotate.right") { requestRotation(!landscape) }
+                    bottomAction(session.fillsScreen ? "完整显示" : "填满屏幕", symbol: "aspectratio") { session.toggleFill() }
+                    bottomAction("播放列表", symbol: "list.bullet") { requestPanel(.queue) }
+                        .disabled(session.queue.isEmpty)
+                }
+                .glassEffect(controlGlass.interactive(), in: Capsule())
+                PlayerMenuButton(symbol: "gearshape", accessibilityTitle: VesperLocalization.string("更多设置"), makeMenu: moreSettingsMenu, visibilityChanged: menuVisibilityChanged)
+                    .frame(width: bottomButtonSize, height: bottomButtonSize)
+                    .glassEffect(controlGlass.interactive(), in: Circle())
             }
-            .frame(width: 36, height: 36)
-            .glassEffect(.regular.interactive(), in: Circle())
-            Spacer(minLength: 0)
-            HStack(spacing: 12) {
-                compactAction(landscape ? "竖屏" : "横屏", symbol: "rotate.right") { requestRotation(!landscape) }
-                compactAction(session.fillsScreen ? "完整显示" : "填满屏幕", symbol: "aspectratio") { session.toggleFill() }
-                compactAction("播放列表", symbol: "list.bullet") { requestPanel(.queue) }
-                    .disabled(session.queue.isEmpty)
-            }
-            .glassEffect(.regular.interactive(), in: Capsule())
-            PlayerMenuButton(symbol: "gearshape", pointSize: 14, accessibilityTitle: VesperLocalization.string("更多设置"), makeMenu: moreSettingsMenu, visibilityChanged: menuVisibilityChanged)
-                .frame(width: 36, height: 36)
-                .glassEffect(.regular.interactive(), in: Circle())
         }
     }
 
-    private func compactAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        PlayerActionButton(title: VesperLocalization.string(title), symbol: symbol, pointSize: 14) { revealControls(); action() }
-            .frame(width: 36, height: 36)
-    }
-
-    private func landscapeMenu(_ title: String, symbol: String, menu: @escaping () -> UIMenu) -> some View {
-        PlayerMenuButton(symbol: symbol, accessibilityTitle: VesperLocalization.string(title), makeMenu: menu, visibilityChanged: menuVisibilityChanged)
-            .frame(width: 44, height: 44)
-    }
-
-    private func actionButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func bottomAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         PlayerActionButton(title: VesperLocalization.string(title), symbol: symbol) { revealControls(); action() }
+            .frame(width: bottomButtonSize, height: bottomButtonSize)
+    }
+
+    private func playbackOptionButton(_ title: String, symbol: String, menu: @escaping () -> UIMenu) -> some View {
+        PlayerMenuButton(symbol: symbol, accessibilityTitle: VesperLocalization.string(title), makeMenu: menu, visibilityChanged: menuVisibilityChanged)
             .frame(width: 44, height: 44)
     }
 
@@ -679,13 +874,8 @@ struct PlayerScreen: View {
                     session.setCurrentDecoder(decoder)
                 }
             })
-        let engineMenu = UIMenu(title: session.currentEngine.title,
-                               image: UIImage(systemName: "play.rectangle"), children:
-            PlaybackEngine.allCases.map { engine in
-                UIAction(title: engine.title, state: engine == session.currentEngine ? .on : .off) { _ in session.setCurrentEngine(engine) }
-            })
         return UIMenu(children: [
-            UIMenu(options: .displayInline, children: [engineMenu, decoding]),
+            UIMenu(options: .displayInline, children: [decoding]),
             UIMenu(options: .displayInline, children: [
                 menuAction(VesperLocalization.string("弹幕设置"), symbol: "text.bubble") { requestPanel(.danmaku) },
                 menuAction(VesperLocalization.string("字幕设置"), symbol: "textformat.size") { requestPanel(.subtitles) },
@@ -753,7 +943,7 @@ struct PlayerScreen: View {
                 .frame(width: size, height: size).contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(controlGlass.interactive(), in: Circle())
         .accessibilityLabel(Text(title))
     }
 
@@ -774,8 +964,8 @@ struct PlayerScreen: View {
                 case .more:
                     SettingsPage {
                         SettingsSection {
-                            SettingsPicker("播放内核", selection: Binding(get: { session.currentEngine }, set: { session.setCurrentEngine($0) })) {
-                                ForEach(PlaybackEngine.allCases) { engine in Text(verbatim: engine.title).tag(engine) }
+                            SettingsPicker("优先解码方式", selection: Binding(get: { session.currentDecoder }, set: { session.setCurrentDecoder($0) })) {
+                                ForEach(PlaybackDecoder.allCases) { decoder in Text(LocalizedStringKey(decoder.title)).tag(decoder) }
                             }
                         }
                         SettingsSection {
@@ -819,41 +1009,110 @@ struct PlayerScreen: View {
         }
     }
 
-    private func beginScrubbing(showControls: Bool = true, previews: Bool = true) {
-        guard session.canSeek else { return }
-        scrubShowsControls = showControls
-        scrubPreviews = previews
+    @ViewBuilder
+    private func videoLayers(viewportSize: CGSize) -> some View {
+        if let view = session.videoView {
+            PlayerVideoSurface(videoView: view, videoSize: session.videoSize,
+                               fillsScreen: session.fillsScreen, isActive: session.isPresented)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        if let scrubImage {
+            let rect = VideoViewportLayout.contentRect(sourceSize: session.videoSize ?? scrubImage.size,
+                viewport: CGRect(origin: .zero, size: viewportSize), fillsScreen: session.fillsScreen)
+            Image(uiImage: scrubImage)
+                .resizable()
+                .aspectRatio(contentMode: session.fillsScreen ? .fill : .fit)
+                .frame(width: rect.width, height: rect.height)
+                .background(.black)
+                .clipped()
+                .frame(width: viewportSize.width, height: viewportSize.height)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .task(id: scrubHandoff?.id) { await waitForScrubHandoff() }
+        }
+    }
+
+    private func beginScrubbing(_ source: ScrubSource) {
+        guard session.canSeek, !isScrubbing else { return }
+        clearScrubPreview()
         resumeAfterScrub = session.isPlaying
         scrubStart = session.currentTime
         scrubTime = scrubStart
-        isScrubbing = true
-        lastPreview = .distantPast
-        if scrubPreviews { session.pause() }
-        if showControls { revealControls() }
+        scrubSource = source
+        scrubID = UUID()
+        if resumeAfterScrub { session.pauseForScrubbing() }
+        autoHideRevision += 1
     }
     private func updateScrubbing(_ target: Double) {
         scrubTime = min(session.duration, max(0, target))
-        let interval = session.currentEngine == .vlc ? 0.35 : 0.15
-        if scrubPreviews && Date().timeIntervalSince(lastPreview) >= interval {
-            lastPreview = Date()
-            session.seek(to: scrubTime, resume: false, preview: true)
+    }
+    private func updateScrubPreview() async {
+        guard let id = scrubID else { return }
+        var lastTarget: Double?
+        var deferredInitialPreview = false
+        while !Task.isCancelled && scrubID == id {
+            let target = scrubTime
+            if target != scrubStart, lastTarget != target {
+                if !deferredInitialPreview {
+                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                    guard !Task.isCancelled, scrubID == id else { return }
+                    deferredInitialPreview = true
+                    continue
+                }
+                lastTarget = target
+                let image = await session.scrubPreview(at: target)
+                guard !Task.isCancelled, scrubID == id else { return }
+                if scrubTime == target, let image { scrubImage = image }
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
     }
+    private func waitForScrubHandoff() async {
+        guard let handoff = scrubHandoff else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        let unreportedFrameGrace = clock.now.advanced(by: .milliseconds(150))
+        while !Task.isCancelled, scrubHandoff?.id == handoff.id, clock.now < deadline {
+            if !session.isSeeking {
+                let marker = session.renderedFrameMarker
+                if let initial = handoff.frameMarker, let marker {
+                    if !session.isLoading && marker != initial { break }
+                } else if !session.isLoading, clock.now >= unreportedFrameGrace { break }
+            }
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+        }
+        if !Task.isCancelled, scrubHandoff?.id == handoff.id { clearScrubPreview() }
+    }
+    private func clearScrubPreview() {
+        scrubHandoff = nil
+        scrubImage = nil
+    }
+    private func resetScrubbing(keepPreview: Bool = false) {
+        scrubID = nil
+        scrubSource = nil
+        timelineDragOrigin = nil
+        if !keepPreview { clearScrubPreview() }
+        autoHideRevision += 1
+    }
     private func finishScrubbing(commit: Bool = true) {
-        let target = commit ? scrubTime : scrubStart
-        isScrubbing = false
-        if commit || scrubPreviews { session.seek(to: target, resume: resumeAfterScrub) }
-        if scrubShowsControls { revealControls() }
-        else { autoHideRevision += 1 }
+        guard isScrubbing else { return }
+        let shouldSeek = commit && session.canSeek
+        let keepPreview = shouldSeek && scrubImage != nil
+        if keepPreview { scrubHandoff = ScrubHandoff(frameMarker: session.renderedFrameMarker) }
+        resetScrubbing(keepPreview: keepPreview)
+        if shouldSeek {
+            session.seekManually(to: scrubTime, resume: resumeAfterScrub)
+        } else if resumeAfterScrub {
+            session.resumeAfterCancelledScrub()
+        }
     }
 
     private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
         guard !menuPresented, panel == nil else { return }
         if regionsVisible { regionsVisible = false; return }
         if controlsVisible {
-            // The visible overlay only accepts its buttons and a one-finger
-            // background tap to hide. Playback/brightness/volume gestures are
-            // reserved for the unobstructed video.
+            // The visible overlay keeps playback gestures off the video surface.
             if !double && fingers == 1 { setControlsVisible(false) }
             return
         }
@@ -892,13 +1151,16 @@ struct PlayerScreen: View {
 
     private func performGestureAction(_ action: PlayerGestureAction) {
         if action != .none && action != .controls && ![.backward, .forward, .brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .speedUp, .speedDown].contains(action) {
-            let message: String
             switch action {
-            case .playback: message = VesperLocalization.string(session.isPlaying ? "暂停" : "播放")
-            case .mute: message = VesperLocalization.string(audioIsMuted ? "取消静音" : "静音")
-            default: message = VesperLocalization.string(action.rawValue == "controls" ? "显隐控制层" : gestureActionLabel(action))
+            case .playback, .play, .pause:
+                let pauses = action == .pause || (action == .playback && session.isPlaying)
+                showHUD(VesperLocalization.string(pauses ? "暂停" : "播放"),
+                        symbol: pauses ? "pause.fill" : "play.fill")
+            case .mute:
+                showHUD(VesperLocalization.string(audioIsMuted ? "取消静音" : "静音"), symbol: "checkmark")
+            default:
+                showHUD(VesperLocalization.string(gestureActionLabel(action)), symbol: "checkmark")
             }
-            showHUD(message, symbol: "checkmark")
         }
         switch action {
         case .none: break
@@ -910,7 +1172,7 @@ struct PlayerScreen: View {
             guard session.canSeek else { return }
             let start = session.currentTime
             let target = min(session.duration, max(0, start + PlayerGesturePreferences.skipInterval * (action == .backward ? -1 : 1)))
-            session.seek(to: target); showSeekHUD(from: start, to: target)
+            session.seekManually(to: target); showSeekHUD(from: start, to: target)
         case .brightnessUp, .brightnessDown:
             if originalBrightness == nil { brightnessScreen = screen; originalBrightness = screen?.brightness }
             let value = min(1, max(0, Double(screen?.brightness ?? 0.5) + (action == .brightnessUp ? 0.1 : -0.1)))
@@ -949,6 +1211,13 @@ struct PlayerScreen: View {
     private func handlePan(_ region: PlayerGestureRegion, _ fingers: Int, _ kind: PlayerGestureKind,
                            _ delta: CGFloat, _ phase: UIGestureRecognizer.State) {
         if phase == .began {
+            isMoreControlsSwipe = controlsVisible && !alwaysShowsMoreControls && !regionsVisible
+                && !menuPresented && panel == nil && !isScrubbing && fingers == 1
+                && (kind == .up || kind == .down)
+            if isMoreControlsSwipe {
+                autoHideRevision += 1
+                return
+            }
             guard !regionsVisible, !controlsVisible, !menuPresented, panel == nil else { gestureAction = .none; return }
             activeRegionCount = PlayerGesturePreferences.count(for: kind, fingers: fingers)
             gestureAction = PlayerGesturePreferences.action(kind, region, fingers)
@@ -958,9 +1227,17 @@ struct PlayerScreen: View {
                 if originalBrightness == nil { brightnessScreen = screen; originalBrightness = screen?.brightness }
                 gestureStart = Double(screen?.brightness ?? 0.5)
             case .volumeUp, .volumeDown: gestureStart = Double(volume.value)
-            case .backward, .forward: beginScrubbing(showControls: false, previews: false)
+            case .backward, .forward: beginScrubbing(.surface)
             default: break
             }
+        }
+        if isMoreControlsSwipe {
+            if [.ended, .cancelled, .failed].contains(phase) {
+                isMoreControlsSwipe = false
+                if phase == .ended && delta > 0 { setMoreControlsExpanded(kind == .up) }
+                else { autoHideRevision += 1 }
+            }
+            return
         }
         let amount = Double(delta)
         switch gestureAction {
@@ -973,11 +1250,10 @@ struct PlayerScreen: View {
             session.unmute(); volume.set(Float(value))
             showHUD(String(format: VesperLocalization.string("音量 %d%%"), Int(value * 100)), symbol: "speaker.wave.2.fill")
         case .backward, .forward:
-            if isScrubbing {
-                // Half a gesture surface seeks five minutes; the destination
-                // is clamped by updateScrubbing, not by reducing sensitivity.
+            if scrubSource == .surface {
+                // A full-width swipe seeks 2.5 minutes; the destination clamps at media bounds.
                 // Double-tap skip duration remains a separate preference.
-                let seekSpan: Double = 600
+                let seekSpan: Double = 150
                 updateScrubbing(scrubStart + amount * seekSpan * (gestureAction == .backward ? -1 : 1))
                 showSeekHUD(from: scrubStart, to: scrubTime)
             }
@@ -985,7 +1261,7 @@ struct PlayerScreen: View {
         }
         if [.ended, .cancelled, .failed].contains(phase) {
             if [.volumeUp, .volumeDown].contains(gestureAction) { volume.finishAdjustment(origin: "gesture") }
-            if (gestureAction == .backward || gestureAction == .forward) && isScrubbing { finishScrubbing(commit: phase == .ended) }
+            if (gestureAction == .backward || gestureAction == .forward) && scrubSource == .surface { finishScrubbing(commit: phase == .ended) }
             else if phase == .ended && ![.brightnessUp, .brightnessDown, .volumeUp, .volumeDown].contains(gestureAction) {
                 performGestureAction(gestureAction)
             }
@@ -1059,11 +1335,23 @@ struct PlayerScreen: View {
         return CGFloat(min(1, max(0, time / session.duration)))
     }
     private func revealControls() { setControlsVisible(true) }
+    private func setMoreControlsExpanded(_ expanded: Bool) {
+        autoHideRevision += 1
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+            moreControlsExpanded = expanded
+        }
+    }
     private func setControlsVisible(_ visible: Bool) {
         autoHideRevision += 1
         volumeResetRevision += 1
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { controlsVisible = visible }
-        if !visible { volumeDragStart = nil }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            controlsVisible = visible
+            if !visible { moreControlsExpanded = false }
+        }
+        if !visible {
+            volumeDragStart = nil
+            isMoreControlsSwipe = false
+        }
     }
     private func rotate(landscape: Bool) {
         guard let scene = session.videoView?.window?.windowScene else { return }
@@ -1136,7 +1424,7 @@ private struct PlayerMediaInfoView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .navigationTitle(showsDetails ? "详细信息" : "视频简介")
         .toolbarTitleDisplayMode(.inline)
-        .task(id: "\(session.currentItem?.id.localID ?? "")|\(session.currentEngine.rawValue)|\(session.currentDecoder.rawValue)") {
+        .task(id: "\(session.currentItem?.id.localID ?? "")|\(session.currentDecoder.rawValue)") {
             loading = true
             details = nil
             let result = await session.mediaDetails(showsDetails: showsDetails)
@@ -1279,8 +1567,8 @@ final class PlayerVideoSurfaceController: UIViewController {
         stopRotationSynchronization()
         let revision = rotationRevision
         rotationFrames = frames
-        // Both engines disable implicit actions when laying out their video
-        // layers. UIKit animates the hosting view, but those layers otherwise
+        // Aether disables implicit actions when laying out its video layers.
+        // UIKit animates the hosting view, but those layers otherwise
         // jump straight to the final bounds/position, moving the visible video
         // centre mid-rotation. Supply only the missing geometry animation,
         // using the same transition coordinator and retaining live playback.

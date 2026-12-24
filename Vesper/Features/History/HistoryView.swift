@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct HistoryView: View {
     @EnvironmentObject private var library: SourceLibrary
@@ -100,16 +101,51 @@ private struct HistoryMediaCard: View {
 
     private var item: MediaItem { resolvedItem ?? entry.item }
 
+    private var artworkRequest: MediaGridCardArtworkRequest {
+        let artworkItem = posterItem ?? item
+        let waitsForArtworkIdentity = source.kind == .emby && posterItem == nil
+        return MediaGridCardArtworkRequest(
+            identity: "\(AppCacheStore.scope(for: source))|\(entry.mediaID.localID)|\(posterItem?.id.localID ?? "pending")",
+            load: {
+                guard !waitsForArtworkIdentity else { return nil }
+                return await MediaThumbnailLoader.shared.load(artworkItem, source: source,
+                                                              aspectRatio: 2.0 / 3.0,
+                                                              imageOrientation: .portrait)
+            }
+        )
+    }
+
     var body: some View {
         Button {
             if source.kind == .emby { openDetail(item) }
             else { playback.play(item, in: source, queue: queue) }
         } label: {
-            MediaThumbnail(source: source, item: posterItem ?? item, playback: playback, historyEntry: entry,
-                           imageOrientation: .portrait,
-                           artworkIsPrepared: source.kind == .emby && posterItem == nil,
-                           usesMediaCardBackdrop: false)
-                .frame(width: 132, height: 198)
+            MediaGridCard(
+                artworkRequest: artworkRequest,
+                showsStatusInfo: true,
+                style: MediaGridCardStyle(
+                    cardWidth: 132,
+                    cardHeight: 198,
+                    imageAspectRatio: 2.0 / 3.0,
+                    fixedImageHeight: 198,
+                    imageCornerRadius: 12,
+                    artworkTreatment: .recentArtwork,
+                    showsStatusBackground: false,
+                    showsTitle: false,
+                    showsMetadata: false
+                ),
+                placeholder: { _ in Rectangle().fill(.regularMaterial) },
+                statusInfo: {
+                    MediaPlaybackStatus(position: entry.position, duration: entry.duration,
+                                        played: entry.isFullyWatched)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.82))
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .bottomLeading)
+                },
+                title: { EmptyView() }
+            )
                 .mediaArtworkBorder()
         }
         .contentShape(Rectangle())
@@ -127,13 +163,7 @@ private struct HistoryMediaCard: View {
     private func loadArtworkIdentity() async {
         guard source.kind == .emby else { return }
         let cacheKey = "history-artwork|\(AppCacheStore.scope(for: source))|\(entry.mediaID.localID)"
-        let ignoresCache = ImageCacheDebugSettings.ignoresLocalCache
-        let (cachedData, generation): (Data?, UUID)
-        if ignoresCache {
-            (cachedData, generation) = await AppCacheStore.shared.image(key: cacheKey, ignoringLocalCache: true)
-        } else {
-            (cachedData, generation) = await AppCacheStore.shared.imageMetadata(key: cacheKey)
-        }
+        let (cachedData, generation) = await AppCacheStore.shared.imageMetadata(key: cacheKey)
         let cached = cachedData.flatMap { try? JSONDecoder().decode(HistoryArtworkCacheEntry.self, from: $0) }
         if let cached {
             resolvedItem = cached.item
@@ -173,7 +203,7 @@ private struct HistoryMediaCard: View {
             resolvedItem = value.item
             posterItem = value.posterItem
             previewTitle = value.previewTitle
-            if !ignoresCache, let data = try? JSONEncoder().encode(value) {
+            if let data = try? JSONEncoder().encode(value) {
                 await AppCacheStore.shared.saveImageMetadata(data, key: cacheKey, generation: generation)
             }
         } catch {

@@ -305,10 +305,7 @@ struct EmbyAPIClient: Sendable {
         return headers
     }
 
-    /// Media URLs carry the Emby token. Keep API identity headers out of native
-    /// players that cannot inject arbitrary HTTP headers (SwiftVLC 1.0.0).
-    /// Explicit proxy headers are retained so unsupported authentication fails
-    /// safely instead of silently playing without required credentials.
+    /// Media URLs carry the Emby token; retain any explicit proxy authentication headers.
     func playbackHeaders() -> [String: String] {
         var headers = customHeaders
         headers["User-Agent"] = EmbyUserAgentPolicy.userAgent(for: .playback)

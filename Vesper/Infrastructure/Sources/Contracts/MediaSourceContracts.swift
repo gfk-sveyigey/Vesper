@@ -1,7 +1,7 @@
 import Foundation
 
 enum MediaBrowseScope: Equatable, Sendable {
-    case children, titles, episodes, favorites
+    case children, titles, episodes, favorites, resume
     case person(EmbyPerson)
 
     var cacheKey: String {
@@ -10,13 +10,14 @@ enum MediaBrowseScope: Equatable, Sendable {
         case .titles: "titles"
         case .episodes: "episodes"
         case .favorites: "favorites"
+        case .resume: "resume"
         case .person(let person): person.id.map { "person:id:\($0)" } ?? "person:name:\(person.name)"
         }
     }
 
     var itemTypes: [String]? {
         switch self {
-        case .children: nil
+        case .children, .resume: nil
         case .titles, .person: ["Movie", "Series", "Video", "MusicVideo", "Trailer"]
         case .favorites: ["Movie", "Series", "Episode", "Video", "MusicVideo", "Trailer"]
         case .episodes: ["Episode"]
@@ -48,7 +49,6 @@ typealias EmbySearchPage = MediaSearchPage
 typealias EmbySourceSummary = MediaSourceSummary
 
 protocol MediaSourceCatalogService: Sendable {
-    func rootItems(for source: MediaSource) async throws -> [MediaItem]
     func search(for source: MediaSource, query: String, startIndex: Int, limit: Int) async throws -> MediaSearchPage
     func mediaLibraries(for source: MediaSource) async throws -> [MediaItem]
     func latestMedia(for source: MediaSource, libraryID: String) async throws -> [MediaItem]

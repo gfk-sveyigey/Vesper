@@ -49,16 +49,20 @@ struct DebugSettingsView: View {
     @AppStorage("debug.mediaHeader.lightTint") private var lightTint = "#FFFFFF"
     @AppStorage("debug.mediaHeader.darkTint") private var darkTint = "#000000"
     @ObservedObject private var layout = MediaLayoutSettings.shared
-    @AppStorage(ImageCacheDebugSettings.ignoreLocalCacheKey) private var ignoreLocalImageCache = false
     @AppStorage(EmbyUserAgentPolicy.enabledKey) private var enabled = false
     @AppStorage(EmbyUserAgentPolicy.nameKey) private var clientName = ""
     @AppStorage(EmbyUserAgentPolicy.versionKey) private var clientVersion = ""
-    @AppStorage(PlaybackDiagnostics.detachHiddenVideoSurfaceKey) private var detachHiddenVideoSurface = false
-    @AppStorage(PlaybackDiagnostics.throttleHiddenPausedPollingKey) private var throttleHiddenPausedPolling = false
+    @AppStorage(PlaybackDiagnostics.controlTopPortraitSpacingKey) private var topPortraitSpacing = PlaybackDiagnostics.defaultControlTopPortraitSpacing
+    @AppStorage(PlaybackDiagnostics.controlTopLandscapeSpacingKey) private var topLandscapeSpacing = PlaybackDiagnostics.defaultControlTopLandscapeSpacing
+    @AppStorage(PlaybackDiagnostics.controlBottomPortraitSpacingKey) private var bottomPortraitSpacing = PlaybackDiagnostics.defaultControlBottomPortraitSpacing
+    @AppStorage(PlaybackDiagnostics.controlBottomLandscapeSpacingKey) private var bottomLandscapeSpacing = PlaybackDiagnostics.defaultControlBottomLandscapeSpacing
+    @AppStorage(PlaybackDiagnostics.controlScrimOpacityKey) private var controlScrimOpacity = PlaybackDiagnostics.defaultControlScrimOpacity
+    @AppStorage(PlaybackDiagnostics.controlGlassClearKey) private var controlGlassClear = false
+    @AppStorage(MediaCardStatusMaterialLevel.storageKey) private var cardStatusMaterial = MediaCardStatusMaterialLevel.defaultValue.rawValue
 
     var body: some View {
         SettingsPage {
-            SettingsIntroCard(title: "调试功能", symbol: "ladybug", description: "调试 Emby 客户端标识、图片缓存与界面布局，微调导航栏和模糊效果。")
+            SettingsIntroCard(title: "调试功能", symbol: "ladybug", description: "调试 Emby 客户端标识、界面布局与播放器控制区。")
             DebugSettingsSection(title: "客户端模拟") {
                 Toggle("启用客户端模拟", isOn: $enabled)
                 if enabled {
@@ -74,26 +78,68 @@ struct DebugSettingsView: View {
             } footer: {
                 Text("客户端名称和版本会同时用于 User-Agent 及 Emby Authorization 请求头。留空或关闭时使用 Vesper 默认值。")
             }
-            DebugSettingsSection(title: "图片缓存") {
-                Toggle("图片不使用本地缓存", isOn: $ignoreLocalImageCache)
-            } footer: {
-                Text("启用后，图片会直接从来源加载，且不会写入本地图片缓存。")
+            DebugSettingsSection(title: "播放器控制区") {
+                controlEdgeSpacingStepper("竖屏顶部间距", value: $topPortraitSpacing)
+                controlEdgeSpacingStepper("横屏顶部间距", value: $topLandscapeSpacing)
+                controlEdgeSpacingStepper("竖屏底部间距", value: $bottomPortraitSpacing)
+                controlEdgeSpacingStepper("横屏底部间距", value: $bottomLandscapeSpacing)
+                Stepper(value: $controlScrimOpacity, in: PlaybackDiagnostics.controlScrimOpacityRange) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("黑色遮罩强度")
+                        Text(Double(controlScrimOpacity) / 100, format: .percent)
+                            .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                SettingsPicker("液态玻璃材质", selection: $controlGlassClear) {
+                    Text("标准").tag(false)
+                    Text("通透").tag(true)
+                }
+                Button("恢复默认值", systemImage: "arrow.counterclockwise") {
+                    topPortraitSpacing = PlaybackDiagnostics.defaultControlTopPortraitSpacing
+                    topLandscapeSpacing = PlaybackDiagnostics.defaultControlTopLandscapeSpacing
+                    bottomPortraitSpacing = PlaybackDiagnostics.defaultControlBottomPortraitSpacing
+                    bottomLandscapeSpacing = PlaybackDiagnostics.defaultControlBottomLandscapeSpacing
+                    controlScrimOpacity = PlaybackDiagnostics.defaultControlScrimOpacity
+                    controlGlassClear = false
+                }
             }
-            DebugSettingsSection(title: "播放刷新率排查") {
-                Toggle("隐藏播放器时卸载视频画面", isOn: $detachHiddenVideoSurface)
-                Toggle("隐藏且暂停时将状态轮询降至 1 Hz", isOn: $throttleHiddenPausedPolling)
-            } footer: {
-                Text("一次只开启一个开关并观察 App 刷新率。前者临时移除窗口中的视频渲染视图；后者只在播放器隐藏且暂停时降低状态轮询频率。")
+            DebugSettingsSection(title: "媒体卡片布局") {
+                ForEach(Self.mediaCardMetrics, id: \.self) { metric in
+                    layoutStepper(metric)
+                }
+                SettingsPicker("卡片状态材质", selection: $cardStatusMaterial) {
+                    ForEach(MediaCardStatusMaterialLevel.allCases) { level in
+                        Text(level.title).tag(level.rawValue)
+                    }
+                }
+                Button("恢复默认值", systemImage: "arrow.counterclockwise") {
+                    layout.reset(Self.mediaCardMetrics)
+                    cardStatusMaterial = MediaCardStatusMaterialLevel.defaultValue.rawValue
+                }
             }
-            DebugSettingsSection(title: "界面设计") {
-                ForEach(Self.interfaceMetrics, id: \.self) { metric in
+            DebugSettingsSection(title: "媒体页工具栏") {
+                layoutStepper(.mediaToolbarIconSize)
+                Button("恢复默认值", systemImage: "arrow.counterclockwise") {
+                    layout.reset([.mediaToolbarIconSize])
+                }
+            }
+            DebugSettingsSection(title: "媒体列表布局") {
+                ForEach(Self.browserListMetrics, id: \.self) { metric in
                     layoutStepper(metric)
                 }
                 Button("恢复默认值", systemImage: "arrow.counterclockwise") {
-                    layout.reset(Self.interfaceMetrics)
+                    layout.reset(Self.browserListMetrics)
                 }
             }
-            DebugSettingsSection(title: "媒体页导航栏") {
+            DebugSettingsSection(title: "来源列表布局") {
+                ForEach(Self.sourceListMetrics, id: \.self) { metric in
+                    layoutStepper(metric)
+                }
+                Button("恢复默认值", systemImage: "arrow.counterclockwise") {
+                    layout.reset(Self.sourceListMetrics)
+                }
+            }
+            DebugSettingsSection(title: "自定义导航栏") {
                 ForEach(Self.headerMetrics, id: \.self) { metric in
                     if metric == .mediaSnapConflict {
                         SettingsPicker(metric.label, selection: Binding(
@@ -144,8 +190,31 @@ struct DebugSettingsView: View {
         .carouselBlurHeight, .carouselBlurFadeHeight, .carouselBlurStrength, .carouselBlurTint
     ]
 
-    private static let interfaceMetrics = MediaLayoutSettings.Metric.allCases.filter {
-        !headerMetrics.contains($0) && !carouselBlurMetrics.contains($0)
+    private static let mediaCardMetrics: [MediaLayoutSettings.Metric] = [
+        .thumbnailHeight, .groupSpacing, .titlePadding, .scrollPadding,
+        .itemWidth, .itemHeight, .itemVerticalPadding, .itemSpacing, .endPadding,
+        .episodeCardWidth, .episodeCardHeight
+    ]
+
+    private static let browserListMetrics: [MediaLayoutSettings.Metric] = [
+        .browserListTop, .browserListLeading, .browserListBottom, .browserListTrailing,
+        .browserListRowHeight, .browserListImageTop, .browserListImageLeading,
+        .browserListImageBottom, .browserListImageTrailing
+    ]
+
+    private static let sourceListMetrics: [MediaLayoutSettings.Metric] = [
+        .sourceListRowHeight, .sourceListIconTop, .sourceListIconLeading,
+        .sourceListIconBottom, .sourceListIconTrailing
+    ]
+
+    private func controlEdgeSpacingStepper(_ title: LocalizedStringKey, value: Binding<Int>) -> some View {
+        Stepper(value: value, in: PlaybackDiagnostics.controlEdgeSpacingRange) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                Text("\(value.wrappedValue) pt")
+                    .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func layoutStepper(_ metric: MediaLayoutSettings.Metric) -> some View {

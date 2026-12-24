@@ -17,9 +17,7 @@ struct AppNavigationView: View {
     @AppStorage("search.recent") private var recentSearchesData = "[]"
     @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
     @AppStorage("miniPlayer.alwaysVisible") private var miniPlayerAlwaysVisible = true
-    @AppStorage(PlaybackDiagnostics.detachHiddenVideoSurfaceKey) private var detachHiddenVideoSurface = false
     @AppStorage("navigation.tabBarCanMinimize") private var tabBarCanMinimize = true
-    @AppStorage(ImageCacheDebugSettings.ignoreLocalCacheKey) private var ignoreLocalImageCache = false
     @State private var selection: NavigationTab
     @StateObject private var library = SourceLibrary()
     @StateObject private var playback = PlaybackSession()
@@ -36,9 +34,10 @@ struct AppNavigationView: View {
     @State private var searchPath = NavigationPath()
     @State private var searchRefreshID = UUID()
     @State private var isShowingClearSearchConfirmation = false
-    @State private var pickedVideoAccess: IncomingFileAccess?
     @State private var videoPickerDismissed = true
-    @State private var previewVideo: IncomingVideo?
+    @State private var previewBatch: IncomingVideoBatch?
+    @State private var isSavingIncomingBatch = false
+    @State private var pendingImportFailures: [String] = []
     @State private var importPresentationHost = VideoImportPresentationProbeController()
     @State private var playerPresentationDismissed = true
     @State private var playAfterPreviewDismiss: IncomingVideo?
@@ -75,7 +74,7 @@ struct AppNavigationView: View {
         .background {
             // Retain a window-attached rendering surface while PiP is active
             // or the full-screen player is closed by an external presentation.
-            if !playback.isPresented, !detachHiddenVideoSurface, let view = playback.videoView {
+            if !playback.isPresented, let view = playback.videoView {
                 PlayerVideoSurface(videoView: view, videoSize: nil, fillsScreen: false)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -85,6 +84,11 @@ struct AppNavigationView: View {
             if appLock.authenticationRequest != nil, !playback.isPresented {
                 AppLockScreen()
                     .environmentObject(appLock)
+                    .background {
+                        if playback.awaitingSourceAuthentication {
+                            Color(uiColor: .systemBackground).ignoresSafeArea()
+                        }
+                    }
                     .transition(.identity)
                     .transaction { $0.disablesAnimations = true; $0.animation = nil }
                     .zIndex(100)
@@ -104,14 +108,10 @@ struct AppNavigationView: View {
         }
         .onChange(of: playback.isPresented) { _, presented in
             if presented { playerPresentationDismissed = false }
-            PlayerOrientationPolicy.update(presented)
+            if presented { PlayerOrientationPolicy.update(true) }
         }
         .onChange(of: library.isPrivacyModeEnabled) { _, enabled in
             guard !enabled else { return }
-            if let item = playback.currentItem, library.canUsePrivacyMode,
-               library.protectedSourceIDs.contains(item.id.sourceID) {
-                playback.stop()
-            }
             // Discard detail/search routes that may retain a protected source.
             mediaPath = NavigationPath()
             sourcesPath = NavigationPath()
@@ -120,17 +120,31 @@ struct AppNavigationView: View {
         }
         .onChange(of: protectionScope) { _, _ in library.refreshProtectionScope() }
         .onChange(of: protectionEnabled) { _, _ in library.refreshProtectionScope() }
-        .onChange(of: ignoreLocalImageCache) { _, _ in
-            Task {
-                await AppCacheStore.shared.invalidateImageWrites()
-                library.reload()
-            }
+        .onChange(of: library.protectedSourceIDs, initial: true) { _, sourceIDs in
+            playback.updateNowPlayingProtectedSources(sourceIDs)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            playback.requiresSourceAuthenticationForPiPRestoration = { [weak library = library, weak appLock = appLock] sourceID in
+                guard let library, let appLock else { return false }
+                return appLock.protectsSources && library.isPrivacyModeEnabled
+                    && library.protectedSourceIDs.contains(sourceID) && appLock.backgroundGraceExpired
+            }
             handleScenePhaseChange(phase)
         }
+        .onChange(of: playback.hasDeferredProtectedPlayerRestoration) { _, deferred in
+            if deferred, scenePhase == .active, !playback.awaitingSourceAuthentication,
+               hasProtectedPlayback, library.isPrivacyModeEnabled {
+                beginProtectedPlaybackReauthentication()
+            }
+        }
+        .onChange(of: appLock.authenticationRequest) { _, request in
+            if request == nil { presentNextIncomingVideo() }
+        }
+        .onOpenURL { url in
+            FileDeliveryRouter.receive(url, origin: "swiftui.open")
+        }
         .task(id: incomingPresentationRequest) { await retryIncomingPresentation() }
-        .onChange(of: incomingVideos.videos.map(\.id), initial: true) { _, _ in presentNextIncomingVideo() }
+        .onChange(of: incomingVideos.batches.map(\.id), initial: true) { _, _ in presentNextIncomingVideo() }
         .onChange(of: incomingVideos.nonVideoCount, initial: true) { _, _ in presentNextIncomingVideo() }
         .onChange(of: isShowingImportNotice) { _, showing in
             if !showing { presentNextIncomingVideo() }
@@ -140,26 +154,27 @@ struct AppNavigationView: View {
         }
         .sheet(isPresented: $incomingVideos.isSelectingVideo, onDismiss: {
             videoPickerDismissed = true
-            deliverPickedVideo()
+            presentNextIncomingVideo()
         }) {
-            VideoDocumentPicker { access in
-                pickedVideoAccess = access
+            VideoDocumentPicker { files in
+                incomingVideos.receivePickedFiles(files)
                 incomingVideos.isSelectingVideo = false
-                deliverPickedVideo()
             } onCancel: {
                 incomingVideos.isSelectingVideo = false
             }
         }
-        .sheet(item: $previewVideo, onDismiss: incomingPreviewDismissed) { file in
-            VideoImportSheet(file: file) {
-                playAfterPreviewDismiss = file
-                previewVideo = nil
-            } saved: { _ in
-                library.registerImportedVideos(name: VesperLocalization.string("本地视频"))
-            }
-            .onAppear {
-                incomingVideos.acknowledgePresented(file.id)
-                FileDeliveryLog.write("视频导入面板已显示")
+        .sheet(item: $previewBatch, onDismiss: incomingPreviewDismissed) { batch in
+            if let file = batch.files.first {
+                VideoImportSheet(file: file) {
+                    playAfterPreviewDismiss = file
+                    previewBatch = nil
+                } saved: {
+                    library.registerImportedVideos(name: VesperLocalization.string("本地视频"))
+                }
+                .onAppear {
+                    incomingVideos.acknowledgeBatch(batch.id)
+                    FileDeliveryLog.write("视频导入面板已显示")
+                }
             }
         }
         .alert("视频导入", isPresented: $isShowingImportNotice) {
@@ -176,7 +191,6 @@ struct AppNavigationView: View {
         switch source.kind {
         case .photos: return Image(systemName: "play.rectangle.on.rectangle")
         case .local: return Image(systemName: "folder")
-        case .demo: return Image(systemName: "play.rectangle")
         case .emby:
             let customIcon = source.emby?.iconData.flatMap { UIImage(data: $0) }
             guard let image = customIcon ?? UIImage(named: "EmbyLogo"),
@@ -259,9 +273,10 @@ struct AppNavigationView: View {
             }
             Tab("搜索", systemImage: "magnifyingglass", value: NavigationTab.search, role: .search) {
                 NavigationStack(path: $searchPath) {
-                    VesperRootScrollView(title: searchQuery.isEmpty ? "最近搜索" : "搜索",
-                                         usesSystemList: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-                        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let showsRecentSearches = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    VesperRootScrollView(title: showsRecentSearches ? "最近搜索" : "搜索",
+                                         usesSystemList: showsRecentSearches) {
+                        if showsRecentSearches {
                             if recentSearches.isEmpty {
                                 VesperCenteredEmptyContent(message: "无最近搜索", symbol: "clock.arrow.circlepath")
                                     .listRowInsets(EdgeInsets())
@@ -303,23 +318,22 @@ struct AppNavigationView: View {
                                 searchPath.append(SearchMediaRoute(source: source, item: item))
                             }
                         }
+                    } actions: {
+                        if showsRecentSearches, !recentSearches.isEmpty {
+                            Button {
+                                isShowingClearSearchConfirmation = true
+                            } label: {
+                                Image(systemName: "trash")
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: Circle())
+                            .accessibilityLabel("清空搜索历史")
+                        }
                     }
                     .searchable(text: $searchQuery, prompt: "搜索当前媒体来源")
                     .onSubmit(of: .search) { rememberSearch() }
                     .refreshable { searchRefreshID = UUID() }
-                    .toolbar {
-                        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                           !recentSearches.isEmpty {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    isShowingClearSearchConfirmation = true
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .accessibilityLabel("清空搜索历史")
-                            }
-                        }
-                    }
                     .confirmationDialog("清空全部搜索历史？", isPresented: $isShowingClearSearchConfirmation,
                                         titleVisibility: .visible) {
                         Button("清空搜索历史", role: .destructive) {
@@ -345,7 +359,7 @@ struct AppNavigationView: View {
         .environmentObject(playback)
         .environmentObject(appLock)
         .task {
-            if scenePhase == .active { appLock.sceneChanged(.active) }
+            if scenePhase == .active { updateAppLock(for: .active) }
         }
         .background(VesperTheme.background.ignoresSafeArea())
 
@@ -355,7 +369,7 @@ struct AppNavigationView: View {
 
     private func handleScenePhaseChange(_ phase: ScenePhase) {
         isInBackground = phase != .active
-        appLock.sceneChanged(phase)
+        updateAppLock(for: phase)
         playback.handleScenePhase(phase)
         if phase == .active, protectionEnabled, protectionScope != "source",
            appLock.authenticationRequest == nil, !appLock.isLocked,
@@ -365,51 +379,121 @@ struct AppNavigationView: View {
         if phase == .active { presentNextIncomingVideo() }
     }
 
-    private var shouldShowMiniPlayer: Bool {
-        miniPlayerEnabled && (miniPlayerAlwaysVisible || hasPlayableContent)
+    private func updateAppLock(for phase: ScenePhase) {
+        if phase == .active, appLock.protectsSources, library.isPrivacyModeEnabled,
+           appLock.backgroundGraceExpired {
+            if hasProtectedPlayback && (playback.isPictureInPictureActive || playback.hasDeferredProtectedPlayerRestoration) {
+                beginProtectedPlaybackReauthentication()
+            } else {
+                stopProtectedSourcePlayback()
+                library.setPrivacyMode(false)
+            }
+        }
+        appLock.sceneChanged(phase)
     }
 
-    private func deliverPickedVideo() {
-        guard videoPickerDismissed else { return }
-        if let access = pickedVideoAccess {
-            pickedVideoAccess = nil
-            FileDeliveryLog.write("根页面文档选择器已关闭，交付视频")
-            withExtendedLifetime(access) {
-                FileDeliveryRouter.receive(access.url, origin: "documentPicker", requiresCopy: false)
+    private var hasProtectedPlayback: Bool {
+        guard let item = playback.currentItem else { return false }
+        return appLock.protectsSources && library.protectedSourceIDs.contains(item.id.sourceID)
+    }
+
+    private func beginProtectedPlaybackReauthentication() {
+        let previousSourceID = library.selectedID
+        playback.beginSourceAuthentication()
+        library.setPrivacyMode(false)
+        appLock.reauthenticateProtectedPlayback(onSuccess: { [weak library = library, weak playback = playback] in
+            guard let library, let playback else { return }
+            library.setPrivacyMode(true)
+            if let previousSourceID, library.selectedID != previousSourceID {
+                library.select(previousSourceID)
             }
-        } else {
-            presentNextIncomingVideo()
+            library.testProtectedRouteLatencies()
+            playback.finishSourceAuthentication()
+        }, onFailure: { [weak playback = playback] in
+            playback?.stop()
+        })
+    }
+
+    private func stopProtectedSourcePlayback() {
+        if let item = playback.currentItem, library.canUsePrivacyMode,
+           library.protectedSourceIDs.contains(item.id.sourceID) {
+            playback.stop()
         }
+    }
+
+    private var shouldShowMiniPlayer: Bool {
+        !playback.awaitingSourceAuthentication && !playback.hasDeferredProtectedPlayerRestoration
+            && miniPlayerEnabled && (miniPlayerAlwaysVisible || hasPlayableContent)
     }
 
     private func presentNextIncomingVideo() {
-        guard scenePhase == .active, videoPickerDismissed, !incomingVideos.isSelectingVideo, previewVideo == nil, !isShowingImportNotice, playAfterPreviewDismiss == nil else { return }
-        let hasNotice = incomingVideos.nonVideoCount > acknowledgedNonVideoCount
-        guard hasNotice || !incomingVideos.videos.isEmpty else { return }
-        // Dismiss the existing full-screen UI before presenting the preview.
-        // Its decoder/session stays alive until the user chooses Direct Play.
+        startNextAutomaticImport()
+
+        guard scenePhase == .active, appLock.authenticationRequest == nil,
+              videoPickerDismissed, !incomingVideos.isSelectingVideo,
+              previewBatch == nil, !isShowingImportNotice, !isSavingIncomingBatch,
+              playAfterPreviewDismiss == nil else { return }
+        let batch = incomingVideos.batches.first
+        let hasNonVideoNotice = incomingVideos.nonVideoCount > acknowledgedNonVideoCount
+        guard batch != nil || hasNonVideoNotice || !pendingImportFailures.isEmpty else { return }
         if playback.isPresented {
-            playback.isPresented = false
+            // Only a single-video preview needs to close the full-screen UI.
+            if batch != nil { playback.isPresented = false }
             return
         }
         guard playerPresentationDismissed, importPresentationHost.canPresent else { return }
-        if hasNotice {
+        if !pendingImportFailures.isEmpty {
+            importNotice = pendingImportFailures.joined(separator: "\n\n")
+            pendingImportFailures.removeAll()
+            isShowingImportNotice = true
+        } else if let batch {
+            previewBatch = batch
+        } else if hasNonVideoNotice {
             acknowledgedNonVideoCount = incomingVideos.nonVideoCount
             importNotice = VesperLocalization.string("此文件不是视频文件。")
             isShowingImportNotice = true
-        } else {
-            previewVideo = incomingVideos.videos.first
+        }
+    }
+
+    private func startNextAutomaticImport() {
+        guard !isSavingIncomingBatch,
+              let batch = incomingVideos.batches.first(where: \.automaticallySaves) else { return }
+        isSavingIncomingBatch = true
+        // The task retains every file's access until its copy finishes.
+        incomingVideos.acknowledgeBatch(batch.id)
+        Task {
+            var savedCount = 0
+            let unreadableMessage = VesperLocalization.string("无法读取此视频，请先将文件下载到本机后重试。")
+            var failures = batch.unreadableFileNames.map { "\($0)\n\(unreadableMessage)" }
+            for file in batch.files {
+                do {
+                    _ = try await VideoImporter.shared.importVideo(file)
+                    savedCount += 1
+                } catch {
+                    failures.append("\(file.name)\n\(error.localizedDescription)")
+                    FileDeliveryLog.write("保存失败：\(error.localizedDescription)")
+                }
+            }
+            if savedCount > 0 {
+                library.registerImportedVideos(name: VesperLocalization.string("本地视频"))
+            }
+            FileDeliveryLog.write("批量保存完成，成功=\(savedCount)，失败=\(failures.count)")
+            pendingImportFailures.append(contentsOf: failures)
+            isSavingIncomingBatch = false
+            startNextAutomaticImport()
         }
     }
 
     private var incomingPresentationRequest: VideoImportPresentationRequest {
         .init(active: scenePhase == .active,
-              nextID: incomingVideos.videos.first?.id,
+              nextID: incomingVideos.batches.first?.id,
               nonVideoCount: incomingVideos.nonVideoCount,
-              previewID: previewVideo?.id,
+              previewID: previewBatch?.id,
               selecting: incomingVideos.isSelectingVideo,
               pickerDismissed: videoPickerDismissed,
               noticeVisible: isShowingImportNotice,
+              hasSaveFailure: !pendingImportFailures.isEmpty,
+              savingBatch: isSavingIncomingBatch,
               playerVisible: playback.isPresented,
               playerDismissed: playerPresentationDismissed,
               awaitingPlay: playAfterPreviewDismiss != nil)
@@ -418,29 +502,33 @@ struct AppNavigationView: View {
     /// Retry only while there is an actual pending import. This also handles
     /// sheets owned by child pages, whose dismissal the root cannot observe.
     private func retryIncomingPresentation() async {
-        guard scenePhase == .active else { return }
-        if let reserved = previewVideo,
-           incomingVideos.videos.contains(where: { $0.id == reserved.id }) {
+        startNextAutomaticImport()
+        guard scenePhase == .active, appLock.authenticationRequest == nil else { return }
+        if let reserved = previewBatch,
+           incomingVideos.batches.contains(where: { $0.id == reserved.id }) {
             // onAppear normally acknowledges immediately. If SwiftUI rejected
             // the request because another presenter won the race, release the
             // reservation and retry without removing the queued file.
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            guard scenePhase == .active, previewVideo?.id == reserved.id,
-                  incomingVideos.videos.contains(where: { $0.id == reserved.id }) else { return }
+            guard scenePhase == .active, appLock.authenticationRequest == nil, previewBatch?.id == reserved.id,
+                  incomingVideos.batches.contains(where: { $0.id == reserved.id }) else { return }
             FileDeliveryLog.write("导入面板尚未显示，保留文件并等待重新展示")
-            previewVideo = nil
+            previewBatch = nil
             return
         }
         // Explicit new-file/foreground events may dismiss the current player.
         // A retry alone must not immediately close Direct Play just chosen
         // from the previous sheet merely because more files remain queued.
-        guard previewVideo == nil, !isShowingImportNotice, !playback.isPresented,
+        guard previewBatch == nil, !isShowingImportNotice, !isSavingIncomingBatch,
               playAfterPreviewDismiss == nil, !incomingVideos.isSelectingVideo,
               videoPickerDismissed else { return }
+        guard !playback.isPresented else { return }
         while !Task.isCancelled,
-              !incomingVideos.videos.isEmpty || incomingVideos.nonVideoCount > acknowledgedNonVideoCount {
+              appLock.authenticationRequest == nil,
+              !incomingVideos.batches.isEmpty || !pendingImportFailures.isEmpty
+                || incomingVideos.nonVideoCount > acknowledgedNonVideoCount {
             presentNextIncomingVideo()
-            if previewVideo != nil || isShowingImportNotice { return }
+            if previewBatch != nil || isShowingImportNotice || isSavingIncomingBatch { return }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
     }
@@ -548,6 +636,8 @@ private struct VideoImportPresentationRequest: Hashable {
     let selecting: Bool
     let pickerDismissed: Bool
     let noticeVisible: Bool
+    let hasSaveFailure: Bool
+    let savingBatch: Bool
     let playerVisible: Bool
     let playerDismissed: Bool
     let awaitingPlay: Bool
@@ -609,7 +699,6 @@ private struct MediaSearchResultsView: View {
     let refreshID: UUID
     let openDetail: (MediaSource, MediaItem) -> Void
     @Environment(\.vesperEmptyContentHeight) private var emptyHeight
-    @Environment(\.vesperRootHeaderHeight) private var rootHeaderHeight
     @EnvironmentObject private var library: SourceLibrary
     @EnvironmentObject private var playback: PlaybackSession
     @State private var items: [MediaItem] = []
@@ -645,7 +734,6 @@ private struct MediaSearchResultsView: View {
                         .foregroundStyle(Color(uiColor: .label))
                 }
                 .frame(maxWidth: .infinity, minHeight: emptyHeight)
-                .offset(y: -rootHeaderHeight / 2)
             } else if let errorMessage {
                 ContentUnavailableView {
                     Label("搜索失败", systemImage: "exclamationmark.magnifyingglass")
@@ -744,8 +832,8 @@ private struct MediaSearchResultsView: View {
                               title: ($0.name as NSString).deletingPathExtension, resource: nil,
                               subtitle: ($0.path as NSString).deletingLastPathComponent)
                 }
-            case .photos, .demo:
-                found = try await DemoSourceAdapter().media(in: source)
+            case .photos:
+                found = try await DeviceSourceAdapter().media(in: source)
                     .filter { $0.title.localizedStandardContains(snapshot.query) }
             }
             try Task.checkCancellation()

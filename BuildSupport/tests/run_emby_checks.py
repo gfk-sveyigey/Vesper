@@ -127,6 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.path == '/proxy/emby/Array':
             self.respond([{'Id': '1'}]); return
         if path.path == '/proxy/emby/Users/user/Views':
+            assert parse_qs(path.query).get('IncludeExternalContent') == ['false']
             self.respond({'Items': [
                 {'Id': 'library', 'Name': 'Movies', 'Type': 'CollectionFolder', 'IsFolder': True},
                 {'Id': 'sets', 'Name': 'Sets', 'Type': 'CollectionFolder', 'CollectionType': 'boxsets', 'IsFolder': True},
@@ -235,7 +236,6 @@ class Handler(BaseHTTPRequestHandler):
             media = dict(MEDIA)
             if not payload['EnableDirectPlay']:
                 media['TranscodingUrl'] = '/emby/Videos/movie/master.m3u8?StartTimeTicks=' + str(payload['StartTimeTicks'])
-                media['TranscodingBitrate'] = 12000000
             else:
                 assert payload['MediaSourceId'] == 'v2'
                 media['DirectStreamUrl'] = '/emby/Videos/movie/stream?static=true&MediaSourceId=v2'
@@ -290,8 +290,7 @@ enum AppCacheStore {
         source = (ROOT / 'Vesper/Infrastructure/Services/TraktAccountStore.swift').read_text()
         start = source.index('struct TraktMediaIdentity:')
         models += source[start:source.index('\n}', start) + 2] + '\n'
-        source = (ROOT / 'Playback/Contracts/PlaybackContracts.swift').read_text()
-        models += source[source.index('public enum PlaybackCacheSizing'):source.index('public struct EngineExternalSubtitle')]
+        source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         models += source[source.index('public struct EngineExternalSubtitle'):source.index('/// Value-only state')]
         source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
         models += source[source.index('struct TranscodedPlaybackResource'):source.index('/// The UI talks')]
@@ -312,7 +311,7 @@ enum AppCacheStore {
         ]:
             unit = Path(temp) / Path(name).name
             unit.write_text('#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n' +
-                            (ROOT / 'Vesper/Infrastructure' / name).read_text().replace('import PlaybackContracts', ''))
+                            (ROOT / 'Vesper/Infrastructure' / name).read_text())
             units.append(str(unit))
         subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
                         *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)

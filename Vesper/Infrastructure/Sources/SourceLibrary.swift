@@ -52,9 +52,6 @@ final class SourceLibrary: ObservableObject {
         }
         if !enabled, let selectedID, protectedSourceIDs.contains(selectedID) {
             self.selectedID = visibleSources.first?.id
-            embyParentStack.removeAll()
-            currentEmbyParentID = nil
-            hasMoreEmbyItems = false
             content = .unselected
             embyHome = nil
             persist()
@@ -140,29 +137,27 @@ final class SourceLibrary: ObservableObject {
     private var generation = UUID()
     private static let storageKey = "sources.snapshot.v1"
     private static let protectedSourceIDsKey = "sources.protectedIDs.v1"
-    private var embyParentStack: [(MediaItem, [MediaItem], Bool)] = []
-    private var currentEmbyParentID: String?
-    @Published private(set) var hasMoreEmbyItems = false
-    @Published private(set) var loadingMore = false
-    @Published private(set) var paginationError: String?
     struct EmbyHome {
         let scope: String
         var groups: [EmbyMediaGroup]
         var featured: [MediaItem]
-        var artwork: [String: Data]? = nil
         var featuredArtwork: [MediaID: EmbyFeaturedArtwork]? = nil
     }
 
     @Published private(set) var embyHome: EmbyHome?
     @Published private(set) var isLoadingEmbyHome = false
-    private var moreRequest: Task<Void, Never>?
+    private struct EmbyResumeSnapshot {
+        let scope: String
+        let entries: [EmbyResumeEntry]
+        let totalCount: Int?
+    }
+    @Published private var embyResumeSnapshot: EmbyResumeSnapshot?
+    private var embyResumeRequest: Task<Void, Never>?
     private static var didRunColdStartRouteTest = false
-
-    var canNavigateBack: Bool { !embyParentStack.isEmpty }
 
     var selectedSource: MediaSource? { sources.first { $0.id == selectedID } }
 
-    init(defaults: UserDefaults = .standard, adapter: any SourceAdapter = DemoSourceAdapter()) {
+    init(defaults: UserDefaults = .standard, adapter: any SourceAdapter = DeviceSourceAdapter()) {
         self.defaults = defaults
         self.adapter = adapter
         let saved = defaults.data(forKey: Self.storageKey)
@@ -188,7 +183,7 @@ final class SourceLibrary: ObservableObject {
 
     func addDeviceSource(kind: MediaSource.Kind, name: String, bookmark: Data? = nil) {
         guard kind == .local || kind == .photos, !sources.contains(where: { $0.kind == kind }) else { return }
-        let source = MediaSource(id: UUID(), name: name, kind: kind, folderBookmark: bookmark, behavior: .empty)
+        let source = MediaSource(id: UUID(), name: name, kind: kind, folderBookmark: bookmark)
         sources.append(source)
         if selectedID == nil { selectedID = source.id; reload() }
         persist()
@@ -199,19 +194,10 @@ final class SourceLibrary: ObservableObject {
         if let index = sources.firstIndex(where: { $0.kind == .local }) {
             sources[index].folderBookmark = nil
         } else {
-            sources.append(MediaSource(id: UUID(), name: name, kind: .local, behavior: .empty))
+            sources.append(MediaSource(id: UUID(), name: name, kind: .local))
         }
         persist()
         reload()
-    }
-
-    func addDemo(name: String, behavior: DemoSourceBehavior) {
-        let source = MediaSource(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                 kind: .demo, behavior: behavior)
-        guard !source.name.isEmpty else { return }
-        sources.append(source)
-        if selectedID == nil { selectedID = source.id; reload() }
-        persist()
     }
 
     func select(_ id: UUID) {
@@ -219,51 +205,8 @@ final class SourceLibrary: ObservableObject {
         let didSwitchSource = selectedID != id
         selectedID = id
         if didSwitchSource { verifyEmbyConnection(id) }
-        embyParentStack.removeAll()
-        currentEmbyParentID = nil
-        hasMoreEmbyItems = false
         persist()
         reload()
-    }
-
-    func open(_ item: MediaItem) {
-        guard item.isContainer, selectedSource?.kind == .emby else { return }
-        guard case .loaded(let current) = content else { return }
-        embyParentStack.append((item, current, hasMoreEmbyItems))
-        currentEmbyParentID = item.embyItemID
-        hasMoreEmbyItems = false
-        loadEmbyItems(parentID: item.embyItemID)
-    }
-
-    func navigateEmbyBack() {
-        request?.cancel(); moreRequest?.cancel()
-        generation = UUID(); loadingMore = false; paginationError = nil
-        guard let previous = embyParentStack.popLast() else { return }
-        currentEmbyParentID = embyParentStack.last?.0.embyItemID
-        content = .loaded(previous.1)
-        hasMoreEmbyItems = previous.2
-    }
-
-    func loadMoreEmbyItems() {
-        guard case .loaded(let current) = content, let source = selectedSource,
-              source.kind == .emby, hasMoreEmbyItems, !loadingMore, currentEmbyParentID != nil else { return }
-        let token = generation
-        let parentID = currentEmbyParentID
-        loadingMore = true; paginationError = nil
-        moreRequest = Task {
-            defer { if generation == token { loadingMore = false } }
-            do {
-                let next = try await EmbyRepository.shared.items(for: source, parentID: parentID,
-                                                                  startIndex: current.count)
-                guard generation == token, selectedID == source.id,
-                      case .loaded(let latest) = content else { return }
-                let seen = Set(latest.map(\.id))
-                content = .loaded(latest + next.filter { !seen.contains($0.id) })
-                hasMoreEmbyItems = next.count >= 100
-            } catch {
-                if !Task.isCancelled, generation == token { paginationError = error.localizedDescription }
-            }
-        }
     }
 
     func embyConfiguration(for id: UUID) -> EmbySourceConfiguration? {
@@ -276,7 +219,7 @@ final class SourceLibrary: ObservableObject {
         let original = id.flatMap { id in sources.first { $0.id == id && $0.kind == .emby } }
         let sourceID = id ?? UUID()
         var candidate = original ?? MediaSource(id: sourceID, name: configuration.title, kind: .emby,
-                                                behavior: .empty, emby: configuration)
+                                                emby: configuration)
         let preferredAddress = configuration.serverAddress
         var validated = configuration
         validated.serverAddress = configuration.primaryRoute
@@ -302,16 +245,26 @@ final class SourceLibrary: ObservableObject {
                 ?? URLComponents(string: validated.primaryRoute)?.host ?? "Emby"
         }
         if validated.fetchAlternateAddresses == true {
-            let client: EmbyAPIClient
-            if let preparedAccount {
-                client = try EmbyAPIClient(configuration: validated, token: preparedAccount.token,
-                                           deviceID: preparedAccount.deviceID)
-            } else {
-                client = try accounts.client(for: candidate)
+            do {
+                let client: EmbyAPIClient
+                if let preparedAccount {
+                    client = try EmbyAPIClient(configuration: validated, token: preparedAccount.token,
+                                               deviceID: preparedAccount.deviceID)
+                } else {
+                    client = try accounts.client(for: candidate)
+                }
+                let routes = try await EmbyRepository.alternateRoutes(client: client, primaryRoute: validated.primaryRoute)
+                validated.mergeServerRoutes(routes)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                // Route discovery is optional once the primary route is verified.
+                let timestamp = ISO8601DateFormatter().string(from: Date())
+                AppLog.runtimeEntries.append("\(timestamp) [Emby] 获取服务器线路失败，使用表单中的线路保存来源。")
             }
-            let routes = try await EmbyRepository.alternateRoutes(client: client, primaryRoute: validated.primaryRoute)
-            validated.mergeServerRoutes(routes)
         }
+        try Task.checkCancellation()
         let index = id.flatMap { id in sources.firstIndex { $0.id == id && $0.kind == .emby } }
         guard id == nil || index != nil else { throw EmbyError.missingAccount }
         if (original == nil || original?.emby?.serverID == validated.serverID),
@@ -421,13 +374,6 @@ final class SourceLibrary: ObservableObject {
         }
     }
 
-    func configure(_ id: UUID, behavior: DemoSourceBehavior) {
-        guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
-        sources[index].behavior = behavior
-        persist()
-        if selectedID == id { reload() }
-    }
-
     func remove(_ id: UUID) {
         routeLatencies[id] = nil
         connectionChecks.removeValue(forKey: id)?.cancel()
@@ -443,42 +389,13 @@ final class SourceLibrary: ObservableObject {
         persist()
     }
 
-    private func loadEmbyItems(parentID: String?) {
-        request?.cancel()
-        isLoadingEmbyHome = false
-        moreRequest?.cancel(); loadingMore = false; paginationError = nil
-        generation = UUID()
-        let token = generation
-        guard let source = selectedSource else { return }
-        content = .loading
-        request = Task { [weak self] in
-            do {
-                let items = try await EmbyRepository.shared.items(for: source, parentID: parentID, startIndex: 0)
-                guard !Task.isCancelled, let self, self.generation == token else { return }
-                self.content = .loaded(items)
-                self.hasMoreEmbyItems = items.count >= 100
-            } catch {
-                guard !Task.isCancelled, let self, self.generation == token else { return }
-                self.content = .failed(.message(error.localizedDescription))
-            }
-        }
-    }
-
     private func loadEmbyMediaGroups(fullRendering: Bool) {
         request?.cancel()
-        moreRequest?.cancel()
-        loadingMore = false
-        paginationError = nil
         generation = UUID()
         let token = generation
         guard let source = selectedSource, source.kind == .emby else { return }
         let scope = AppCacheStore.scope(for: source)
         var previous = embyHome?.scope == scope ? embyHome : nil
-        if ImageCacheDebugSettings.ignoresLocalCache, var home = previous {
-            home.artwork = nil
-            home.featuredArtwork = nil
-            previous = home
-        }
         isLoadingEmbyHome = true
         embyHome = fullRendering ? nil : previous
         content = embyHome == nil ? .loading : .loaded([])
@@ -491,52 +408,77 @@ final class SourceLibrary: ObservableObject {
             let repository = EmbyRepository.shared
             let cache = AppCacheStore.shared
             let cacheGeneration = await cache.libraryGeneration
+            var displayedHome = previous
+            if !fullRendering, displayedHome == nil,
+               let cachedLibraries = await cache.items(scope: scope, key: "libraries:media-only") {
+                var cachedGroups = [EmbyMediaGroup(id: EmbyMediaGroup.librariesID,
+                                                    title: "我的媒体", items: cachedLibraries)]
+                for cachedLibrary in cachedLibraries {
+                    let cachedItems = await cache.items(
+                        scope: scope, key: "latest:titles:\(cachedLibrary.id.localID)"
+                    )
+                    cachedGroups.append(EmbyMediaGroup(
+                        id: cachedLibrary.id.localID, title: cachedLibrary.title,
+                        items: cachedItems ?? [], isLoading: cachedItems == nil
+                    ))
+                }
+                let cachedFeatured = await cache.items(scope: scope, key: "featured:titles")
+                    ?? EmbyMediaGroup.featured(in: cachedGroups)
+                guard !Task.isCancelled, generation == token else { return }
+                displayedHome = EmbyHome(scope: scope, groups: cachedGroups, featured: cachedFeatured)
+                embyHome = displayedHome
+                content = .loaded([])
+            }
             do {
                 let libraries = try await repository.mediaLibraries(for: source)
-                let cachedFeatured = await cache.items(scope: scope, key: "featured:titles")
-                let featured = previous?.featured ?? cachedFeatured ?? []
                 try Task.checkCancellation()
                 guard generation == token else { return }
 
                 var groups = [EmbyMediaGroup(id: EmbyMediaGroup.librariesID, title: "我的媒体", items: libraries)]
-                groups += libraries.map {
-                    EmbyMediaGroup(id: $0.id.localID, title: $0.title, items: [], isLoading: true)
+                groups += libraries.map { library in
+                    let cached = displayedHome?.groups.first { $0.id == library.id.localID }
+                    return EmbyMediaGroup(id: library.id.localID, title: library.title,
+                                          items: cached?.items ?? [], isLoading: true)
                 }
                 if !fullRendering {
-                    embyHome = EmbyHome(scope: scope, groups: groups, featured: previous?.featured ?? [],
-                                        featuredArtwork: previous?.featuredArtwork)
+                    embyHome = EmbyHome(scope: scope, groups: groups, featured: displayedHome?.featured ?? [],
+                                        featuredArtwork: displayedHome?.featuredArtwork)
                     content = .loaded([])
                     isLoadingEmbyHome = false
                 }
                 await cache.save(libraries, scope: scope, key: "libraries:media-only", generation: cacheGeneration)
-                await withTaskGroup(of: (Int, EmbyMediaGroup).self) { tasks in
+                var groupLoadFailed = false
+                await withTaskGroup(of: (Int, EmbyMediaGroup, Bool).self) { tasks in
                     for (index, library) in libraries.enumerated() {
                         tasks.addTask {
-                            let id = library.id.localID
-                            let key = "latest:titles:\(id)"
-                            var group = EmbyMediaGroup(id: id, title: library.title, items: [])
+                            var group = EmbyMediaGroup(id: library.id.localID, title: library.title, items: [])
                             do {
-                                let result = try await repository.latestMediaGroup(for: source, libraryID: id)
+                                let result = try await repository.latestMediaGroup(for: source, libraryID: library.id.localID)
+                                try Task.checkCancellation()
                                 group.items = result.items
                                 group.totalCount = result.totalCount
-                                try Task.checkCancellation()
-                                await cache.save(group.items, scope: scope, key: key, generation: cacheGeneration)
+                                group.isLoading = false
+                                await cache.save(group.items, scope: scope,
+                                                 key: "latest:titles:\(library.id.localID)",
+                                                 generation: cacheGeneration)
+                                return (index + 1, group, false)
                             } catch {
-                                group.items = await cache.items(scope: scope, key: key) ?? []
-                                group.errorMessage = error.localizedDescription
+                                return (index + 1, group, true)
                             }
-                            return (index + 1, group)
                         }
                     }
-                    for await (index, group) in tasks {
+                    for await (index, group, failed) in tasks {
                         guard !Task.isCancelled, generation == token else {
                             tasks.cancelAll()
                             break
                         }
+                        groupLoadFailed = groupLoadFailed || failed
                         groups[index] = group
                         if !fullRendering { embyHome?.groups[index] = group }
                     }
                 }
+                try Task.checkCancellation()
+                if groupLoadFailed { throw EmbyError.invalidResponse }
 
                 let sampledFeatured = EmbyMediaGroup.featured(in: groups)
                 await cache.save(sampledFeatured, scope: scope, key: "featured:titles", generation: cacheGeneration)
@@ -556,21 +498,9 @@ final class SourceLibrary: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, generation == token else { return }
-                if !fullRendering, previous == nil,
-                   let cachedLibraries = await cache.items(scope: scope, key: "libraries:media-only") {
-                    var cachedGroups = [EmbyMediaGroup(id: EmbyMediaGroup.librariesID, title: "我的媒体", items: cachedLibraries)]
-                    for library in cachedLibraries {
-                        let items = await cache.items(scope: scope, key: "latest:titles:\(library.id.localID)") ?? []
-                        cachedGroups.append(EmbyMediaGroup(id: library.id.localID, title: library.title, items: items))
-                    }
-                    let cachedFeatured = await cache.items(scope: scope, key: "featured:titles") ?? EmbyMediaGroup.featured(in: cachedGroups)
-                    guard !Task.isCancelled, generation == token else { return }
-                    embyHome = EmbyHome(scope: scope, groups: cachedGroups, featured: [])
-                    content = .loaded([])
-                    isLoadingEmbyHome = false
-                    _ = await prepareCarousel(cachedFeatured, source: source, token: token, publish: true)
-                }
-                if embyHome == nil { content = .failed(.message(error.localizedDescription)) }
+                embyHome = nil
+                content = .failed(.message(error.localizedDescription))
+                isLoadingEmbyHome = false
             }
         }
     }
@@ -578,16 +508,11 @@ final class SourceLibrary: ObservableObject {
     private func prepareCarousel(
         _ items: [MediaItem], source: MediaSource, token: UUID, publish: Bool
     ) async -> [MediaID: EmbyFeaturedArtwork] {
-        let artwork = await MediaThumbnailLoader.shared.prepareCarouselArtwork(items, source: source) { [weak self] id, image in
-            guard publish, let self, !Task.isCancelled, generation == token, var home = embyHome else { return }
-            var prepared = home.featuredArtwork ?? [:]
-            prepared[id] = image
-            home.featuredArtwork = prepared
-            home.featured = items.filter { prepared[$0.id] != nil }
-            embyHome = home
-        }
+        let artwork = await MediaThumbnailLoader.shared.prepareCarouselArtwork(items, source: source)
         if publish, !Task.isCancelled, generation == token, var home = embyHome {
-            home.featured = items.filter { artwork[$0.id] != nil }
+            // Publish carousel membership and prepared images together. Incremental insertion
+            // while the carousel is scrolling invalidates its layout on every finished image.
+            home.featured = items.filter { artwork[$0.id]?.poster != nil }
             home.featuredArtwork = artwork
             embyHome = home
         }
@@ -596,16 +521,15 @@ final class SourceLibrary: ObservableObject {
 
     func reload() {
         refreshGeneration += 1
-        if selectedSource?.kind == .emby, let parentID = currentEmbyParentID {
-            loadEmbyItems(parentID: parentID)
-            return
-        }
-        if selectedSource?.kind == .emby {
+        if let source = selectedSource, source.kind == .emby {
+            reloadEmbyContinueWatching(for: source)
             loadEmbyMediaGroups(fullRendering: defaults.bool(forKey: EmbyBrowsingSettings.fullRenderingKey))
             return
         }
+        embyResumeRequest?.cancel()
+        embyResumeRequest = nil
+        embyResumeSnapshot = nil
         request?.cancel()
-        moreRequest?.cancel(); loadingMore = false; paginationError = nil
         let token = UUID()
         generation = token
         isLoadingEmbyHome = false
@@ -624,6 +548,42 @@ final class SourceLibrary: ObservableObject {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
                 self.content = .failed(error as? SourceFailure ?? .message(error.localizedDescription))
             }
+        }
+    }
+
+    func continueWatching(for source: MediaSource) -> [EmbyResumeEntry] {
+        guard let snapshot = embyResumeSnapshot,
+              snapshot.scope == AppCacheStore.scope(for: source) else { return [] }
+        return snapshot.entries
+    }
+
+    func continueWatchingCount(for source: MediaSource) -> Int? {
+        guard let snapshot = embyResumeSnapshot,
+              snapshot.scope == AppCacheStore.scope(for: source) else { return nil }
+        return snapshot.totalCount
+    }
+
+    func didClearContinueWatchingProgress(for itemID: MediaID, source: MediaSource) {
+        guard let snapshot = embyResumeSnapshot,
+              snapshot.scope == AppCacheStore.scope(for: source),
+              snapshot.entries.contains(where: { $0.id == itemID }) else { return }
+        embyResumeSnapshot = EmbyResumeSnapshot(
+            scope: snapshot.scope,
+            entries: snapshot.entries.filter { $0.id != itemID },
+            totalCount: snapshot.totalCount.map { max(0, $0 - 1) }
+        )
+    }
+
+    private func reloadEmbyContinueWatching(for source: MediaSource) {
+        embyResumeRequest?.cancel()
+        let scope = AppCacheStore.scope(for: source)
+        if embyResumeSnapshot?.scope != scope { embyResumeSnapshot = nil }
+        embyResumeRequest = Task { [weak self] in
+            guard let result = try? await EmbyRepository.shared.resumablePlayback(for: source),
+                  !Task.isCancelled, let self, let selectedSource = self.selectedSource,
+                  AppCacheStore.scope(for: selectedSource) == scope else { return }
+            self.embyResumeSnapshot = EmbyResumeSnapshot(scope: scope, entries: result.entries,
+                                                         totalCount: result.totalCount ?? (result.hasMore ? nil : result.entries.count))
         }
     }
 

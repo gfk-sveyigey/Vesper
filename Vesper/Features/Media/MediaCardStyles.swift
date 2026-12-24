@@ -38,17 +38,18 @@ struct MediaCardBackdrop: View {
 }
 
 struct MediaArtworkBorder: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
     let cornerRadius: CGFloat
     var isSelected = false
 
+    static let color = Color(uiColor: .quaternaryLabel)
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
-        let stroke = colorScheme == .dark ? Color.white : Color.black
+        let stroke = isSelected ? Color.accentColor.opacity(0.5) : Self.color
         content
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder((isSelected ? Color.accentColor : stroke).opacity(0.5), lineWidth: 1)
+                shape.strokeBorder(stroke, lineWidth: 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

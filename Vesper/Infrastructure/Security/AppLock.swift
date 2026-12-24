@@ -58,6 +58,8 @@ final class AppLock: ObservableObject {
     var settingsVisibleProvider: (() -> Bool)?
     var isSettingsVisible: Bool { settingsVisibleProvider?() ?? false }
     private var authenticationCompletion: (() -> Void)?
+    private var playbackReauthentication: (requestID: UUID, success: () -> Void, stopPlayback: (() -> Void)?)?
+    @Published private(set) var canCancelPlaybackReauthentication = false
     private var automaticBiometricAttemptRequestID: UUID?
     private(set) var isBiometricAuthenticationInProgress = false
 
@@ -79,6 +81,12 @@ final class AppLock: ObservableObject {
     }
     var protectsSources: Bool {
         isEnabled && ["source", "both"].contains(UserDefaults.standard.string(forKey: Self.scopeKey) ?? "launch")
+    }
+
+    var backgroundGraceExpired: Bool {
+        guard let lastBackgroundDate else { return false }
+        let seconds = UserDefaults.standard.double(forKey: Self.timeoutKey)
+        return Date().timeIntervalSince(lastBackgroundDate) >= seconds
     }
 
     private static var isSystemAuthenticationEnabled: Bool {
@@ -137,6 +145,23 @@ final class AppLock: ObservableObject {
         if purpose == .appUnlock { isLocked = true }
     }
 
+    func reauthenticateProtectedPlayback(onSuccess: @escaping () -> Void, onFailure: @escaping () -> Void) {
+        guard protectsSources, playbackReauthentication == nil else { return }
+        let scope = UserDefaults.standard.string(forKey: Self.scopeKey)
+        let purpose: AuthenticationPurpose = scope == "both" && !Self.isSystemAuthenticationEnabled
+            ? .appUnlock : .sourcePrivacy
+        requestAuthentication(purpose)
+        playbackReauthentication = (authenticationRequestID, onSuccess, onFailure)
+        canCancelPlaybackReauthentication = true
+    }
+
+    func reportAuthenticationFailure() {
+        guard playbackReauthentication?.requestID == authenticationRequestID else { return }
+        let stopPlayback = playbackReauthentication?.stopPlayback
+        playbackReauthentication?.stopPlayback = nil
+        stopPlayback?()
+    }
+
     func claimAutomaticBiometricAttempt(for requestID: UUID) -> Bool {
         guard authenticationRequest != nil, authenticationRequestID == requestID,
               automaticBiometricAttemptRequestID != requestID else { return false }
@@ -145,7 +170,18 @@ final class AppLock: ObservableObject {
     }
 
     func cancelAuthentication() {
-        guard authenticationRequest != .appUnlock else { return }
+        guard authenticationRequest != .appUnlock || canCancelPlaybackReauthentication else { return }
+        reportAuthenticationFailure()
+        playbackReauthentication = nil
+        canCancelPlaybackReauthentication = false
+        // Cancelling playback verification never dismisses the app-wide lock.
+        guard authenticationRequest != .appUnlock else {
+            // Invalidate a biometric result already in flight without starting another attempt.
+            let requestID = UUID()
+            automaticBiometricAttemptRequestID = requestID
+            authenticationRequestID = requestID
+            return
+        }
         authenticationRequest = nil
         authenticationCompletion = nil
     }
@@ -256,9 +292,8 @@ final class AppLock: ObservableObject {
                 return
             }
             let scope = UserDefaults.standard.string(forKey: Self.scopeKey) ?? "launch"
-            let seconds = UserDefaults.standard.double(forKey: Self.timeoutKey)
-            guard let backgroundDate = lastBackgroundDate else { return }
-            let withinGrace = Date().timeIntervalSince(backgroundDate) < seconds
+            guard lastBackgroundDate != nil else { return }
+            let withinGrace = !backgroundGraceExpired
             let requiresLock = scope == "launch" || scope == "both"
             let requiresSettingsAuth = isEnabled && isSettingsVisible && !withinGrace
             isLocked = requiresLock && !withinGrace
@@ -279,6 +314,10 @@ final class AppLock: ObservableObject {
     }
 
     func didAuthenticate(_ purpose: AuthenticationPurpose) {
+        let reauthentication = playbackReauthentication?.requestID == authenticationRequestID
+            ? playbackReauthentication : nil
+        playbackReauthentication = nil
+        canCancelPlaybackReauthentication = false
         let completion = authenticationCompletion
         authenticationCompletion = nil
         var transaction = Transaction(animation: nil)
@@ -293,6 +332,7 @@ final class AppLock: ObservableObject {
         }
         if purpose == .settingsAccess { settingsAuthorized = true }
         if purpose == .disableProtection { settingsAuthorized = false }
+        reauthentication?.success()
         completion?()
     }
 

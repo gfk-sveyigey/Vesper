@@ -4,6 +4,7 @@ struct LocalFileEntry: Identifiable, Hashable, Sendable {
     let path: String
     let name: String
     let isDirectory: Bool
+    var dateAdded: Date? = nil
     var id: String { path }
 }
 
@@ -26,19 +27,41 @@ actor LocalFileStore {
     func entries(root: URL, directory: String) throws -> [LocalFileEntry] {
         try access(root) { base in
             let folder = try checked(directory, root: base)
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
+                                            .addedToDirectoryDateKey, .creationDateKey]
             return try FileManager.default.contentsOfDirectory(at: folder,
-                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: Array(keys),
                 options: [.skipsHiddenFiles]).compactMap { url in
-                    let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-                    guard values.isSymbolicLink != true,
-                          values.isDirectory == true || values.isRegularFile == true else { return nil }
+                    let values = try url.resourceValues(forKeys: keys)
+                    guard isVisibleEntry(values) else { return nil }
                     return LocalFileEntry(path: directory.isEmpty ? url.lastPathComponent : directory + "/" + url.lastPathComponent,
-                                          name: url.lastPathComponent, isDirectory: values.isDirectory == true)
+                                          name: url.lastPathComponent, isDirectory: values.isDirectory == true,
+                                          dateAdded: values.addedToDirectoryDate ?? values.creationDate)
                 }.sorted {
                     if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
                     return $0.name.localizedStandardCompare($1.name) == .orderedAscending
                 }
         }
+    }
+
+    /// Count the same immediate files and folders that the browser can display.
+    func folderItemCount(root: URL, directory: String) throws -> Int {
+        try access(root) { base in
+            let folder = try checked(directory, root: base)
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+            let urls = try FileManager.default.contentsOfDirectory(at: folder,
+                includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+            var count = 0
+            for url in urls {
+                try Task.checkCancellation()
+                if isVisibleEntry(try url.resourceValues(forKeys: keys)) { count += 1 }
+            }
+            return count
+        }
+    }
+
+    private func isVisibleEntry(_ values: URLResourceValues) -> Bool {
+        values.isSymbolicLink != true && (values.isDirectory == true || values.isRegularFile == true)
     }
 
     /// Preserve relative paths and never follow symbolic links outside this source.

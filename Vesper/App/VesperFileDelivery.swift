@@ -25,9 +25,9 @@ final class VesperFileDeliveryDelegate: NSObject, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
-        FileDeliveryLog.write("App 收到打开文件事件，参数=\(options.keys.map(\.rawValue).sorted())")
         let openInPlace = options[.openInPlace] as? Bool ?? false
-        return FileDeliveryRouter.receive(url, origin: "app.open", requiresCopy: !openInPlace)
+        FileDeliveryLog.write("App 收到打开文件事件，openInPlace=\(openInPlace)")
+        return FileDeliveryRouter.receive(url, origin: "app.open")
     }
 
     func application(
@@ -54,6 +54,10 @@ enum FileDeliveryRouter {
     @discardableResult
     static func receive(_ url: URL, origin: String, requiresCopy: Bool = true) -> Bool {
         FileDeliveryLog.write("入口=\(origin) scheme=\(url.scheme ?? "nil") extension=\(url.pathExtension)")
+        if url.scheme?.lowercased() == "vesper", url.host == "share-inbox", url.path.isEmpty {
+            Task { await IncomingVideoReceiver.shared.receiveSharedBatches() }
+            return true
+        }
         // A control event sent from Safari tests the same external URL callbacks
         // without depending on a file provider or document-type association.
         if url.scheme?.lowercased() == "vesper-import-diagnostic", url.host == "ping" {

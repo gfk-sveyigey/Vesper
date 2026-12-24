@@ -3,17 +3,16 @@
 ## 依赖边界
 
 - `PlaybackCore` 是播放调度和播放状态的唯一所有者；UI 不直接依赖具体播放内核。
-- `PlaybackContracts` 定义不包含上游类型的稳定边界。AetherEngine 和 SwiftVLC 各自封装在独立动态 Framework bridge 中。
-- AetherEngine 负责主流播放，SwiftVLC/libVLC 负责备用兼容；两者不能同时持有活动播放会话。
-- 旧引擎实现不得作为备用代码或直接依赖保留。播放设置和控制 UI 仍属于 Vesper。
+- App 直接链接 AetherEngine，PlaybackCore 统一调度播放，AetherDriver 负责适配原生和非原生播放路径。
+- 播放设置和控制 UI 由 Vesper 管理。
 - 本地/在线来源与播放能力分别建模。服务器转码只能由已授权的服务器来源提供，不能把本地或相册文件静默上传。
-- SwiftPM 模块隔离不等于二进制符号隔离；需要审计最终 Mach-O 动态依赖、namespace 和导出符号。
+- 打包时检查所需的动态库和资源包是否随 App 分发。
 
 ## 建议职责分层
 
 - **Presentation**：页面、视图状态、用户操作和可访问性。
-- **Application**：打开媒体、恢复进度、切换引擎及偏好应用。
-- **Playback**：PlaybackCore、公开契约及引擎 bridge。
+- **Application**：打开媒体、恢复进度及应用播放偏好。
+- **Playback**：PlaybackCore、播放状态模型与 AetherDriver。
 - **Library / Sources**：媒体来源发现、描述和访问。
 - **Persistence**：用户设置、播放历史和进度。
 
@@ -24,14 +23,14 @@
 - 媒体身份、显示元数据和播放地址/访问参数分开建模；不要把 URL 字符串当作完整媒体模型。
 - 本地资源的权限句柄必须覆盖整个 native reader 生命周期，包括关闭/切换过程。
 - 播放状态、进度、错误和可用轨道以当前 driver 状态为准，不从 UI 推测。
-- 跨引擎恢复通过位置与轨道语义信息完成，不复用 engine-local track ID。
+- 重建播放器时通过位置与轨道语义信息恢复状态，不复用旧播放器的轨道 ID。
 
 ## 播放呈现与 PiP
 
 - 全屏、紧凑播放器和系统 PiP 共用一个播放会话；呈现切换不得创建第二个 decoder。
-- 不实现 App 内可拖动浮窗。PiP 走当前 bridge 所支持的 Apple API，并在设备上验证。
+- 不实现 App 内可拖动浮窗。PiP 走Aether 支持的 Apple API，并在设备上验证。
 - 系统媒体控制、播放状态和 Now Playing 信息必须映射到同一 PlaybackCore 会话。
-- 不同引擎的 PiP 与外接播放能力不同，未实测前不得作为通用能力承诺。
+- Aether 的 PiP 与外接播放能力按实际播放路径和目标设备确认，未实测前不作通用承诺。
 
 ## 并发、错误与资源
 
@@ -41,7 +40,7 @@
 
 ## 依赖和许可
 
-- AetherEngine 固定为 7.72.0；SwiftVLC 固定为 1.0.0。直接和二进制依赖版本见 `Playback/Dependencies.json`。
-- VLC 静态 XCFramework 只能链接到 VLC bridge；Aether 使用独立命名的动态 FFmpeg Framework 闭包。
+- AetherEngine 固定为 7.78.0。直接和二进制依赖版本见 `Playback/Dependencies.json`。
+- 保留 Aether 的动态 FFmpeg 依赖及打包检查。
 - 每次升级都要检查 API、平台支持、Mach-O 依赖、符号导出、许可证和真机回归。
 - 各上游及二进制依赖许可证需按实际分发方式单独审核；资源目录中的 notices 不构成合规保证。

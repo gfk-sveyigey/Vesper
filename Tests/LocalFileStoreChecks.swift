@@ -19,11 +19,18 @@ struct LocalFileStoreChecks {
         let entries = try await store.entries(root: root, directory: "")
         precondition(entries.first?.name == "Folder")
         let clip = entries.first { $0.name == "clip.mov" }!
+        precondition(clip.dateAdded != nil)
         try await store.rename(root: root, entry: clip, name: "renamed.mov")
         let renamed = LocalFileEntry(path: "renamed.mov", name: "renamed.mov", isDirectory: false)
         try await store.move(root: root, entry: renamed, directory: "Folder")
         let movedPayload = try Data(contentsOf: root.appendingPathComponent("Folder/renamed.mov"))
         precondition(movedPayload == payload)
+        try payload.write(to: root.appendingPathComponent("Folder/.hidden.mov"))
+        try payload.write(to: root.appendingPathComponent("Folder/Child/nested.mov"))
+        try manager.createSymbolicLink(at: root.appendingPathComponent("Folder/Link"), withDestinationURL: outside)
+        let itemCount = try await store.folderItemCount(root: root, directory: "Folder")
+        precondition(itemCount == 2)
+        try await expectFailure { _ = try await store.folderItemCount(root: root, directory: "Folder/Link") }
         try payload.write(to: root.appendingPathComponent("duplicate.mov"))
         let duplicate = LocalFileEntry(path: "duplicate.mov", name: "duplicate.mov", isDirectory: false)
         try await expectFailure { try await store.rename(root: root, entry: duplicate, name: "Folder") }

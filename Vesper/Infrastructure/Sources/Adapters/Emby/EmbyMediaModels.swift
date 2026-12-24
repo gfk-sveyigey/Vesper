@@ -1,5 +1,4 @@
 import Foundation
-import PlaybackContracts
 
 struct EmbyMediaStreamDetails: Hashable, Sendable, Identifiable {
     let id: Int
@@ -127,7 +126,6 @@ struct EmbyMediaGroup: Identifiable, Sendable {
     var items: [MediaItem]
     var totalCount: Int? = nil
     var isLoading = false
-    var errorMessage: String? = nil
 
     static func featured(in groups: [Self], count: Int = 10) -> [MediaItem] {
         let candidates = groups.filter { $0.id != librariesID }.flatMap(\.items)
@@ -144,6 +142,17 @@ struct EmbyEpisode: Identifiable, Sendable {
     let is4K: Bool
     let dolbyVision: Bool
     let dolbyAtmos: Bool
+    var id: MediaID { item.id }
+}
+
+struct EmbyResumeEntry: Identifiable, Sendable {
+    let item: MediaItem
+    let position: Double
+    let lastPlayedAt: Date?
+    let seriesName: String?
+    let seasonName: String?
+    let seasonNumber: Int?
+    let episodeNumber: Int?
     var id: MediaID { item.id }
 }
 
@@ -228,7 +237,6 @@ struct EmbyPlaybackResource: Sendable {
     let duration: Double
     let resumePosition: Double?
     let subtitles: [EngineExternalSubtitle]
-    var bitRate: Double? = nil
 }
 struct EmbyTranscodeResult: Sendable {
     let resource: TranscodedPlaybackResource

@@ -1,13 +1,11 @@
 import Foundation
 import UIKit
 import AVKit
-import PlaybackContracts
 internal import AetherEngine
 
-/// AetherEngine and its complete decode dependency closure link ONLY here.
-@MainActor public final class AetherDriver: PlaybackDriver {
-    public let id: EngineID = .aether
+@MainActor public final class AetherDriver {
     private var engine: AetherEngine?
+    private var localPreview: FrameExtractor?
     private let surface = AetherPlayerView(frame: .zero)
     private var configuration = EngineConfiguration()
     private var lastUsableSnapshot: EngineSnapshot?
@@ -17,8 +15,8 @@ internal import AetherEngine
     private var pip: AVPictureInPictureController?
     private weak var pipLayer: AVPlayerLayer?
     private weak var pipSampleLayer: AVSampleBufferDisplayLayer?
-    public var restoreUI: ((@escaping (Bool) -> Void) -> Void)?
     public var view: UIView { surface }
+    public var nowPlayingAVPlayer: AVPlayer? { engine?.currentAVPlayer }
     public init() {}
 
     /// Process-wide sink: do not capture a driver or reinstall for every load.
@@ -186,8 +184,6 @@ internal import AetherEngine
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
     public func load(url: URL, configuration: EngineConfiguration) async throws {
-        measuresNetworkInput = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-        downloadSessionID = UUID().uuidString
         let engine = try AetherEngine()
         self.engine = engine
         engine.deactivatesAudioSessionOnStop = false
@@ -196,11 +192,31 @@ internal import AetherEngine
         // pipelines still use the existing foreground/error recovery paths.
         engine.retainsVideoPipelineWhenBackgrounded = true
         engine.bind(view: surface)
+        try await load(url: url, configuration: configuration, on: engine)
+    }
+
+    public var canReplaceMediaInPictureInPicture: Bool {
+        pip?.isPictureInPictureActive == true && pipLayer != nil && pipLayer === engine?.nativePlayerLayer
+    }
+
+    public func replaceMediaInPictureInPicture(url: URL, configuration: EngineConfiguration) async throws {
+        guard let engine else { throw PlaybackCoreError.failed("画中画播放器已关闭。") }
+        engine.prepareForItemReplacement()
+        try await load(url: url, configuration: configuration, on: engine)
+    }
+
+    private func load(url: URL, configuration: EngineConfiguration, on engine: AetherEngine) async throws {
+        await localPreview?.shutdown()
+        try Task.checkCancellation()
+        localPreview = url.isFileURL ? FrameExtractor(url: url) : nil
+        measuresNetworkInput = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        downloadSessionID = UUID().uuidString
         self.configuration = configuration
         lastUsableSnapshot = nil
         configure(configuration)
         var options = LoadOptions()
         options.autoplay = configuration.autoplay
+        options.audioShaping = AudioShaping(binaural: configuration.headphoneSpatialAudio)
         options.preferredDecodePath = configuration.decoder == .software ? .software : .automatic
         options.httpHeaders = configuration.requestHeaders
         // Prepare engine-owned subtitle rendering for inline and PiP playback.
@@ -220,12 +236,16 @@ internal import AetherEngine
     }
     public func configure(_ configuration: EngineConfiguration) {
         let disablingAutomaticPiP = self.configuration.automaticPiP && !configuration.automaticPiP
+        let spatialAudioChanged = self.configuration.headphoneSpatialAudio != configuration.headphoneSpatialAudio
         self.configuration = configuration
         if disablingAutomaticPiP {
             manualPiPRequested = false
             discardPiPController()
         }
         engine?.setNativeSubtitleRendering(true)
+        if spatialAudioChanged {
+            engine?.setAudioShaping(AudioShaping(binaural: configuration.headphoneSpatialAudio))
+        }
         engine?.backgroundPlaybackEnabled = configuration.backgroundEnabled
         engine?.volume = configuration.muted ? 0 : 1
         engine?.setRate(configuration.rate)
@@ -239,13 +259,36 @@ internal import AetherEngine
         engine?.videoGravity = configuration.fillsScreen && pip?.isPictureInPictureActive != true ? .resizeAspectFill : .resizeAspect
         pip?.canStartPictureInPictureAutomaticallyFromInline = configuration.automaticPiP
     }
-    public func play() throws { engine?.play() }
+    public func play() { engine?.play() }
     public func pause() { engine?.pause() }
-    public func seek(to seconds: Double) async throws { guard let engine else { throw PlaybackCoreError.cancelled }; await engine.seek(to: seconds, exact: true); try Task.checkCancellation() }
+    public var renderedFrameMarker: Double? {
+        guard let engine, engine.sourceTimeFollowsPicture, engine.sourceTime.isFinite else { return nil }
+        return engine.sourceTime
+    }
+    public func seek(to seconds: Double) async throws { try await seek(to: seconds, fast: false) }
+    public func seek(to seconds: Double, fast: Bool) async throws {
+        guard let engine else { throw PlaybackCoreError.cancelled }
+        await engine.seek(to: seconds, exact: !fast)
+        try Task.checkCancellation()
+    }
+    public func scrubPreview(at seconds: Double) async -> UIImage? {
+        guard let engine else { return nil }
+        let sourceWidth = Int(engine.sourceVideoWidth)
+        let previewWidth = sourceWidth > 0 ? sourceWidth : 1920
+        if let localPreview {
+            let image = await localPreview.thumbnail(at: seconds, maxWidth: previewWidth)
+            return image.map { UIImage(cgImage: $0) }
+        }
+        let frame = await engine.scrubPreviewFrame(atSeconds: seconds, refined: false, maxWidth: previewWidth,
+                                                   isCancelled: { Task.isCancelled })
+        return frame.map { UIImage(cgImage: $0.image) }
+    }
     public func shutdown() async {
         pip?.delegate = nil; pip?.stopPictureInPicture(); pip = nil; pipLayer = nil; pipSampleLayer = nil
         engine?.stop(finalTeardown: true)
         await engine?.releaseScrubPreviewDecoders()
+        await localPreview?.shutdown()
+        localPreview = nil
         engine = nil
         manualPiPRequested = false
     }
@@ -278,6 +321,11 @@ internal import AetherEngine
 
 /// Probing does not create a playback engine or touch the audio session.
 public enum AetherMediaProbe {
+    static func thumbnail(_ url: URL) async -> UIImage? {
+        let image = await FrameExtractor(url: url).thumbnail(at: 0, maxWidth: 900)
+        return image.map { UIImage(cgImage: $0) }
+    }
+
     public static func inspect(_ url: URL) throws -> MediaProbe {
         let probe = try AetherEngine.probe(url: url)
         var result = MediaProbe()
@@ -309,7 +357,7 @@ public enum AetherMediaProbe {
     }
 }
 
-/// Keep upstream types behind the playback bridge.
+/// Prepare a source without opening another playback session.
 public enum AetherSourcePrewarm {
     public static func prepare(url: URL, headers: [String: String], byteBudget: Int) async -> Bool {
         let report = await AetherEngine.prewarm(url: url, httpHeaders: headers, byteBudget: byteBudget)

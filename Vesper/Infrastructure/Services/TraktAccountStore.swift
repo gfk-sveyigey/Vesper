@@ -515,7 +515,7 @@ struct TraktScrobbleState {
     }
 }
 
-/// Shared by both engines. Loading, seeking and decoder replacement are not playback events.
+/// Loading, seeking and decoder replacement are not playback events.
 @MainActor
 final class TraktPlaybackReporter {
     private let account: TraktAccountStore
@@ -552,8 +552,8 @@ final class TraktPlaybackReporter {
         if let action = state.update(playing: playing, ended: ended) { enqueue(action, progress: progress) }
     }
 
-    func finish() {
-        if let action = state.finish(),
+    func finish(reportStop: Bool = true) {
+        if reportStop, let action = state.finish(),
            let progress = TraktScrobbleState.progress(position: position, duration: duration) {
             enqueue(action, progress: progress)
         }
@@ -659,7 +659,7 @@ private final class TraktScrobbleSender {
     }
 }
 
-enum EmbyProgressSource: String, CaseIterable, Identifiable {
+enum EmbyProgressSource: String, CaseIterable, Identifiable, Equatable {
     case trakt, server, local
     var id: String { rawValue }
     var titleKey: String {

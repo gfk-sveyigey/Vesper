@@ -1,5 +1,4 @@
 import Foundation
-import PlaybackContracts
 
 enum EmbySkipSettings {
     static let introKey = "emby.skip.intro"

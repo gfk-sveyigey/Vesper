@@ -12,6 +12,7 @@ final class MediaLayoutSettings: ObservableObject {
         case browserListTop, browserListLeading, browserListBottom, browserListTrailing
         case browserListRowHeight, browserListImageTop, browserListImageLeading, browserListImageBottom, browserListImageTrailing
         case sourceListRowHeight, sourceListIconTop, sourceListIconLeading, sourceListIconBottom, sourceListIconTrailing
+        case mediaToolbarIconSize
 
         case mediaHeaderHeight, mediaGlassStrength, mediaGlassTint, mediaContentBlur
         case mediaGlassBorderWidth, mediaGlassBorderBlur, mediaGlassBorderOpacity
@@ -45,6 +46,7 @@ final class MediaLayoutSettings: ObservableObject {
             case .browserListImageTop, .browserListImageLeading, .browserListImageBottom, .browserListImageTrailing: 4
             case .sourceListRowHeight: 104
             case .sourceListIconTop, .sourceListIconLeading, .sourceListIconBottom, .sourceListIconTrailing: 8
+            case .mediaToolbarIconSize: 17
             case .mediaHeaderHeight: 54
             case .mediaGlassStrength: 5
             case .mediaGlassTint: 50
@@ -78,6 +80,7 @@ final class MediaLayoutSettings: ObservableObject {
             case .browserListImageTop, .browserListImageLeading, .browserListImageBottom, .browserListImageTrailing: 0...60
             case .sourceListRowHeight: 64...240
             case .sourceListIconTop, .sourceListIconLeading, .sourceListIconBottom, .sourceListIconTrailing: 0...60
+            case .mediaToolbarIconSize: 10...32
             case .episodeCardWidth, .episodeCardHeight: 120...1200
             case .mediaHeaderHeight: 30...120
             case .mediaGlassStrength, .mediaGlassTint, .mediaGlassBorderOpacity, .mediaEdgeTopStrength, .mediaEdgeTopMaxStrength, .mediaEdgeBottomStrength, .mediaEdgeTint, .carouselBlurHeight, .carouselBlurStrength, .carouselBlurTint: 0...100
@@ -148,8 +151,14 @@ struct MediaView: View {
     @EnvironmentObject private var playback: PlaybackSession
     @EnvironmentObject private var incomingVideos: IncomingVideoReceiver
     @AppStorage("appearance.accent") private var accent = "vesper"
+    private var localDeviceBrowser = DeviceMediaBrowserPreferences(sourceKind: .local)
+    private var photosDeviceBrowser = DeviceMediaBrowserPreferences(sourceKind: .photos)
+    private var deviceBrowser: DeviceMediaBrowserPreferences {
+        library.selectedSource?.kind == .photos ? photosDeviceBrowser : localDeviceBrowser
+    }
     @ObservedObject private var layout = MediaLayoutSettings.shared
     @Namespace private var artworkZoom
+    @Namespace private var mediaSourceGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsEmbyShortcuts = false
     @State private var mediaScrollPosition = ScrollPosition(edge: .top)
@@ -202,27 +211,30 @@ struct MediaView: View {
             }
         }
         .navigationDestination(for: EmbyMediaRoute.self) { route in
-            if route.opensLibrary || route.opensFavorites {
+            if route.opensLibrary || route.opensFavorites || route.opensResume {
+                let scope: EmbyBrowseScope = route.opensResume ? .resume : (route.opensFavorites ? .favorites : .titles)
                 EmbySeriesBrowserView(source: route.source, groupTitle: route.title,
-                                      parentID: route.opensFavorites ? nil : route.itemID,
-                                      scope: route.opensFavorites ? .favorites : .titles,
-                                      artworkZoom: artworkZoom, openDetail: { path.append($0) })
+                                      parentID: route.opensLibrary ? route.itemID : nil,
+                                      scope: scope,
+                                      artworkZoom: route.opensFavorites ? artworkZoom : nil,
+                                      openDetail: { path.append($0) })
+                    .navigationTransition(.automatic)
             } else if let item = route.item {
                 if route.origin == .carousel {
                     let detail = MediaDetailView(source: route.source, series: item,
                                                       startsWithCarouselInformationHidden: true,
-                                                      initialHeroArtwork: library.embyHome?.featuredArtwork?[item.id]
-                                                        ?? EmbyFeaturedArtwork(poster: library.embyHome?.artwork?[item.id.localID], logo: nil))
+                                                      initialHeroArtwork: library.embyHome?.featuredArtwork?[item.id])
                         .background {
                             CarouselDetailCrossfade.ReturnObserver(transition: carouselCrossfade,
                                                                    reduceMotion: reduceMotion)
                         }
                     detail
-                } else if item.isEmbySeries {
+                } else if route.usesStandardDetailTransition {
                     MediaDetailView(source: route.source, series: item)
-                        .navigationTransition(.zoom(sourceID: route, in: artworkZoom))
+                        .navigationTransition(.automatic)
                 } else {
                     MediaDetailView(source: route.source, series: item)
+                        .navigationTransition(.zoom(sourceID: route, in: artworkZoom))
                 }
             }
         }
@@ -237,7 +249,7 @@ struct MediaView: View {
     }
 
     private var featured: [MediaItem] {
-        guard library.selectedSource?.kind == .emby, !library.canNavigateBack,
+        guard library.selectedSource?.kind == .emby,
               let source = library.selectedSource, let home = library.embyHome,
               home.scope == AppCacheStore.scope(for: source) else { return [] }
         return home.featured
@@ -251,105 +263,41 @@ struct MediaView: View {
 
     private var mediaContent: some View {
         let featured = featured
-        let showsFeaturedRegion = library.selectedSource?.kind == .emby && !library.canNavigateBack
+        let showsFeaturedRegion = library.selectedSource?.kind == .emby
         let title: LocalizedStringKey = library.selectedSource.map { LocalizedStringKey("\($0.name)") } ?? "媒体"
         return VesperRootScrollView(title: title, extendsContentUnderHeader: showsFeaturedRegion,
-                                   showsLoading: isLoadingMedia, usesMediaScrollEdges: true,
+                                   showsLoading: isLoadingMedia,
                                    scrollPosition: $mediaScrollPosition,
                                    onVerticalOffsetChange: updateMediaScrollOffset,
                                    onVerticalScrollPhaseChange: updateMediaScrollPhase,
                                    onTopPullChange: expandEmbyShortcuts(forTopPull:)) {
-            VStack(alignment: .leading, spacing: 20) {
-                if let source = library.selectedSource, showsFeaturedRegion {
-                    EmbyFeaturedCarousel(source: source, items: featured, artwork: library.embyHome?.artwork,
+            if let source = library.selectedSource, source.kind == .emby {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    EmbyFeaturedCarousel(source: source, items: featured,
                                          featuredArtwork: library.embyHome?.featuredArtwork,
                                          isMediaRoot: path.isEmpty && pendingCarouselRoute == nil,
                                          hidesInformation: hidesCarouselInformation,
                                          openDetail: openCarouselDetail)
-                }
-                if library.selectedSource == nil {
-                    VesperCenteredEmptyContent(message: "未选择媒体来源", symbol: AppSection.media.symbol)
-                } else if library.selectedSource?.kind == .emby, library.isLoadingEmbyHome, library.embyHome == nil {
-                    EmptyView()
-                } else if library.selectedSource?.kind == .emby, !library.canNavigateBack, library.embyHome != nil {
-                    if let source = library.selectedSource {
+                    if library.embyHome != nil {
                         recentPlaybackGroup(source: source)
-                    }
-                    embyMediaGroups
-                } else {
-                    switch library.content {
-                    case .unselected: EmptyView()
-                    case .loading: EmptyView()
-                    case .loaded(let items):
-                        if items.isEmpty {
-                            VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
-                        } else {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: CGFloat(layout[.itemSpacing])), count: 3),
-                                      spacing: CGFloat(layout[.itemVerticalPadding]) * 2) {
-                                ForEach(items) { item in
-                                    if let source = library.selectedSource {
-                                        Button {
-                                            if item.isContainer { library.open(item) }
-                                            else { playback.play(item, in: source, queue: items.filter { !$0.isContainer }) }
-                                        } label: {
-                                            MediaThumbnail(source: source, item: item, playback: playback,
-                                                           imageOrientation: .portrait,
-                                                           fixedHeight: layout.thumbnailHeight)
-                                                .modifier(DeviceMediaCardBackground(enabled: source.kind == .local || source.kind == .photos))
-                                                .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback) { EmptyView() })
-                                        .disabled(!source.capabilities.contains(.playback))
-                                        .accessibilityLabel(Text(verbatim: item.title))
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, CGFloat(layout[.endPadding]))
-                            .padding(.vertical, CGFloat(layout[.itemVerticalPadding] + layout[.scrollPadding]))
-                            if library.selectedSource?.kind == .emby, library.hasMoreEmbyItems {
-                                Button("加载更多") { library.loadMoreEmbyItems() }
-                                    .frame(maxWidth: .infinity)
-                                    .disabled(library.loadingMore)
-                                if library.loadingMore { ProgressView().frame(maxWidth: .infinity) }
-                                if let message = library.paginationError {
-                                    Text(verbatim: message).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    case .failed(let error):
-                        if case .message(let message) = error {
-                            ContentUnavailableView {
-                                Label("无法加载来源", systemImage: "exclamationmark.triangle")
-                            } description: { Text(verbatim: message) } actions: {
-                                Button("重试") { library.reload() }
-                            }
-                        } else {
-                            ContentUnavailableView {
-                                Label(LocalizedStringKey(error == .offline ? "来源离线" : "无法加载来源"), systemImage: error == .offline ? "wifi.slash" : "exclamationmark.triangle")
-                            } actions: {
-                                Button("重试") { library.reload() }
-                            }
-                        }
+                        embyMediaGroups
+                    } else if !library.isLoadingEmbyHome {
+                        mediaSourceContent
+                            .padding(.top, 20)
                     }
                 }
-            }
-            .overlay(alignment: .topLeading) {
-                // Keep the window anchor inside the scroll content. A UIKit
-                // background sibling of the root scroll view breaks native
-                // tab reselection scrolling on iOS.
-                CarouselDetailCrossfade.Anchor(transition: carouselCrossfade)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    // Keep the window anchor inside the scroll content so it
+                    // doesn't interfere with native tab reselection scrolling.
+                    CarouselDetailCrossfade.Anchor(transition: carouselCrossfade)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            } else {
+                mediaSourceContent
             }
         } actions: {
-            if library.canNavigateBack {
-                Button("返回", systemImage: "chevron.left") { library.navigateEmbyBack() }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .glassEffect(.regular.interactive(), in: .circle)
-            }
             if !library.visibleSources.isEmpty {
                 mediaSourceMenu()
             }
@@ -370,27 +318,74 @@ struct MediaView: View {
     }
 
     @ViewBuilder
+    private var mediaSourceContent: some View {
+        if let source = library.selectedSource {
+            switch library.content {
+            case .unselected: EmptyView()
+            case .loading: EmptyView()
+            case .loaded(let items):
+                if items.isEmpty {
+                    VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
+                } else {
+                    deviceMedia(items, source: source)
+                }
+            case .failed(let error):
+                if source.kind == .emby {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 32))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text("媒体来源无效")
+                            .font(.headline)
+                        Text("Emby登录失败，请检查来源设置。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, CGFloat(layout[.endPadding]))
+                } else if case .message(let message) = error {
+                    ContentUnavailableView {
+                        Label("无法加载来源", systemImage: "exclamationmark.triangle")
+                    } description: { Text(verbatim: message) } actions: {
+                        Button("重试") { library.reload() }
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("无法加载来源", systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("重试") { library.reload() }
+                    }
+                }
+            }
+        } else {
+            VesperCenteredEmptyContent(message: "未选择媒体来源", symbol: AppSection.media.symbol)
+        }
+    }
+
+    @ViewBuilder
     private func recentPlaybackGroup(source: MediaSource) -> some View {
-        let entries = playback.history
-            .filter { $0.source.id == source.id && $0.hiddenFromHistory != true }
-            .sorted { $0.watchedAt > $1.watchedAt }
+        let entries = library.continueWatching(for: source)
         if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Text("继续播放")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, CGFloat(layout[.endPadding]))
-                    .padding(.vertical, CGFloat(layout[.titlePadding]))
+                groupHeader {
+                    groupTitleLink(.resume(source), totalCount: library.continueWatchingCount(for: source))
+                }
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
-                        ForEach(entries.prefix(20)) { entry in
-                            RecentEmbyPlaybackCard(source: source, entry: entry,
-                                                   open: { item in
-                                                       path.append(EmbyMediaRoute.detail(source, item, origin: .shelf("recent")))
+                        ForEach(entries) { entry in
+                            RecentEmbyPlaybackCard(source: source, entry: entry, artworkZoom: artworkZoom,
+                                                   open: { route in
+                                                       path.append(route)
                                                    },
                                                    clear: { item in
-                                                       Task { try? await playback.clearProgress(for: item, source: source) }
+                                                       Task {
+                                                           do {
+                                                               try await playback.clearProgress(for: item, source: source)
+                                                               library.didClearContinueWatchingProgress(for: item.id, source: source)
+                                                           } catch { }
+                                                       }
                                                    },
                                                    setPlayed: { item, played in
                                                        playback.setPlayed(played, for: item, source: source)
@@ -406,6 +401,7 @@ struct MediaView: View {
                 .id(library.refreshGeneration)
                 .padding(.vertical, CGFloat(layout[.scrollPadding]))
             }
+            .padding(.top, 20)
         }
     }
 
@@ -418,106 +414,172 @@ struct MediaView: View {
             }
             if visibleGroups.isEmpty {
                 VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
+                    .padding(.top, 20)
             } else {
-                VStack(alignment: .leading, spacing: CGFloat(layout[.groupSpacing])) {
-                    ForEach(visibleGroups) { group in
-                        VStack(alignment: .leading, spacing: 0) {
-                            groupTitle(group, source: source)
-                            ScrollView(.horizontal) {
-                                LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
-                                    if group.isLoading {
-                                        ForEach(0..<5, id: \.self) { _ in groupPlaceholder(group) }
-                                    } else {
-                                        ForEach(group.items) { item in
-                                            groupCard(item, in: group, source: source, artwork: home.artwork)
-                                        }
+                ForEach(visibleGroups) { group in
+                    VStack(alignment: .leading, spacing: 0) {
+                        groupTitle(group, source: source)
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: CGFloat(layout[.itemSpacing])) {
+                                if group.isLoading && group.items.isEmpty {
+                                    ForEach(0..<5, id: \.self) { _ in groupPlaceholder(group) }
+                                } else {
+                                    ForEach(group.items) { item in
+                                        groupCard(item, in: group, source: source)
                                     }
                                 }
-                                .scrollTargetLayout()
-                                .padding(.vertical, CGFloat(layout[.itemVerticalPadding]))
                             }
-                            .scrollClipDisabled()
-                            .scrollIndicators(.hidden)
-                            .contentMargins(.horizontal, CGFloat(layout[.endPadding]), for: .scrollContent)
-                            .scrollTargetBehavior(.viewAligned(limitBehavior: .never, anchor: .leading))
-                            .id(library.refreshGeneration)
-                            .padding(.vertical, CGFloat(layout[.scrollPadding]))
+                            .scrollTargetLayout()
+                            .padding(.vertical, CGFloat(layout[.itemVerticalPadding]))
                         }
+                        .scrollClipDisabled()
+                        .scrollIndicators(.hidden)
+                        .contentMargins(.horizontal, CGFloat(layout[.endPadding]), for: .scrollContent)
+                        .scrollTargetBehavior(.viewAligned(limitBehavior: .never, anchor: .leading))
+                        .id(library.refreshGeneration)
+                        .padding(.vertical, CGFloat(layout[.scrollPadding]))
                     }
+                    .padding(.top, group.id == visibleGroups.first?.id ? 20 : CGFloat(layout[.groupSpacing]))
                 }
             }
         }
     }
 
     private func groupTitle(_ group: EmbyMediaGroup, source: MediaSource) -> some View {
-        Group {
+        groupHeader {
             if group.id == EmbyMediaGroup.librariesID {
                 Text("我的媒体")
             } else {
-                NavigationLink(value: EmbyMediaRoute.library(source, id: group.id, title: group.title)) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: group.totalCount.map { "\(group.title) · \($0)" } ?? group.title)
-                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color(uiColor: .systemGray2))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .buttonStyle(.plain)
+                groupTitleLink(.library(source, id: group.id, title: group.title), totalCount: group.totalCount)
             }
         }
-        .font(.system(size: 18, weight: .semibold))
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(.isHeader)
-        .padding(.horizontal, CGFloat(layout[.endPadding]))
-        .padding(.vertical, CGFloat(layout[.titlePadding]))
+    }
+
+    private func groupTitleLink(_ route: EmbyMediaRoute, totalCount: Int?) -> some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 6) {
+                Text(verbatim: totalCount.map { "\(route.title) · \($0)" } ?? route.title)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(uiColor: .systemGray2))
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupHeader<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, CGFloat(layout[.endPadding]))
+            .padding(.vertical, CGFloat(layout[.titlePadding]))
     }
 
     @ViewBuilder
-    private func groupCard(_ item: MediaItem, in group: EmbyMediaGroup, source: MediaSource, artwork: [String: Data]?) -> some View {
-        let data = artwork?[item.id.localID]
+    private func groupCard(_ item: MediaItem, in group: EmbyMediaGroup, source: MediaSource) -> some View {
         let size = groupCardSize(group)
         if group.id == EmbyMediaGroup.librariesID {
             let route = EmbyMediaRoute.library(source, id: item.id.localID, title: item.title)
+            let aspectRatio = size.width / size.height
+            let artworkRequest = MediaGridCardArtworkRequest(
+                identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|landscape",
+                load: {
+                    await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                           imageOrientation: .landscape)
+                }
+            )
             NavigationLink(value: route) {
-                MediaThumbnail(source: source, item: item, aspectRatio: size.width / size.height,
-                               imageOrientation: .landscape,
-                               preloadedData: data, artworkIsPrepared: artwork != nil)
+                MediaGridCard(
+                    artworkRequest: artworkRequest,
+                    menuPresentation: .onCard,
+                    style: MediaGridCardStyle(
+                        cardWidth: size.width,
+                        cardHeight: size.height,
+                        imageAspectRatio: aspectRatio,
+                        fixedImageHeight: size.height,
+                        artworkContentMode: .fill,
+                        imageCornerRadius: 12
+                    ),
+                    placeholder: { state in
+                        switch state {
+                        case .failed(_), .unavailable:
+                            MediaCardBackdrop(showsMissingArtwork: true)
+                        case .loading, .loaded(_):
+                            MediaCardBackdrop()
+                        }
+                    },
+                    menuPreview: { _ in
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                MediaThumbnail(source: source, item: item, aspectRatio: aspectRatio,
+                                               imageOrientation: .landscape, cacheOnly: true)
+                                    .mediaArtworkBorder()
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: item.title).font(.headline).lineLimit(2)
+                                    EmbyPreviewFacts(item: item)
+                                }
+                            }
+                            .frame(width: 280)
+                        }
+                        .padding(12)
+                    },
+                    menuItems: {
+                        Button("打开媒体库", systemImage: "arrow.right") { path.append(route) }
+                    },
+                    title: { EmptyView() }
+                )
                     .frame(width: size.width, height: size.height)
                     .mediaArtworkBorder()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
-            .contextMenu {
-                Button("打开媒体库", systemImage: "arrow.right") { path.append(route) }
-            } preview: {
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        MediaThumbnail(source: source, item: item, aspectRatio: size.width / size.height,
-                                       imageOrientation: .landscape,
-                                       cacheOnly: true, preloadedData: data, artworkIsPrepared: artwork != nil)
-                            .mediaArtworkBorder()
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: item.title).font(.headline).lineLimit(2)
-                            EmbyPreviewFacts(item: item)
-                        }
-                    }
-                    .frame(width: 280)
-                }
-                .padding(12)
-            }
         } else {
             let route = EmbyMediaRoute.detail(source, item, origin: .shelf(group.id))
+            let aspectRatio = size.width / size.height
+            let artworkRequest = MediaGridCardArtworkRequest(
+                identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
+                load: {
+                    await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                           imageOrientation: .portrait)
+                }
+            )
             NavigationLink(value: route) {
-                MediaThumbnail(source: source, item: item, playback: playback,
-                               aspectRatio: size.width / size.height, imageOrientation: .portrait,
-                               preloadedData: data, artworkIsPrepared: artwork != nil)
+                MediaGridCard(
+                    artworkRequest: artworkRequest,
+                    showsStatusInfo: playback.resumePosition(for: item) > 0,
+                    style: MediaGridCardStyle(
+                        cardWidth: size.width,
+                        cardHeight: size.height,
+                        imageAspectRatio: aspectRatio,
+                        fixedImageHeight: size.height,
+                        artworkContentMode: .fill,
+                        imageCornerRadius: 12,
+                        artworkBackground: VesperTheme.mediaCardBackground,
+                        borderWidth: 1
+                    ),
+                    artworkTransitionSource: MediaGridCardArtworkTransitionSource(id: route, namespace: artworkZoom),
+                    placeholder: { state in
+                        switch state {
+                        case .failed(_), .unavailable:
+                            MediaCardBackdrop(showsMissingArtwork: true)
+                        case .loading, .loaded(_):
+                            MediaCardBackdrop()
+                        }
+                    },
+                    statusInfo: {
+                        ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+                    },
+                    title: { EmptyView() }
+                )
                     .frame(width: size.width, height: size.height)
-                    .mediaArtworkBorder()
-                    .matchedTransitionSource(id: route, in: artworkZoom)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .frame(width: size.width, height: size.height)
+            .mediaCardMenuBounds()
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
-                                          preloadedData: data, artworkIsPrepared: artwork != nil,
                                           showsEmbyFacts: true, openEmbyDetails: { path.append(route) }) { EmptyView() })
             .accessibilityLabel(Text(verbatim: item.title))
         }
@@ -542,7 +604,7 @@ struct MediaView: View {
     }
 
     private var embyHomeSource: MediaSource? {
-        guard let source = library.selectedSource, source.kind == .emby, !library.canNavigateBack else { return nil }
+        guard let source = library.selectedSource, source.kind == .emby else { return nil }
         return source
     }
 
@@ -554,13 +616,19 @@ struct MediaView: View {
         mediaScrollOffset = offset
         showPendingCarouselDestinationIfAtTop()
         if showsEmbyShortcuts, offset > 1, supportsSourceShortcuts {
-            showsEmbyShortcuts = false
+            setEmbyShortcutsExpanded(false)
         }
     }
 
     private func expandEmbyShortcuts(forTopPull pull: CGFloat) {
         guard pull >= 18, supportsSourceShortcuts, !showsEmbyShortcuts else { return }
-        showsEmbyShortcuts = true
+        setEmbyShortcutsExpanded(true)
+    }
+
+    private func setEmbyShortcutsExpanded(_ expanded: Bool) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+            showsEmbyShortcuts = expanded
+        }
     }
 
     private func updateMediaScrollPhase(_ phase: ScrollPhase, offset: CGFloat) {
@@ -624,36 +692,57 @@ struct MediaView: View {
     private func mediaSourceMenu(localBusy: Bool = false, createLocalFolder: (() -> Void)? = nil) -> some View {
         let source = embyHomeSource
         let isLocal = library.selectedSource?.kind == .local && createLocalFolder != nil
-        let isExpanded = (source != nil || isLocal) && showsEmbyShortcuts
-        let iconSize: CGFloat = 20
-
-        return HStack(spacing: 0) {
-            if source != nil || isLocal {
-                HStack(spacing: 0) {
-                    if let source {
-                        refreshButton(inMenu: false).frame(width: 44, height: 44)
-                        favoritesButton(source, inMenu: false).frame(width: 44, height: 44)
-                    } else if let createLocalFolder {
-                        localImportButton(busy: localBusy).frame(width: 44, height: 44)
-                        localFolderButton(busy: localBusy, action: createLocalFolder).frame(width: 44, height: 44)
+        return HStack(spacing: 8) {
+            if library.selectedSource?.kind == .local || library.selectedSource?.kind == .photos {
+                deviceBrowser.sortMenuButton(iconSize: CGFloat(layout[.mediaToolbarIconSize]))
+            }
+            if let source {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if showsEmbyShortcuts {
+                            sourceShortcutButtons(source: source, localBusy: localBusy,
+                                                  createLocalFolder: nil)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .glassEffectID("media-source-origin", in: mediaSourceGlass)
+                                .glassEffectTransition(.matchedGeometry)
+                        }
+                        sourceMenuButton()
+                            .transaction { transaction in transaction.animation = nil }
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .glassEffectID(showsEmbyShortcuts ? "media-source-selector" : "media-source-origin",
+                                           in: mediaSourceGlass)
+                            .glassEffectTransition(.matchedGeometry)
                     }
                 }
-                .labelStyle(.iconOnly)
-                .font(.system(size: iconSize, weight: .medium))
-                .foregroundStyle(.primary)
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(width: isExpanded ? 88 : 0, alignment: .trailing)
-                .clipped()
-                .opacity(isExpanded ? 1 : 0)
-                .allowsHitTesting(isExpanded)
-                .accessibilityHidden(!isExpanded)
+            } else {
+                if isLocal {
+                    sourceShortcutButtons(source: nil, localBusy: localBusy,
+                                          createLocalFolder: createLocalFolder)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                sourceMenuButton()
+                    .transaction { transaction in transaction.animation = nil }
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
-            sourceMenuButton(localBusy: localBusy, createLocalFolder: createLocalFolder, iconSize: iconSize)
         }
-        // A single native glass capsule becomes a circle at its collapsed width.
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isExpanded)
+    }
+
+    private func sourceShortcutButtons(source: MediaSource?, localBusy: Bool,
+                                       createLocalFolder: (() -> Void)?) -> some View {
+        HStack(spacing: 0) {
+            if let source {
+                refreshButton(inMenu: false).frame(width: 44, height: 44)
+                favoritesButton(source, inMenu: false).frame(width: 44, height: 44)
+            } else if let createLocalFolder {
+                localImportButton(busy: localBusy).frame(width: 44, height: 44)
+                localFolderButton(busy: localBusy, action: createLocalFolder).frame(width: 44, height: 44)
+            }
+        }
+        .font(.system(size: CGFloat(layout[.mediaToolbarIconSize]), weight: .medium))
+        .labelStyle(.iconOnly)
+        .foregroundStyle(.primary)
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func localImportButton(busy: Bool) -> some View {
@@ -697,17 +786,17 @@ struct MediaView: View {
         switch source?.kind {
         case .photos: "play.rectangle.on.rectangle"
         case .local: "folder"
-        case .demo: "play.rectangle"
         case .emby: "server.rack"
         case nil: "externaldrive"
         }
     }
 
     // Bake the theme color into original-rendering images so native menus retain it.
-    private func menuSymbol(_ name: String) -> Image {
+    private func menuSymbol(_ name: String, visible: Bool = true) -> Image {
         let configuration = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
+        let tint = visible ? UIColor(VesperTheme.accent(accent)) : UIColor.clear
         let icon = UIImage(systemName: name, withConfiguration: configuration)?
-            .withTintColor(UIColor(VesperTheme.accent(accent)), renderingMode: .alwaysOriginal)
+            .withTintColor(tint, renderingMode: .alwaysOriginal)
         return icon.map { Image(uiImage: $0).renderingMode(.original) } ?? Image(systemName: name)
     }
 
@@ -750,22 +839,25 @@ struct MediaView: View {
     }
 
     private func routeMenuItem(_ source: MediaSource, address: String, title: String) -> some View {
-        Button {
+        let isSelected = EmbyRouteOptions.key(source.emby?.serverAddress ?? "")
+            == EmbyRouteOptions.key(address)
+
+        return Button {
             library.switchEmbyRoute(source.id, address: address)
         } label: {
             Label { Text(verbatim: title) } icon: {
-                menuSymbol("network")
+                menuSymbol("checkmark", visible: isSelected)
+                    .frame(width: 20, height: 20)
             }
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func sourceMenuButton(localBusy: Bool, createLocalFolder: (() -> Void)?, iconSize: CGFloat) -> some View {
-        Menu {
-            if library.selectedSource?.kind == .local, !showsEmbyShortcuts, let createLocalFolder {
-                Section {
-                    localImportButton(busy: localBusy)
-                    localFolderButton(busy: localBusy, action: createLocalFolder)
-                }
+    private func sourceMenuButton() -> some View {
+        let iconFont = Font.system(size: 17, weight: .medium)
+        return Menu {
+            if library.selectedSource?.kind == .local || library.selectedSource?.kind == .photos {
+                Section { deviceBrowser.layoutMenuItems }
             }
             if let source = embyHomeSource, !showsEmbyShortcuts {
                 Section { refreshButton() }
@@ -802,21 +894,24 @@ struct MediaView: View {
                             routeMenuItem(source, address: address, title: title)
                         }
                     } label: {
-                        Label { Text("切换线路") } icon: { menuSymbol("network") }
+                        Label { Text("切换线路") } icon: { menuSymbol("arrow.left.arrow.right") }
                     }
                 }
             }
         } label: {
             Group {
                 if let source = library.selectedSource, source.kind == .emby {
-                    sourceMenuIcon(source, size: 24, inMenu: false)
+                    sourceMenuIcon(source, size: 40, inMenu: false)
+                        .frame(width: 40, height: 40)
+                        .clipShape(Circle())
                 } else if let source = library.selectedSource, source.kind == .local || source.kind == .photos {
                     Image(systemName: sourceSymbol(source))
-                        .font(.system(size: iconSize, weight: .medium))
+                        .font(iconFont)
                         .foregroundStyle(.primary)
                         .contentTransition(.symbolEffect(.replace))
                 } else {
                     Image(systemName: sourceSymbol(library.selectedSource))
+                        .font(iconFont)
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
@@ -826,6 +921,57 @@ struct MediaView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("选择媒体来源")
+    }
+
+    private func deviceMedia(_ items: [MediaItem], source: MediaSource) -> some View {
+        let sorted = deviceBrowser.sorted(items, name: \.title, dateAdded: \.dateAdded, identifier: \.id.localID)
+        return DeviceMediaCollection(displayLayout: deviceBrowser.displayLayout, items: sorted,
+                                     columnSpacing: CGFloat(layout[.itemSpacing]),
+                                     rowSpacing: CGFloat(layout[.itemVerticalPadding]) * 2) { item in
+            if deviceBrowser.displayLayout == .grid {
+                let aspectRatio: CGFloat = 2.0 / 3.0
+                let artworkRequest = MediaGridCardArtworkRequest(
+                    identity: "\(source.id)|\(item.id.localID)|\(layout.thumbnailHeight ?? 0)|portrait",
+                    load: {
+                        await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                               imageOrientation: .portrait)
+                    }
+                )
+                Button {
+                    playback.play(item, in: source, queue: sorted)
+                } label: {
+                    MediaGridCard(
+                        artworkRequest: artworkRequest,
+                        showsStatusInfo: playback.resumePosition(for: item) > 0,
+                        style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
+                                                  fixedImageHeight: layout.thumbnailHeight,
+                                                  imageCornerRadius: 12),
+                        placeholder: { _ in MediaCardBackdrop() },
+                        statusInfo: {
+                            ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+                        },
+                        title: { EmptyView() }
+                    )
+                    .modifier(DeviceMediaCardBackground())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .mediaCardMenuBounds()
+                .modifier(DeviceMediaContextMenu(source: source, item: item, playback: playback, isGrid: true))
+                .accessibilityLabel(Text(verbatim: item.title))
+            } else {
+                Button {
+                    playback.play(item, in: source, queue: sorted)
+                } label: {
+                    MediaLibraryListRow(source: source, item: item, playback: playback)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: item.title))
+            }
+        }
+        .padding(.horizontal, CGFloat(layout[.endPadding]))
+        .padding(.vertical, CGFloat(layout[.itemVerticalPadding] + layout[.scrollPadding]))
     }
 }
 
@@ -1054,6 +1200,7 @@ struct EmbyMediaRoute: Hashable {
         case shelf(String)
         case library(String)
         case favorites
+        case resume
         case person(EmbyPerson)
     }
 
@@ -1063,10 +1210,21 @@ struct EmbyMediaRoute: Hashable {
     let item: MediaItem?
     var origin: Origin? = nil
     var opensFavorites: Bool { item == nil && origin == .favorites }
-    var opensLibrary: Bool { item == nil && !opensFavorites }
+    var opensResume: Bool { item == nil && origin == .resume }
+    var opensLibrary: Bool { item == nil && origin == nil }
+    var usesStandardDetailTransition: Bool {
+        switch origin {
+        case .library?, .resume?: true
+        default: false
+        }
+    }
 
     static func favorites(_ source: MediaSource) -> Self {
         Self(source: source, title: VesperLocalization.string("收藏媒体"), itemID: "", item: nil, origin: .favorites)
+    }
+
+    static func resume(_ source: MediaSource) -> Self {
+        Self(source: source, title: VesperLocalization.string("继续播放"), itemID: "", item: nil, origin: .resume)
     }
 
     static func library(_ source: MediaSource, id: String, title: String) -> Self {
@@ -1116,11 +1274,161 @@ struct EmbyPersonWorksView: View {
     }
 }
 
-private enum EmbyBrowserLayout: String, CaseIterable, Identifiable {
+enum MediaBrowserLayout: String, CaseIterable, Identifiable {
     case grid, list
     var id: String { rawValue }
     var title: LocalizedStringKey { self == .grid ? "网格显示" : "列表显示" }
     var symbol: String { self == .grid ? "square.grid.2x2" : "list.bullet" }
+}
+
+struct DeviceMediaBrowserPreferences: DynamicProperty {
+    enum SortField: String {
+        case name, added
+    }
+
+    let sourceKind: MediaSource.Kind
+    @AppStorage("device.browser.layout") private var localLayout: MediaBrowserLayout = .grid
+    @AppStorage("device.browser.sort") private var localSortField: SortField = .name
+    @AppStorage("device.browser.ascending") private var localAscending = true
+    @AppStorage("device.browser.photos.layout") private var photosLayout: MediaBrowserLayout = .grid
+    @AppStorage("device.browser.photos.sort") private var photosSortField: SortField = .name
+    @AppStorage("device.browser.photos.ascending") private var photosAscending = true
+
+    init(sourceKind: MediaSource.Kind = .local) {
+        self.sourceKind = sourceKind
+    }
+
+    var displayLayout: MediaBrowserLayout {
+        get { sourceKind == .photos ? photosLayout : localLayout }
+        nonmutating set {
+            if sourceKind == .photos { photosLayout = newValue } else { localLayout = newValue }
+        }
+    }
+
+    private var sortField: SortField {
+        get { sourceKind == .photos ? photosSortField : localSortField }
+        nonmutating set {
+            if sourceKind == .photos { photosSortField = newValue } else { localSortField = newValue }
+        }
+    }
+
+    private var ascending: Bool {
+        get { sourceKind == .photos ? photosAscending : localAscending }
+        nonmutating set {
+            if sourceKind == .photos { photosAscending = newValue } else { localAscending = newValue }
+        }
+    }
+
+    @ViewBuilder var layoutMenuItems: some View {
+        Picker(selection: Binding(get: { displayLayout }, set: { displayLayout = $0 })) {
+            ForEach(MediaBrowserLayout.allCases) { layout in
+                Label(layout.title, systemImage: layout.symbol).tag(layout)
+            }
+        } label: {
+            Label("布局方式", systemImage: "rectangle.grid.2x2")
+        }
+    }
+
+    @ViewBuilder var sortMenuItems: some View {
+        Picker(selection: Binding(get: { sortField }, set: { sortField = $0 })) {
+            Text("名称").tag(SortField.name)
+            Text("添加日期").tag(SortField.added)
+        } label: {
+            Label("排序依据", systemImage: "line.3.horizontal.decrease")
+        }
+        Picker(selection: Binding(get: { ascending }, set: { ascending = $0 })) {
+            Text("正序").tag(true)
+            Text("倒序").tag(false)
+        } label: {
+            Label("排序方式", systemImage: "arrow.up.arrow.down")
+        }
+    }
+
+    func sortMenuIcon(size: CGFloat) -> Image {
+        let name = "arrow.up.arrow.down"
+        let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
+        guard let symbol = UIImage(systemName: name, withConfiguration: configuration),
+              symbol.size.width > 0, symbol.size.height > 0 else {
+            return Image(systemName: name)
+        }
+        // Give the native toolbar a template image with intrinsic dimensions.
+        let artwork = UIGraphicsImageRenderer(size: symbol.size).image { _ in
+            symbol.withTintColor(.black, renderingMode: .alwaysOriginal).draw(at: .zero)
+        }
+        return Image(uiImage: artwork).renderingMode(.template)
+    }
+
+    func sortMenuButton(iconSize: CGFloat) -> some View {
+        Menu { sortMenuItems } label: {
+            sortMenuIcon(size: iconSize)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("排序方式")
+    }
+
+    func sorted<Item>(_ items: [Item], name: KeyPath<Item, String>, dateAdded: KeyPath<Item, Date?>,
+                      identifier: KeyPath<Item, String>, folder: KeyPath<Item, Bool>? = nil) -> [Item] {
+        let sortField = sortField
+        let ascending = ascending
+        return items.sorted { lhs, rhs in
+            if let folder, lhs[keyPath: folder] != rhs[keyPath: folder] { return lhs[keyPath: folder] }
+            if sortField == .added {
+                switch (lhs[keyPath: dateAdded], rhs[keyPath: dateAdded]) {
+                case let (left?, right?) where left != right: return ascending ? left < right : left > right
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            }
+            let order = lhs[keyPath: name].localizedStandardCompare(rhs[keyPath: name])
+            if order == .orderedSame { return lhs[keyPath: identifier] < rhs[keyPath: identifier] }
+            return order == (ascending ? .orderedAscending : .orderedDescending)
+        }
+    }
+}
+
+private struct DeviceMediaContextMenu: ViewModifier {
+    let source: MediaSource
+    let item: MediaItem
+    let playback: PlaybackSession
+    let isGrid: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isGrid {
+            content.modifier(MediaThumbnailMenu(source: source, item: item, playback: playback) { EmptyView() })
+        } else {
+            content
+        }
+    }
+}
+
+struct DeviceMediaCollection<Item: Identifiable, Row: View>: View {
+    let displayLayout: MediaBrowserLayout
+    let items: [Item]
+    let columnSpacing: CGFloat
+    let rowSpacing: CGFloat
+    @ViewBuilder let row: (Item) -> Row
+
+    var body: some View {
+        if displayLayout == .grid {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: columnSpacing), count: 3),
+                      spacing: rowSpacing) {
+                ForEach(items, content: row)
+            }
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(items) { item in
+                    row(item)
+                    if let last = items.last, item.id != last.id { Divider() }
+                }
+            }
+        }
+    }
 }
 
 private enum EmbyBrowserSort: String, CaseIterable, Identifiable {
@@ -1161,7 +1469,7 @@ private struct EmbySeriesBrowserView: View {
     let groupTitle: String
     let parentID: String?
     let scope: EmbyBrowseScope
-    let artworkZoom: Namespace.ID
+    let artworkZoom: Namespace.ID?
     let openDetail: (EmbyMediaRoute) -> Void
     @EnvironmentObject private var playback: PlaybackSession
     @EnvironmentObject private var library: SourceLibrary
@@ -1173,7 +1481,8 @@ private struct EmbySeriesBrowserView: View {
     @State private var nextOffset = 0
     @State private var errorMessage: String?
     @State private var loadGeneration = UUID()
-    @AppStorage("emby.browser.layout") private var displayLayout: EmbyBrowserLayout = .list
+    @State private var activeQuery: String?
+    @AppStorage("emby.browser.layout") private var displayLayout: MediaBrowserLayout = .list
     @AppStorage("emby.browser.sort") private var sortField: EmbyBrowserSort = .added
     @AppStorage("emby.browser.ascending") private var ascending = false
 
@@ -1182,6 +1491,28 @@ private struct EmbySeriesBrowserView: View {
     private let pageSize = 21
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: CGFloat(layout[.itemSpacing])), count: 3)
+    }
+
+    private var layoutAndSortMenu: some View {
+        Menu {
+            Picker("布局方式", selection: $displayLayout) {
+                ForEach(MediaBrowserLayout.allCases) { value in
+                    Label(value.title, systemImage: value.symbol).tag(value)
+                }
+            }
+            Picker("排序方式", selection: $ascending) {
+                Label("正序", systemImage: "arrow.up").tag(true)
+                Label("倒序", systemImage: "arrow.down").tag(false)
+            }
+            Picker("排序依据", selection: $sortField) {
+                ForEach(EmbyBrowserSort.allCases) { value in
+                    Label(value.title, systemImage: value.symbol).tag(value)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("布局与排序")
     }
 
     var body: some View {
@@ -1216,7 +1547,10 @@ private struct EmbySeriesBrowserView: View {
         .id(sortIdentity)
         .background(VesperTheme.background.ignoresSafeArea())
         .overlay {
-            if items.isEmpty && !didLoadFirstPage && errorMessage == nil { VesperPageLoadingOverlay() }
+            if items.isEmpty && !didLoadFirstPage && errorMessage == nil {
+                VesperPageLoadingOverlay()
+                    .allowsHitTesting(false)
+            }
         }
         .scrollIndicators(.hidden)
         .navigationTitle(groupTitle)
@@ -1224,40 +1558,34 @@ private struct EmbySeriesBrowserView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("布局方式", selection: $displayLayout) {
-                        ForEach(EmbyBrowserLayout.allCases) { value in
-                            Label(value.title, systemImage: value.symbol).tag(value)
-                        }
-                    }
-                    Picker("排序方式", selection: $ascending) {
-                        Label("正序", systemImage: "arrow.up").tag(true)
-                        Label("倒序", systemImage: "arrow.down").tag(false)
-                    }
-                    Picker("排序依据", selection: $sortField) {
-                        ForEach(EmbyBrowserSort.allCases) { value in
-                            Label(value.title, systemImage: value.symbol).tag(value)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
+                if scope == .titles || scope == .resume {
+                    layoutAndSortMenu.tint(Color.primary)
+                } else {
+                    layoutAndSortMenu
                 }
-                .accessibilityLabel("布局与排序")
             }
         }
-        .task(id: sortIdentity) {
-            loadGeneration = UUID()
+        .task(id: queryIdentity) {
+            // Keep the loaded rows and pagination when returning to the same query.
+            if activeQuery != queryIdentity {
+                activeQuery = queryIdentity
+                loadGeneration = UUID()
+                items = []
+                isLoading = false
+                reachedEnd = false
+                didLoadFirstPage = false
+                nextOffset = 0
+                errorMessage = nil
+            }
+
+            guard !didLoadFirstPage, errorMessage == nil else { return }
             let token = loadGeneration
-            let key = cacheKey
-            items = []
-            isLoading = false
-            reachedEnd = false
-            didLoadFirstPage = false
-            nextOffset = 0
-            errorMessage = nil
-            let cached = await AppCacheStore.shared.items(scope: cacheScope, key: key)
-            guard !Task.isCancelled, loadGeneration == token else { return }
-            if let cached, items.isEmpty { items = cached }
+            if items.isEmpty, scope != .resume {
+                let cached = await AppCacheStore.shared.items(scope: cacheScope, key: cacheKey)
+                guard !Task.isCancelled, loadGeneration == token else { return }
+                if let cached, items.isEmpty { items = cached }
+            }
+            guard !Task.isCancelled else { return }
             await loadPage()
         }
     }
@@ -1265,20 +1593,51 @@ private struct EmbySeriesBrowserView: View {
     private var browserItems: some View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             let route = EmbyMediaRoute.detail(source, item, origin: detailOrigin)
+            let transition = artworkZoom.map { (id: route, namespace: $0) }
             Button { openDetail(route) } label: {
-                if displayLayout == .grid {
-                    MediaThumbnail(source: source, item: item, imageOrientation: .portrait,
-                                   fixedHeight: layout.thumbnailHeight)
-                        .mediaArtworkBorder()
-                        .matchedTransitionSource(id: route, in: artworkZoom)
-                } else {
-                    MediaLibraryListRow(source: source, item: item, transition: (route, artworkZoom))
+                Group {
+                    if displayLayout == .grid {
+                        let aspectRatio: CGFloat = 2.0 / 3.0
+                        let artworkRequest = MediaGridCardArtworkRequest(
+                            identity: "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(aspectRatio)|portrait",
+                            load: {
+                                await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                                       imageOrientation: .portrait)
+                            }
+                        )
+                        MediaGridCard(
+                            artworkRequest: artworkRequest,
+                            style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
+                                                      fixedImageHeight: layout.thumbnailHeight,
+                                                      borderWidth: 1),
+                            artworkTransitionSource: transition.map {
+                                MediaGridCardArtworkTransitionSource(id: $0.id, namespace: $0.namespace)
+                            },
+                            placeholder: { state in
+                                switch state {
+                                case .failed(_), .unavailable:
+                                    MediaCardBackdrop(showsMissingArtwork: true)
+                                case .loading, .loaded(_):
+                                    MediaCardBackdrop()
+                                }
+                            },
+                            title: { EmptyView() }
+                        )
+                    } else {
+                        MediaLibraryListRow(source: source, item: item, transition: transition)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: item.title))
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .clipped()
             .modifier(MediaThumbnailMenu(source: source, item: item, playback: playback,
-                                         showsEmbyFacts: true, openEmbyDetails: { openDetail(route) }) { EmptyView() })
+                                         showsEmbyFacts: true, showsSeriesSeasonFacts: scope == .titles,
+                                         openEmbyDetails: { openDetail(route) }) { EmptyView() })
             .onAppear {
                 if didLoadFirstPage, index >= items.count - 5, errorMessage == nil {
                     Task { await loadPage() }
@@ -1291,6 +1650,7 @@ private struct EmbySeriesBrowserView: View {
     }
 
     private var detailOrigin: EmbyMediaRoute.Origin {
+        if scope == .resume { return .resume }
         if case .person(let person) = scope { return .person(person) }
         return parentID.map { .library($0) } ?? .favorites
     }
@@ -1306,6 +1666,8 @@ private struct EmbySeriesBrowserView: View {
     private var cacheScope: String { AppCacheStore.scope(for: source) }
     private var cacheKey: String { "browser:\(scope.cacheKey):\(parentID ?? ""):\(sortIdentity)" }
 
+    private var queryIdentity: String { "\(cacheScope)|\(cacheKey)" }
+
     private func loadPage() async {
         guard !isLoading, !reachedEnd else { return }
         let token = loadGeneration
@@ -1316,6 +1678,10 @@ private struct EmbySeriesBrowserView: View {
         errorMessage = nil
         defer { if loadGeneration == token { isLoading = false } }
         do {
+            if scope == .resume {
+                try await loadResumePage(token: token, sortBy: field, sortOrder: order)
+                return
+            }
             let generation = await AppCacheStore.shared.libraryGeneration
             let page = try await library.catalog.items(for: source, parentID: parentID,
                                                              startIndex: nextOffset, limit: pageSize,
@@ -1332,6 +1698,27 @@ private struct EmbySeriesBrowserView: View {
             await AppCacheStore.shared.save(items, scope: cacheScope, key: key, generation: generation)
         } catch {
             if !Task.isCancelled, loadGeneration == token { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func loadResumePage(token: UUID, sortBy: String, sortOrder: String) async throws {
+        var offset = nextOffset
+        var seen = Set(items.map(\.id))
+        while true {
+            let page = try await EmbyRepository.shared.resumablePlayback(
+                for: source, startIndex: offset, limit: pageSize, sortBy: sortBy, sortOrder: sortOrder
+            )
+            try Task.checkCancellation()
+            guard loadGeneration == token else { return }
+            let newItems = page.entries.map(\.item).filter { seen.insert($0.id).inserted }
+            offset = page.nextIndex
+            if !newItems.isEmpty || !page.hasMore {
+                nextOffset = offset
+                reachedEnd = !page.hasMore
+                items.append(contentsOf: newItems)
+                didLoadFirstPage = true
+                return
+            }
         }
     }
 }

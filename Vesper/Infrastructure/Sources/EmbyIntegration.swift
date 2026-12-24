@@ -5,7 +5,6 @@ import ImageIO
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-import PlaybackContracts
 
 @MainActor
 enum MediaSourceServices {
@@ -29,17 +28,6 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         try EmbyAccountStore.shared.client(for: $0)
     }) {
         self.clientProvider = clientProvider
-    }
-
-    func rootItems(for source: MediaSource) async throws -> [MediaItem] {
-        let client = try await clientProvider(source)
-        let response: EmbyJSON
-        if let userID = source.emby?.userID {
-            response = try await client.get("Users/\(userID)/Views")
-        } else {
-            response = try await client.get("Items", query: ["Recursive": "true", "IncludeItemTypes": "Movie,Series,Episode,Folder", "Limit": "100", "SortBy": "SortName"])
-        }
-        return map(response["Items"] as? [[String: Any]] ?? [], source: source, client: client)
     }
 
     /// Search the whole selected server, independently of the currently open library.
@@ -71,13 +59,49 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         let client = try await clientProvider(source)
         let response: EmbyJSON
         if let userID = source.emby?.userID {
-            response = try await client.get("Users/\(userID)/Views")
+            response = try await client.get("Users/\(userID)/Views", query: ["IncludeExternalContent": "false"])
         } else {
             response = try await client.get("Items", query: ["Recursive": "false", "IncludeItemTypes": "CollectionFolder,Folder"])
         }
         guard let values = response["Items"] as? [[String: Any]] else { throw EmbyError.invalidResponse }
         var seen = Set<MediaID>()
         return map(values, source: source, client: client).filter { $0.isContainer && seen.insert($0.id).inserted }
+    }
+
+    func resumablePlayback(for source: MediaSource, startIndex: Int = 0, limit: Int = 20,
+                           sortBy: String? = nil, sortOrder: String? = nil) async throws
+        -> (entries: [EmbyResumeEntry], totalCount: Int?, nextIndex: Int, hasMore: Bool) {
+        let client = try await clientProvider(source)
+        guard let userID = client.userID else { throw EmbyError.missingAccount }
+        var query = [
+            "Recursive": "true", "MediaTypes": "Video", "EnableUserData": "true",
+            "EnableTotalRecordCount": "true", "StartIndex": String(startIndex), "Limit": String(limit)
+        ]
+        if let sortBy {
+            query["SortBy"] = sortBy
+            query["SortOrder"] = sortOrder
+            query["Fields"] = "Overview,Genres,PremiereDate,CommunityRating,ProductionYear"
+        }
+        let response = try await client.get("Users/\(userID)/Items/Resume", query: query)
+        try Task.checkCancellation()
+        guard let values = response["Items"] as? [[String: Any]] else { throw EmbyError.invalidResponse }
+        var seen = Set<MediaID>()
+        let entries = values.compactMap { row -> EmbyResumeEntry? in
+            guard let item = map([row], source: source, client: client).first,
+                  !item.isContainer, let position = item.resumePosition, position.isFinite, position > 0,
+                  seen.insert(item.id).inserted else { return nil }
+            let userData = row["UserData"] as? [String: Any]
+            return EmbyResumeEntry(item: item, position: position,
+                                   lastPlayedAt: Self.parseDate(userData?["LastPlayedDate"] as? String),
+                                   seriesName: row["SeriesName"] as? String,
+                                   seasonName: row["SeasonName"] as? String,
+                                   seasonNumber: row["ParentIndexNumber"] as? Int,
+                                   episodeNumber: row["IndexNumber"] as? Int)
+        }
+        let nextIndex = startIndex + values.count
+        let totalCount = response["TotalRecordCount"] as? Int
+        let hasMore = !values.isEmpty && (totalCount.map { nextIndex < $0 } ?? (values.count >= limit))
+        return (entries, totalCount, nextIndex, hasMore)
     }
 
     func latestMedia(for source: MediaSource, libraryID: String) async throws -> [MediaItem] {
@@ -583,15 +607,13 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         guard let sources = response["MediaSources"] as? [[String: Any]],
               let media = sources.first(where: { $0["Id"] as? String == item.embyMediaSourceID }) ?? sources.first,
               let mediaSourceID = media["Id"] as? String else { throw EmbyError.invalidResponse }
-        // Playback engines without arbitrary HTTP headers authenticate via the URL.
-        let addApiKey = true
         let directURL = media["DirectStreamUrl"] as? String
         let url: URL
-        if let directURL { url = try client.resolveMediaURL(directURL, includeToken: addApiKey) }
+        if let directURL { url = try client.resolveMediaURL(directURL, includeToken: true) }
         else {
             url = try client.mediaURL("Videos/\(itemID)/stream", query: ["static": "true", "MediaSourceId": mediaSourceID,
                                                                            "PlaySessionId": playSessionID, "DeviceId": client.deviceID],
-                                      includeToken: addApiKey)
+                                      includeToken: true)
         }
         var headers = client.playbackHeaders()
         if let required = media["RequiredHttpHeaders"] as? [String: String] {
@@ -610,25 +632,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         let subtitles = externalSubtitles(media: media, itemID: itemID, client: client)
         return EmbyPlaybackResource(resource: PlayableResource(url: url, headers: headers), sessionID: playSessionID,
                                     mediaSourceID: mediaSourceID, duration: duration,
-                                    resumePosition: progressTicks.map { $0.doubleValue / 10_000_000 }, subtitles: subtitles,
-                                    bitRate: Self.playbackBitRate(media))
-    }
-
-    /// Prefer the selected source's total bitrate, then derive it from size and
-    /// duration. Stream rates are a last resort when the container has neither.
-    static func playbackBitRate(_ media: [String: Any]) -> Double? {
-        if let rate = (media["Bitrate"] as? NSNumber)?.doubleValue, rate.isFinite, rate > 0 { return rate }
-        if let size = (media["Size"] as? NSNumber)?.doubleValue,
-           let ticks = (media["RunTimeTicks"] as? NSNumber)?.doubleValue,
-           size.isFinite, size > 0, ticks.isFinite, ticks > 0 {
-            let rate = size * 8 / (ticks / 10_000_000)
-            if rate.isFinite, rate > 0 { return rate }
-        }
-        let streams = media["MediaStreams"] as? [[String: Any]] ?? []
-        let rate = streams.filter { ["Video", "Audio"].contains($0["Type"] as? String ?? "") }
-            .compactMap { ($0["BitRate"] as? NSNumber)?.doubleValue }
-            .filter { $0.isFinite && $0 > 0 }.reduce(0, +)
-        return rate.isFinite && rate > 0 ? rate : nil
+                                    resumePosition: progressTicks.map { $0.doubleValue / 10_000_000 }, subtitles: subtitles)
     }
 
     func transcodedResource(item: MediaItem, source: MediaSource, position: Double,
@@ -654,9 +658,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
             }
         }
         let ticks = (media["RunTimeTicks"] as? NSNumber)?.doubleValue ?? ((item.duration ?? 0) * 10_000_000)
-        let transcodingBitRate = (media["TranscodingBitrate"] as? NSNumber)?.doubleValue
         return EmbyTranscodeResult(resource: TranscodedPlaybackResource(url: url, headers: headers,
-                                                                          bitRate: transcodingBitRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? Self.playbackBitRate(media),
                                                                           timelineOffset: position,
                                                                           originalDuration: ticks / 10_000_000),
                                    sessionID: sessionID)
@@ -877,18 +879,16 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         return nil
     }
 
-    func screenshotData(for item: MediaItem, source: MediaSource) async -> [Data] {
+    func screenshotURLs(for item: MediaItem, source: MediaSource) async -> [URL] {
         guard let client = try? await clientProvider(source) else { return [] }
         let urls = await selectedImages(for: item, source: source, client: client,
                                         preferredTypes: ["Screenshot"], allowedTypes: ["Screenshot"])
-        var result: [Data] = []
-        for url in urls where client.sameOrigin(url) {
-            guard !Task.isCancelled else { return [] }
-            if let data = await fetchThumbnail(url, client: client) {
-                result.append(data)
-            }
-        }
-        return result
+        return urls.filter { client.sameOrigin($0) }
+    }
+
+    func screenshotData(at url: URL, source: MediaSource) async -> Data? {
+        guard let client = try? await clientProvider(source), client.sameOrigin(url) else { return nil }
+        return await fetchThumbnail(url, client: client)
     }
 
     private func selectedImages(for item: MediaItem, source: MediaSource, client: EmbyAPIClient,

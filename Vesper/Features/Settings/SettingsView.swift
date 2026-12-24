@@ -4,7 +4,7 @@ import Photos
 import LocalAuthentication
 
 private enum SettingsRoute: Hashable {
-    case tabs, appearance, logs, licenses, gestures, playback, subtitles, danmaku, debug, cache, emby, permissions, appLock
+    case tabs, appearance, logs, licenses, gestures, playback, subtitles, danmaku, debug, cache, emby, appLock
 
     var title: LocalizedStringKey {
         switch self {
@@ -19,7 +19,6 @@ private enum SettingsRoute: Hashable {
         case .debug: "调试功能"
         case .cache: "缓存管理"
         case .emby: "Emby 设置"
-        case .permissions: "应用权限"
         case .appLock: "密码保护"
         }
     }
@@ -148,7 +147,7 @@ struct AppLockScreen: View {
                 }
                 .disabled(isAuthenticating)
             }
-            if appLock.authenticationRequest != .appUnlock {
+            if appLock.authenticationRequest != .appUnlock || appLock.canCancelPlaybackReauthentication {
                 Button("取消", systemImage: "xmark") { appLock.cancelAuthentication() }
             }
         }
@@ -197,6 +196,7 @@ struct AppLockScreen: View {
         else {
             pin = ""
             errorMessage = VesperLocalization.string("密码错误，请重试。")
+            appLock.reportAuthenticationFailure()
         }
     }
 
@@ -228,6 +228,7 @@ struct AppLockScreen: View {
         case .passwordFallback:
             showPassword = true
         case .failure:
+            appLock.reportAuthenticationFailure()
             failures += 1
             if failures >= 2 { showPassword = true }
         }
@@ -264,13 +265,13 @@ struct SettingsView: View {
         VesperRootScrollView(title: "设置") {
             VStack(alignment: .leading, spacing: 32) {
                 settingsGroup {
-                    settingsLink(.permissions, title: "应用权限", symbol: "hand.raised")
+                    appPermissionsButton
                     Divider().padding(.leading, 52)
                     settingsLink(.appLock, title: "密码保护", symbol: "lock")
                     Divider().padding(.leading, 52)
                     settingsLink(.appearance, title: "外观设置", symbol: "paintpalette")
                     Divider().padding(.leading, 52)
-                    settingsLink(.tabs, title: "标签设置", symbol: "rectangle.3.group")
+                    settingsLink(.tabs, title: "标签设置", symbol: "rectangle.grid.3x1")
                     Divider().padding(.leading, 52)
                     HStack {
                         SettingsLabel("语言设置", symbol: "globe")
@@ -341,7 +342,6 @@ struct SettingsView: View {
                 case .licenses: PlaybackLicensesView()
                 case .debug: DebugSettingsView()
                 case .emby: EmbySettingsView()
-                case .permissions: AppPermissionsView()
                 case .appLock: AppLockSettingsView()
                 case .cache:
                     CacheManagementView()
@@ -357,6 +357,16 @@ struct SettingsView: View {
 
     private func settingsGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0) { content() }
+    }
+
+    private var appPermissionsButton: some View {
+        Button {
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url)
+        } label: {
+            settingsLinkLabel("应用权限", symbol: "hand.raised")
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

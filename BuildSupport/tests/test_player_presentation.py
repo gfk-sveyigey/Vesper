@@ -9,8 +9,6 @@ class PlayerPresentationTests(unittest.TestCase):
         subtitle_menu = player.split('private func subtitleMenu()', 1)[1].split('private func audioMenu()', 1)[0]
         self.assertIn('字幕样式', subtitle_menu)
         self.assertIn('requestPanel(.subtitles)', subtitle_menu)
-        self.assertIn('session.currentEngine == .vlc', settings)
-        self.assertIn('session.setSubtitleDelay($0)', settings)
         self.assertIn('session.setSubtitleSize($0)', settings)
     def test_detail_anchor_and_menu_groups(self):
         source = (ROOT / 'Vesper/Features/Media/EmbySeriesDetailView.swift').read_text()
@@ -46,14 +44,207 @@ class PlayerPresentationTests(unittest.TestCase):
         source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         bottom = source.split('private func bottomControls', 1)[1].split('private var progressBar', 1)[0]
         self.assertIn('progressRow', bottom)
-        self.assertIn('.glassEffect(.regular, in: Capsule())', bottom)
-        self.assertIn('.frame(height: 56.0 * 2 / 3)', bottom)
-        self.assertIn('.scaleEffect(isScrubbing ? 1.06 : 1)', bottom)
-        self.assertIn('.allowsHitTesting(showsOtherControls)', bottom)
-        self.assertIn('bottomActions(landscape: landscape)', bottom)
+        self.assertIn('.frame(height: 44)', bottom)
+        self.assertIn('.glassEffect(controlGlass, in: Capsule())', bottom)
+        self.assertIn('.scaleEffect(scrubSource == .timeline ? 1.06 : 1)', bottom)
+        row = bottom.split('private var progressRow:', 1)[1]
+        self.assertRegex(row, r'\.contentShape\(Rectangle\(\)\)\s*\.gesture\(PlayerTimelinePress')
+        self.assertIn(".frame(height: 44)", row)
+        self.assertIn('recognizer.allowableMovement = .greatestFiniteMagnitude', source)
+        self.assertNotIn('Text(timeLabel(scrubTime))', bottom)
+        progress_content = bottom.split('private var progressRowContent:', 1)[1].split('private var progressBar:', 1)[0]
+        self.assertNotIn('.animation(.easeInOut(duration: 0.18), value: isScrubbing)', progress_content)
+        self.assertIn('recognizer.minimumPressDuration = 0', source)
+        layer = source.split('bottomControls(landscape: landscape, availableWidth:', 1)[1].split('}', 1)[0]
+        self.assertIn('.opacity(controlsVisible ? 1 : 0)', layer)
+        self.assertIn('.opacity(controlsVisible && !isScrubbing ? 1 : 0)', source)
+        self.assertIn('.allowsHitTesting(controlsVisible)', layer)
+        self.assertIn('.accessibilityHidden(!controlsVisible)', layer)
+        self.assertNotIn('scrubShowsControls', layer)
+        self.assertNotIn('usesCompactProgress', source)
+        self.assertNotIn('progressCapsule', source)
+        self.assertIn('beginScrubbing(.surface)', source)
+        self.assertNotIn('showsOtherControls', bottom)
+        self.assertIn('bottomActions(landscape: landscape, availableWidth: availableWidth)', bottom)
+        self.assertIn('.opacity(isScrubbing ? 0 : 1)', bottom)
+        self.assertIn('.allowsHitTesting(showsMoreControls && !isScrubbing)', bottom)
         self.assertNotIn('if isScrubbing && !controlsVisible {', source)
-        self.assertIn('finishScrubbing(commit: scrubPreviews)', source)
+        self.assertIn('finishScrubbing(commit: false)', source)
         self.assertIn('phase == .ended', source)
+
+    def test_scrubbing_hides_other_player_controls_without_hiding_timeline(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        self.assertIn('controlsVisible && !isScrubbing && session.errorMessage', source)
+        peripheral = source.split('private func peripheralControls(', 1)[1].split('private var audioIsMuted', 1)[0]
+        self.assertIn('.opacity(isScrubbing ? 0 : 1)', peripheral)
+        self.assertIn('.allowsHitTesting(!isScrubbing)', peripheral)
+
+    def test_more_controls_share_button_size_and_slide_with_the_timeline(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
+        actions = source.split('private func bottomActions(', 1)[1].split('private func playbackOptionButton(', 1)[0]
+        left_group = actions.split('.glassEffect', 1)[0]
+        self.assertIn('bottomAction("详细信息"', left_group)
+        self.assertIn('bottomAction("显示调试信息"', left_group)
+        self.assertNotIn('视频简介', actions)
+        self.assertIn('bottomButtonSize: CGFloat = 44', source)
+        self.assertIn('Toggle("常显更多控制按钮"', settings)
+        self.assertIn('private var alwaysShowsMoreControls = false', settings)
+        self.assertIn('private var alwaysShowsMoreControls = false', source)
+        self.assertIn('alwaysShowsMoreControls || moreControlsExpanded', source)
+        self.assertIn('.offset(y: showsMoreControls ? 0 : bottomButtonSize + bottomControlSpacing)', source)
+        self.assertIn('.allowsHitTesting(showsMoreControls && !isScrubbing)', source)
+        self.assertIn('controlsVisible && !alwaysShowsMoreControls', source)
+        self.assertIn('setMoreControlsExpanded(kind == .up)', source)
+        self.assertIn('if !visible { moreControlsExpanded = false }', source)
+        swipe_animation = source.split('private func setMoreControlsExpanded(', 1)[1].split('private func setControlsVisible(', 1)[0]
+        self.assertIn('withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24))', swipe_animation)
+
+    def test_playback_options_morph_into_the_menu_whenever_more_controls_are_visible(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        self.assertIn('playbackOptions(expanded: landscape && !showsMoreControls)', source)
+        options = source.split('private func playbackOptions(', 1)[1].split('private func danmakuMenu(', 1)[0]
+        self.assertIn('GlassEffectContainer', options)
+        self.assertIn('.glassEffectID("player-options-origin", in: playbackOptionsGlass)', options)
+        self.assertIn('.glassEffectID(expanded ? "player-options-menu" : "player-options-origin", in: playbackOptionsGlass)', options)
+        self.assertEqual(options.count('.glassEffectTransition(.matchedGeometry)'), 2)
+        self.assertIn('if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu()]) }', options)
+        self.assertIn('return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu()])', options)
+
+    def test_playback_gesture_hud_uses_the_requested_action_symbol(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        action = source.split('private func performGestureAction(', 1)[1]
+        hud = action.split('case .playback, .play, .pause:', 1)[1].split('case .mute:', 1)[0]
+        self.assertIn('action == .pause || (action == .playback && session.isPlaying)', hud)
+        self.assertIn('pauses ? "暂停" : "播放"', hud)
+        self.assertIn('pauses ? "pause.fill" : "play.fill"', hud)
+
+    def test_player_edge_spacing_is_four_independent_values(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        settings = (ROOT / 'Vesper/Features/Settings/DebugSettingsView.swift').read_text()
+        peripheral = source.split('private func peripheralControls(', 1)[1].split('private var audioIsMuted', 1)[0]
+        diagnostics = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
+        keys = [
+            ('controlTopPortraitSpacingKey', '竖屏顶部间距', 'topPortraitSpacing'),
+            ('controlTopLandscapeSpacingKey', '横屏顶部间距', 'topLandscapeSpacing'),
+            ('controlBottomPortraitSpacingKey', '竖屏底部间距', 'bottomPortraitSpacing'),
+            ('controlBottomLandscapeSpacingKey', '横屏底部间距', 'bottomLandscapeSpacing'),
+        ]
+        for key, label, property_name in keys:
+            self.assertIn(key, diagnostics)
+            self.assertIn(f'@AppStorage(PlaybackDiagnostics.{key}) private var {property_name}', settings)
+            self.assertIn(f'@AppStorage(PlaybackDiagnostics.{key}) private var {property_name}', source)
+            self.assertIn(f'controlEdgeSpacingStepper("{label}"', settings)
+        self.assertIn('defaultControlTopPortraitSpacing = 0', diagnostics)
+        self.assertIn('defaultControlTopLandscapeSpacing = 24', diagnostics)
+        self.assertIn('defaultControlBottomPortraitSpacing = 35', diagnostics)
+        self.assertIn('defaultControlBottomLandscapeSpacing = 24', diagnostics)
+        self.assertIn('topLandscapeSpacing : topPortraitSpacing', source)
+        self.assertIn('bottomLandscapeSpacing : bottomPortraitSpacing', source)
+        self.assertIn('.padding(.top, topInset)', peripheral)
+        self.assertIn('.padding(.bottom, bottomInset)', peripheral)
+        self.assertIn('bottomControls(landscape: landscape, availableWidth: availableWidth,', peripheral)
+        self.assertNotIn('controlEdgeSpacingKey', diagnostics)
+
+    def test_debug_interface_layout_is_split_into_scoped_groups(self):
+        source = (ROOT / 'Vesper/Features/Settings/DebugSettingsView.swift').read_text()
+        self.assertIn('DebugSettingsSection(title: "播放器控制区")', source)
+        self.assertIn('DebugSettingsSection(title: "媒体卡片布局")', source)
+        self.assertIn('DebugSettingsSection(title: "媒体列表布局")', source)
+        self.assertIn('DebugSettingsSection(title: "来源列表布局")', source)
+        self.assertIn('layout.reset(Self.mediaCardMetrics)', source)
+        self.assertIn('layout.reset(Self.browserListMetrics)', source)
+        self.assertIn('layout.reset(Self.sourceListMetrics)', source)
+        self.assertIn('layout.reset(Self.headerMetrics)', source)
+        self.assertIn('layout.reset(Self.carouselBlurMetrics)', source)
+        self.assertNotIn('interfaceMetrics', source)
+
+    def test_player_backdrop_and_glass_are_configurable(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        settings = (ROOT / 'Vesper/Features/Settings/DebugSettingsView.swift').read_text()
+        diagnostics = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
+        self.assertIn('defaultControlScrimOpacity = 25', diagnostics)
+        self.assertIn('controlScrimOpacityRange = 0...100', diagnostics)
+        for text in (source, settings):
+            self.assertIn('@AppStorage(PlaybackDiagnostics.controlScrimOpacityKey)', text)
+            self.assertIn('@AppStorage(PlaybackDiagnostics.controlGlassClearKey) private var controlGlassClear = false', text)
+        self.assertIn('Color.black.opacity(controlScrimOpacity)', source)
+        self.assertNotIn('LinearGradient', source)
+        self.assertIn('controlGlassClear ? .clear : .regular', source)
+        self.assertIn('.glassEffect(controlGlass.interactive(), in: Circle())', source)
+        self.assertNotIn('.glassEffect(.regular', source)
+
+    def test_scrub_preview_does_not_seek_or_change_control_visibility(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        scrubbing = source.split('private func beginScrubbing(', 1)[1].split('private func handleTap(', 1)[0]
+        preview, finish = scrubbing.split('private func finishScrubbing(', 1)
+        self.assertIn('await session.scrubPreview(at: target)', preview)
+        self.assertIn('if scrubTime == target, let image { scrubImage = image }', preview)
+        self.assertNotIn('session.seek', preview)
+        self.assertEqual(finish.count('session.seekManually('), 1)
+        self.assertIn('session.resumeAfterCancelledScrub()', finish)
+        self.assertNotIn('revealControls()', scrubbing)
+        self.assertNotIn('setControlsVisible(', scrubbing)
+        self.assertIn('Task.sleep(for: .milliseconds(250))', source)
+
+    def test_scrub_preview_covers_video_and_waits_for_the_new_picture(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        layers = source.split('private func videoLayers(', 1)[1].split('private func beginScrubbing(', 1)[0]
+        handoff = source.split('private func waitForScrubHandoff()', 1)[1].split('private func handleTap(', 1)[0]
+        self.assertLess(layers.index('PlayerVideoSurface('), layers.index('Image(uiImage: scrubImage)'))
+        self.assertIn('VideoViewportLayout.contentRect(', layers)
+        self.assertIn('aspectRatio(contentMode: session.fillsScreen ? .fill : .fit)', layers)
+        self.assertNotIn('scrubPreviewImage', source)
+        self.assertIn('shouldSeek && scrubImage != nil', handoff)
+        self.assertIn('if !session.isSeeking {', handoff)
+        self.assertIn('!session.isLoading && marker != initial', handoff)
+        self.assertIn('clock.now < deadline', handoff)
+        self.assertIn('if !keepPreview { clearScrubPreview() }', handoff)
+
+
+
+    def test_timeline_drag_is_relative_to_starting_playback_position(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        gesture = source.split('.gesture(PlayerTimelinePress', 1)[1].split('.accessibilityAdjustableAction', 1)[0]
+        self.assertIn('recognizer.location(in: recognizer.view?.window).x', source)
+        self.assertIn('timelineDragOrigin = (x, max(geometry.size.width, 1))', gesture)
+        self.assertIn('let distance = x - origin.x', gesture)
+        self.assertIn('updateScrubbing(scrubStart + Double(distance / origin.width) * session.duration)', gesture)
+        self.assertIn('finishScrubbing(commit: scrubTime != scrubStart)', gesture)
+        self.assertNotIn('updateScrubbing(Double(x /', gesture)
+        preview = source.split('private func updateScrubPreview()', 1)[1].split('private func waitForScrubHandoff()', 1)[0]
+        self.assertIn('target != scrubStart', preview)
+        self.assertIn('Task.sleep(for: .milliseconds(120))', preview)
+        self.assertIn('var deferredInitialPreview = false', preview)
+        self.assertLess(preview.index('Task.sleep(for: .milliseconds(120))'), preview.index('session.scrubPreview(at: target)'))
+        self.assertIn('session.pauseForScrubbing()', source)
+
+    def test_surface_seek_uses_a_two_and_a_half_minute_full_width_sweep(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        pan = source.split('private func handlePan(', 1)[1]
+        seek = pan.split('let amount = Double(delta)', 1)[1].split('default: break', 1)[0]
+        self.assertIn('let seekSpan: Double = 150', seek)
+        self.assertIn('scrubStart + amount * seekSpan', seek)
+        self.assertIn('updateScrubbing(_ target: Double)', source)
+
+    def test_precise_seek_preference_applies_to_manual_jumps(self):
+        settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        aether = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
+        self.assertIn('private var preciseSeeking = false', settings)
+        self.assertIn('Toggle("精准定位", isOn: $preciseSeeking)', settings)
+        self.assertIn('fast: !PlaybackPreferences.preciseSeeking', session)
+        self.assertIn('resume: Bool? = nil, fast: Bool = false', session)
+        self.assertIn('exact: !fast', aether)
+
+    def test_scrub_previews_request_the_source_video_width(self):
+        aether = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
+        aether_preview = aether.split('public func scrubPreview(', 1)[1].split('public func shutdown(', 1)[0]
+        self.assertIn('Int(engine.sourceVideoWidth)', aether_preview)
+        self.assertIn('thumbnail(at: seconds, maxWidth: previewWidth)', aether_preview)
+        self.assertIn('refined: false, maxWidth: previewWidth', aether_preview)
+        self.assertIn('sourceWidth > 0 ? sourceWidth : 1920', aether_preview)
+
     def test_sources_are_tunable_transparent_rows(self):
         source = (ROOT / 'Vesper/Features/Sources/SourcesView.swift').read_text()
         media = (ROOT / 'Vesper/Features/Media/MediaView.swift').read_text()
@@ -84,7 +275,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('guard let self, self.rotationRevision == revision', controller)
 
     def test_video_render_area_tracks_centered_content_bounds(self):
-        contracts = (ROOT / 'Playback/Contracts/PlaybackContracts.swift').read_text()
+        contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
         layout = contracts.split('public enum VideoViewportLayout', 1)[1].split('public struct EngineConfiguration', 1)[0]
@@ -103,3 +294,28 @@ class PlayerPresentationTests(unittest.TestCase):
     def test_hidden_pip_surface_keeps_full_host_layout(self):
         navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
         self.assertIn("PlayerVideoSurface(videoView: view, videoSize: nil, fillsScreen: false)", navigation)
+
+    def test_pip_minimizes_only_with_mini_player_and_foreground_return(self):
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        did_start = session.split("func pictureInPictureControllerDidStartPictureInPicture", 1)[1].split(
+            "func pictureInPictureControllerDidStopPictureInPicture", 1
+        )[0]
+        active = session.split("func handleScenePhase(", 1)[1].split("@unknown default", 1)[0]
+        self.assertIn('UserDefaults.standard.object(forKey: "miniPlayer.enabled")', session)
+        self.assertIn("if miniPlayerEnabled, !appIsInBackground, !appIsInactive", did_start)
+        self.assertIn("if isPictureInPictureActive {\n                if miniPlayerEnabled { isPresented = false }", active)
+
+    def test_landscape_player_resets_orientation_after_cover_dismissal_only_once(self):
+        navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
+        interaction = (ROOT / "Vesper/Features/Player/PlayerInteraction.swift").read_text()
+        presentation = navigation.split(".onChange(of: playback.isPresented)", 1)[1].split(
+            ".onChange(of: library.isPrivacyModeEnabled)", 1
+        )[0]
+        cover = navigation.split(".fullScreenCover(isPresented: $playback.isPresented", 1)[1].split(
+            "private var accessoryContent", 1
+        )[0]
+        policy = interaction.split("static func update(_ enabled: Bool", 1)[1].split("private static func refresh", 1)[0]
+        self.assertIn("if presented { PlayerOrientationPolicy.update(true) }", presentation)
+        self.assertNotIn("PlayerOrientationPolicy.update(false)", presentation)
+        self.assertIn("onDismiss: {\n                PlayerOrientationPolicy.update(false)", cover)
+        self.assertIn("if !enabled, policyChanged, scene.effectiveGeometry.interfaceOrientation.isLandscape", policy)

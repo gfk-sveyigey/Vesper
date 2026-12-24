@@ -18,6 +18,11 @@ struct LocalFilesView<SourceMenu: View>: View {
     @EnvironmentObject private var playback: PlaybackSession
     @EnvironmentObject private var incomingVideos: IncomingVideoReceiver
     @ObservedObject private var layout = MediaLayoutSettings.shared
+    private var localDeviceBrowser = DeviceMediaBrowserPreferences(sourceKind: .local)
+    private var photosDeviceBrowser = DeviceMediaBrowserPreferences(sourceKind: .photos)
+    private var deviceBrowser: DeviceMediaBrowserPreferences {
+        source.kind == .photos ? photosDeviceBrowser : localDeviceBrowser
+    }
     @State private var entries: [LocalFileEntry] = []
     @State private var loading = true
     @State private var reloadGeneration = 0
@@ -35,7 +40,7 @@ struct LocalFilesView<SourceMenu: View>: View {
         Group {
             if directory.isEmpty {
                 VesperRootScrollView(title: "媒体", showsLoading: loading && entries.isEmpty,
-                                     usesMediaScrollEdges: true, scrollPosition: $rootScrollPosition,
+                                     scrollPosition: $rootScrollPosition,
                                      onVerticalOffsetChange: onVerticalOffsetChange,
                                      onVerticalScrollPhaseChange: onVerticalScrollPhaseChange,
                                      onTopPullChange: onTopPullChange) { files } actions: {
@@ -50,8 +55,25 @@ struct LocalFilesView<SourceMenu: View>: View {
                     .vesperNavigationStyle(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("新建文件夹", systemImage: "folder.badge.plus", action: createFolder)
-                                .disabled(busy)
+                            Menu {
+                                deviceBrowser.sortMenuItems
+                            } label: {
+                                deviceBrowser.sortMenuIcon(size: CGFloat(layout[.mediaToolbarIconSize]))
+                            }
+                            .tint(Color.primary)
+                            .accessibilityLabel("排序方式")
+                        }
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                Section { deviceBrowser.layoutMenuItems }
+                                Button("新建文件夹", systemImage: "folder.badge.plus", action: createFolder)
+                                    .disabled(busy)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .tint(Color.primary)
+                            .accessibilityLabel("更多操作")
                         }
                     }
             }
@@ -99,44 +121,114 @@ struct LocalFilesView<SourceMenu: View>: View {
     }
 
     private var files: some View {
-        LazyVStack(spacing: 12) {
+        let sorted = deviceBrowser.sorted(entries, name: \.name, dateAdded: \.dateAdded,
+                                          identifier: \.path, folder: \.isDirectory)
+        return LazyVStack(spacing: 12) {
             if !loading && entries.isEmpty {
                 VesperCenteredEmptyContent(message: "来源中暂无媒体", symbol: AppSection.media.symbol)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {
-                ForEach(entries) { entry in
-                    Group {
-                        if entry.isDirectory {
-                            NavigationLink(value: LocalDirectoryRoute(path: entry.path)) {
-                                row(entry)
-                            }
-                            .contextMenu { fileActions(entry) }
-                        } else {
-                            Button {
-                                let queue = entries.filter { !$0.isDirectory && VideoImporter.isVideoType(URL(fileURLWithPath: $0.name)) }
-                                    .map(mediaItem)
-                                playback.play(mediaItem(entry), in: source, queue: queue)
-                            } label: { row(entry) }
-                            .modifier(MediaThumbnailMenu(source: source, item: mediaItem(entry), playback: playback) { fileActions(entry) })
-                            .disabled(!VideoImporter.isVideoType(URL(fileURLWithPath: entry.name)))
+            DeviceMediaCollection(displayLayout: deviceBrowser.displayLayout, items: sorted, columnSpacing: 12, rowSpacing: 16) { entry in
+                Group {
+                    if entry.isDirectory {
+                        NavigationLink(value: LocalDirectoryRoute(path: entry.path)) {
+                            row(entry)
                         }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .mediaCardMenuBounds()
+                        .contextMenu { fileActions(entry) }
+                    } else {
+                        Button {
+                            let queue = sorted.filter { !$0.isDirectory && isVideo($0) }.map(mediaItem)
+                            playback.play(mediaItem(entry), in: source, queue: queue)
+                        } label: { row(entry) }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .mediaCardMenuBounds()
+                        .modifier(LocalVideoContextMenu(source: source, item: mediaItem(entry), playback: playback,
+                                                       isGrid: deviceBrowser.displayLayout == .grid) { fileActions(entry) })
+                        .disabled(!isVideo(entry))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
                 }
+                .buttonStyle(.plain)
+                .disabled(busy)
             }
         }
         .padding(.horizontal, 20)
     }
 
+    private func isVideo(_ entry: LocalFileEntry) -> Bool {
+        VideoImporter.isVideoType(URL(fileURLWithPath: entry.name))
+    }
+
+    @ViewBuilder
     private func row(_ entry: LocalFileEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if entry.isDirectory {
+        if deviceBrowser.displayLayout == .grid {
+            gridCard(entry)
+        } else if entry.isDirectory {
+            MediaLibraryListRowLayout(layout: layout) { _ in
                 RoundedRectangle(cornerRadius: 12)
                     .fill(VesperTheme.mediaCardBackground)
-                    .frame(height: layout.thumbnailHeight)
-                    .aspectRatio(layout.thumbnailHeight == nil ? 2.0 / 3.0 : nil, contentMode: .fit)
                     .overlay {
+                        Image(systemName: "folder.fill")
+                            .font(.title2)
+                            .foregroundStyle(.tint)
+                    }
+                    .mediaArtworkBorder()
+                    .accessibilityHidden(true)
+            } details: {
+                Text(verbatim: entry.name)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                LocalFolderListMetadata(source: source, entry: entry, reloadGeneration: reloadGeneration)
+            }
+        } else if isVideo(entry) {
+            MediaLibraryListRow(source: source, item: mediaItem(entry), playback: playback)
+        } else {
+            HStack(spacing: 12) {
+                Image(systemName: "doc")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+                Text(verbatim: entry.name)
+                    .font(.headline)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func gridCard(_ entry: LocalFileEntry) -> some View {
+        let video = !entry.isDirectory && isVideo(entry)
+        let showsFilename = !entry.isDirectory && !video
+        let item = mediaItem(entry)
+        let aspectRatio: CGFloat = 2.0 / 3.0
+        let artworkRequest = MediaGridCardArtworkRequest(
+            identity: "\(source.id)|\(entry.path)|\(layout.thumbnailHeight ?? 0)",
+            load: {
+                guard video else { return nil }
+                return await MediaThumbnailLoader.shared.load(item, source: source, aspectRatio: aspectRatio,
+                                                              imageOrientation: .portrait)
+            }
+        )
+        return MediaGridCard(
+            artworkRequest: artworkRequest,
+            showsStatusInfo: video && playback.resumePosition(for: item) > 0,
+            style: MediaGridCardStyle(
+                imageAspectRatio: aspectRatio,
+                fixedImageHeight: layout.thumbnailHeight,
+                imageCornerRadius: 12,
+                artworkBackground: VesperTheme.mediaCardBackground,
+                showsTitle: showsFilename,
+                showsMetadata: false
+            ),
+            overlays: {
+                if entry.isDirectory {
+                    MediaGridCardOverlay(
+                        alignment: .center,
+                        insets: EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+                    ) {
                         VStack(spacing: 12) {
                             Image(systemName: "folder.fill")
                                 .font(.system(size: 48)).foregroundStyle(.tint)
@@ -146,29 +238,31 @@ struct LocalFilesView<SourceMenu: View>: View {
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity)
                         }
-                        .padding(12)
                     }
-            } else if VideoImporter.isVideoType(URL(fileURLWithPath: entry.name)) {
-                MediaThumbnail(source: source, item: mediaItem(entry), playback: playback,
-                               imageOrientation: .portrait, fixedHeight: layout.thumbnailHeight)
-                    .modifier(DeviceMediaCardBackground())
-            } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(VesperTheme.mediaCardBackground)
-                    .frame(height: layout.thumbnailHeight)
-                    .aspectRatio(layout.thumbnailHeight == nil ? 2.0 / 3.0 : nil, contentMode: .fit)
-                    .overlay {
+                } else if !video {
+                    MediaGridCardOverlay(alignment: .center) {
                         Image(systemName: "doc")
                             .font(.largeTitle).foregroundStyle(.secondary)
                     }
+                }
+            },
+            placeholder: { state in
+                if video, case .unavailable = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else if video, case .failed(_) = state {
+                    MediaCardBackdrop(showsMissingArtwork: true)
+                } else {
+                    MediaCardBackdrop()
+                }
+            },
+            statusInfo: {
+                ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+            },
+            title: {
+                if showsFilename { Text(verbatim: entry.name) }
             }
-            if !entry.isDirectory && !VideoImporter.isVideoType(URL(fileURLWithPath: entry.name)) {
-                Text(verbatim: entry.name)
-                    .font(.headline).foregroundStyle(.primary)
-                    .lineLimit(1).truncationMode(.tail)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        )
+        .modifier(DeviceMediaCardBackground(enabled: video))
         .contentShape(Rectangle())
         .accessibilityLabel(Text(verbatim: entry.name))
     }
@@ -188,7 +282,7 @@ struct LocalFilesView<SourceMenu: View>: View {
 
     private func mediaItem(_ entry: LocalFileEntry) -> MediaItem {
         MediaItem(id: MediaID(sourceID: source.id, localID: entry.path),
-                  title: (entry.name as NSString).deletingPathExtension, resource: nil)
+                  title: (entry.name as NSString).deletingPathExtension, resource: nil, dateAdded: entry.dateAdded)
     }
 
     private func createFolder() {
@@ -253,6 +347,56 @@ struct LocalFilesView<SourceMenu: View>: View {
     private func showError(_ error: Error) {
         errorMessage = error.localizedDescription
         isShowingError = true
+    }
+}
+
+private struct LocalVideoContextMenu<Actions: View>: ViewModifier {
+    let source: MediaSource
+    let item: MediaItem
+    let playback: PlaybackSession
+    let isGrid: Bool
+    @ViewBuilder let actions: () -> Actions
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isGrid {
+            content.modifier(MediaThumbnailMenu(source: source, item: item, playback: playback, actions: actions))
+        } else {
+            content.contextMenu { actions() }
+        }
+    }
+}
+
+private struct LocalFolderListMetadata: View {
+    let source: MediaSource
+    let entry: LocalFileEntry
+    let reloadGeneration: Int
+    @Environment(\.locale) private var locale
+    @State private var itemCount: Int?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let itemCount {
+                let count = itemCount.formatted(.number.locale(locale))
+                let label = itemCount == 1
+                    ? VesperLocalization.string("1 个项目")
+                    : String(format: VesperLocalization.string("%@ 个项目"), count)
+                Text(verbatim: label)
+            }
+            if let date = entry.dateAdded {
+                if itemCount != nil { Text("·").accessibilityHidden(true) }
+                Text(date, format: .dateTime.year().month().day())
+                    .accessibilityLabel("添加日期")
+                    .accessibilityValue(Text(date, format: .dateTime.year().month().day()))
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .task(id: reloadGeneration) {
+            let count = try? await LocalFileStore.shared.folderItemCount(root: source.localFolderURL(), directory: entry.path)
+            if !Task.isCancelled { itemCount = count }
+        }
     }
 }
 
@@ -344,7 +488,7 @@ private struct LocalMoveView: View {
 
 /// Use the documented delegate and retain copy-mode delivery for file providers.
 struct VideoDocumentPicker: UIViewControllerRepresentable {
-    let onPick: (IncomingFileAccess) -> Void
+    let onPick: ([IncomingFileAccess]) -> Void
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -353,7 +497,7 @@ struct VideoDocumentPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         FileDeliveryLog.write("原生文档选择器已创建，delegate 已绑定")
         return picker
@@ -366,22 +510,21 @@ struct VideoDocumentPicker: UIViewControllerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var onPick: (IncomingFileAccess) -> Void
+        var onPick: ([IncomingFileAccess]) -> Void
         var onCancel: () -> Void
 
-        init(onPick: @escaping (IncomingFileAccess) -> Void, onCancel: @escaping () -> Void) {
+        init(onPick: @escaping ([IncomingFileAccess]) -> Void, onCancel: @escaping () -> Void) {
             self.onPick = onPick
             self.onCancel = onCancel
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             FileDeliveryLog.write("原生文档选择回调，文件数量=\(urls.count)")
-            guard let url = urls.first else {
+            guard !urls.isEmpty else {
                 onCancel()
                 return
             }
-            FileDeliveryLog.write("原生文档选择成功，extension=\(url.pathExtension)")
-            onPick(IncomingFileAccess(url: url))
+            onPick(urls.map { IncomingFileAccess(url: $0) })
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

@@ -29,6 +29,21 @@ class MediaHeaderGeometryTests(unittest.TestCase):
         self.assertIn('curve: layout[.mediaSnapCurve]', source)
         self.assertIn('expandedThreshold: CGFloat(layout[.mediaSnapThreshold]) / 100', source)
         self.assertIn('collapsedThreshold: CGFloat(layout[.mediaSnapCollapsedThreshold]) / 100', source)
+        self.assertEqual(source.count('headerSnapTarget(for:'), 2)
+        self.assertNotIn('updateLegacyHeaderPhase', source)
+        self.assertNotIn('VesperHeaderMotionEffect', source)
+        self.assertNotIn('snapThreshold', source)
+        settings = (ROOT / 'Vesper/Features/Settings/DebugSettingsView.swift').read_text()
+        self.assertIn('DebugSettingsSection(title: "自定义导航栏")', settings)
+        self.assertNotIn('DebugSettingsSection(title: "媒体页导航栏")', settings)
+        metrics = settings.split('private static let headerMetrics:', 1)[1].split('private static let carouselBlurMetrics:', 1)[0]
+        for metric in ('mediaHeaderHeight', 'mediaGlassStrength', 'mediaSnapThreshold',
+                       'mediaSnapCollapsedThreshold', 'mediaSnapDuration', 'mediaSnapCurve',
+                       'mediaEdgeTopStrength', 'mediaEdgeBottomStrength'):
+            self.assertIn('.' + metric, metrics)
+        finish = source.split('private func finishMediaHeaderScroll(', 1)[1].split('private func snapMediaHeader(', 1)[0]
+        self.assertNotIn('guard scroll.lastDirection > 0 else { return }', finish)
+        self.assertIn('scrollDirection: scroll.lastDirection', finish)
         geometry = source.split('struct MediaHeaderGeometry {', 1)[1].split('/// Each root page', 1)[0]
         main = r'''
 let open = MediaHeaderGeometry(pageOffset: 0, travel: 60)

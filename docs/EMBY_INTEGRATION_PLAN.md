@@ -1,6 +1,6 @@
 # Emby 接入计划
 
-调研日期：2026-11-18。范围：iOS 26+、SwiftUI、现有 PlaybackCore + AetherEngine / SwiftVLC 双引擎。
+调研日期：2026-11-18。范围：iOS 26+、SwiftUI、现有 PlaybackCore + AetherEngine。
 本文件为实施计划；不代表已完成服务端或真机验证，不修改现有播放器控制层布局及播放设置语义。
 
 ## 1. 目标和接入边界
@@ -8,14 +8,14 @@
 - 使用 Emby Server REST API；第一版直接填写服务器地址并使用用户名、密码登录。
 - 支持多个服务器、同一服务器的多个用户。一个“服务器 + 用户”对应一个来源；媒体库是来源内分类。
 - 首个可交付版本完成登录、电影/电视剧浏览、详情、原文件在线播放、音轨/字幕选择、续播与会话上报。
-- 第二个里程碑补齐有界双引擎回退、服务器协商重封装/转码、转码全时间轴 seek、后台/PiP/AirPlay 验证。
+- 第二个里程碑补齐服务器协商重封装/转码、转码全时间轴 seek、后台/PiP/AirPlay 验证。
 - Emby Connect、自动发现、Live TV、离线下载、远程控制接收放在后续阶段，不混入首次接入。
 
 ## 2. 已核对的项目现状
 
 - MediaSource.Kind 仅有 demo / photos / local；SourceLibrary 的适配器一次返回扁平数组，尚无分页和远程目录模型。
 - PlaybackResourceResolver 仅解析本地文件与相册资源，ResolvedPlaybackResource 只携带 URL 和文件访问生命周期。
-- PlaybackContracts / PlaybackDriver 接受 URL，未传递 RequiredHttpHeaders 或服务端媒体会话。
+- AetherDriver 接受 URL，未传递 RequiredHttpHeaders 或服务端媒体会话。
 - PlaybackCore 已有 PlaybackTranscodingProvider，但没有 Emby 实现；provider 为 weak，需要在播放会话中明确强持有。
 - 转码时间轴已有 timelineOffset / originalDuration，但 seek 到裁剪流起点之前直接失败，没有重新打开流的实现。
 - 当前进度、历史、缩略图和本地文件菜单需按来源能力区分；不能把 Emby 项目误当本地文件操作。
@@ -30,9 +30,9 @@
 | EmbyPlaybackCoordinator | PlaybackInfo、媒体版本、DeviceProfile、播放路线与轨道映射 |
 | EmbyPlaybackSession | PlaySessionId、开始/进度/停止上报、转码/直播资源生命周期和清理 |
 | EmbyTranscodingProvider | 仅对 Emby 项目提供服务器回退，返回播放资源和原片时间轴映射 |
-| PlaybackCore / 引擎桥接 | 串行切换引擎、播放状态和恢复位置；引擎不认识账户管理和媒体库 |
+| PlaybackCore / Aether 驱动 | 串行处理播放器的创建和释放、播放状态和位置恢复；驱动不依赖账户管理和媒体库 |
 
-Emby 层使用 Swift + Foundation，不引入新的 FFmpeg/VLC 链接。Aether/VLC 仍各自在独立动态 Framework 内。
+Emby 层使用 Swift + Foundation，不引入新的编解码依赖。
 
 ## 4. 连接与认证
 
@@ -64,14 +64,13 @@ Emby 层使用 Swift + Foundation，不引入新的 FFmpeg/VLC 链接。Aether/V
 
 路线：
 
-1. 优先从 Emby 获取原文件 HTTP 流，使用用户选择的默认引擎播放。
-2. 第一引擎确有媒体兼容失败时，串行退役后用另一引擎尝试原流。
-3. 原流仍不兼容时，重新协商服务器输出；若视频可复制，优先重封装/仅转音频，最后才转视频。
-4. 认证失败、服务端权限拒绝等问题先处理对应错误，不反复更换引擎或启用转码。
-5. 每个资源/引擎/服务器输出组合有界尝试；取消、切换媒体、超时后不遗留旧任务。
+1. 优先从 Emby 获取原文件 HTTP 流，使用 Aether 播放。
+2. 原流不兼容时，重新协商服务器输出；若视频可复制，优先重封装或仅转音频，最后才转视频。
+3. 认证失败、服务端权限拒绝等问题先处理对应错误，不启用转码。
+4. 服务器输出回退次数有上限；取消、切换媒体、超时后不遗留旧任务。
 
-扩展播放资源为“URL + 请求头 + 服务端上下文 + 原片时间轴”，请求头通过值类型跨桥接传递。
-Aether LoadOptions.httpHeaders 已有公开 API；SwiftVLC 任意请求头、HLS 子请求和 PiP/AirPlay 的鉴权传递需先做技术验证。
+扩展播放资源为“URL + 请求头 + 服务端上下文 + 原片时间轴”，由播放驱动向 Aether 传递请求头。
+Aether LoadOptions.httpHeaders 已有公开 API；HLS 子请求和 PiP/AirPlay 的鉴权传递需先做技术验证。
 允许按服务器实际返回使用带 token 的播放 URL，但只短期使用、脱敏日志、不长期存储，不向其他来源泄漏 token。
 不能把服务器磁盘 Path 视为 iPhone 上可访问的文件；不能仅根据扩展名或引擎名声称全格式直放。
 
@@ -95,7 +94,7 @@ DeviceProfile 按实际引擎、轨道、输出路线制定，先采用已验证
 - 按官方建议每 10 秒上报 Sessions/Playing/Progress；暂停、继续、seek 完成、轨道、速度等关键变化及时上报并合并高频事件。
 - Ticks 使用 Int64，1 秒 = 10,000,000 ticks；所有上报使用原片时间轴。
 - 结束时发送 Sessions/Playing/Stopped，并按 DeviceId + PlaySessionId 清理 Videos/ActiveEncodings。
-- 所有清理绑定具体旧会话；不能让旧引擎的 shutdown 清理新播放任务。
+- 清理操作绑定到被关闭的播放会话，不得影响新会话。
 - 如媒体源声明 RequiresOpening / RequiresClosing，再配套打开和关闭资源。
 - Emby 续播优先读取服务端 UserData；本地为弱网缓存，同步不能把较旧进度覆盖较新进度。
 - 现有“保留播放进度”开关对 Emby 的语义需一致：关闭时仍上报会话以便资源清理，但服务端是否仍记录进度不能假定可独立禁用，实施前用目标服务端验证。
@@ -108,11 +107,11 @@ DeviceProfile 按实际引擎、轨道、输出路线制定，先采用已验证
 | --- | --- | --- |
 | A：连接基础 | Emby 来源、登录、Keychain、多账户、错误提示、旧来源迁移 | 重启仍登录；401 可重新认证；子路径、局域网 HTTP 和 HTTPS 行为正确 |
 | B：媒体浏览 | 库/目录/剧集、分页、图片、详情、服务器进度 | 大库不全量下载；切源不串数据；无图/空库/权限正常 |
-| C：原流播放闭环 | PlaybackInfo、原流、现有控制层、轨道、续播、报告、原流引擎回退 | 双引擎可播样本；Range seek；Emby 面板位置/暂停/停止正确 |
+| C：原流播放闭环 | PlaybackInfo、原流、现有控制层、轨道、续播、报告 | Aether 可播样本；Range seek；Emby 面板位置/暂停/停止正确 |
 | D：服务器兜底 | Profile、重封装/转码、转码 seek/轨道切换、精确清理 | 不兼容样本可回退；跨起点 seek 正常；退出后无遗留编码任务 |
-| E：稳定性和原生能力 | PiP、后台音频、AirPlay、断网、会话恢复 | 两引擎 × 多后台策略；HLS 子请求鉴权；切片/轨道/媒体切换不串会话 |
+| E：稳定性和原生能力 | PiP、后台音频、AirPlay、断网、会话恢复 | 多种后台策略；HLS 子请求鉴权；切片/轨道/媒体切换不串会话 |
 
-每阶段独立提交并执行 CI；继续保留 Mach-O 双引擎隔离审计。首轮不需要更改 workflow 触发规则或增加编解码依赖。
+每阶段独立提交并执行 CI；验证 Aether 动态依赖正确打包。首轮不需要更改 workflow 触发规则或增加编解码依赖。
 
 测试需要一台有权限的真实 Emby Server；只读账号可验证浏览，播放/转码需对应权限。
 测试集至少包含 MP4 H.264/AAC、MKV HEVC、多个音轨、SRT/ASS/PGS、HDR、需要转码样本、多版本影片。
@@ -133,17 +132,16 @@ DeviceProfile 按实际引擎、轨道、输出路线制定，先采用已验证
 - 会话上报：https://dev.emby.media/doc/restapi/Playback-Check-ins.html
 - 字幕：https://dev.emby.media/doc/restapi/Subtitles.html
 - 论坛（2019）：static=true 不处理 StartTimeTicks，Luke 明确应由播放器进行 seek/Range：https://emby.media/community/topic/80072-stream-api-starttimeticks-does-not-work-with-statictrue/
-- 论坛（2019）：VLC 原始流缺少报告导致转码文件清理问题，Luke 指向 playback reports：https://emby.media/community/topic/79593-orphaned-transcoding-files-when-using-stream-api-in-vlc/
 - 论坛（2021）：HLS 停止/切换与播放会话上报：https://emby.media/community/topic/95923-how-to-stop-a-http-live-streaming-movie/
 - 论坛（2025）：通过 UserData 更新 PlaybackPositionTicks 的讨论：https://emby.media/community/topic/140309-setting-playbackpositionticks-via-api/
 
 ## 11. 本次实施状态
 
-已接入来源新增/编辑（标题、备注、UA、额外请求头）、Keychain 账户、目录/分页、海报、详情、多版本、PlaybackInfo、原流双引擎、服务器重封装/转码回退、裁剪时间轴前缀重开、外置字幕、服务端续播、开始/进度/停止报告和会话级清理。现有控制层不变，使用既有后台/PiP/AirPlay 路线。
+已接入来源新增/编辑（标题、备注、UA、额外请求头）、Keychain 账户、目录/分页、海报、详情、多版本、PlaybackInfo、原流播放、服务器重封装/转码回退、裁剪时间轴前缀重开、外置字幕、服务端续播、开始/进度/停止报告和会话级清理。现有控制层不变，使用既有后台/PiP/AirPlay 路线。
 
-验证：`SWIFTC=/path/to/swiftc python3 BuildSupport/tests/run_emby_checks.py` 使用真实 Swift 客户端/仓库/会话代码与模拟 HTTP 服务测试；覆盖路径、UA、认证、HTTP 错误、媒体版本、字幕、转码返回值、上报节流、关闭进度保存及精确清理。Linux Swift 6 严格并发类型检查、手势回归、10 项隔离脚本测试及资源校验通过。
+验证：`SWIFTC=/path/to/swiftc python3 BuildSupport/tests/run_emby_checks.py` 使用真实 Swift 客户端/仓库/会话代码与模拟 HTTP 服务测试；覆盖路径、UA、认证、HTTP 错误、媒体版本、字幕、转码返回值、上报节流、关闭进度保存及精确清理。
 
-尚需真实服务器和 iOS/Xcode 验证：两引擎网络播放、HLS 的实际时间轴与跨分片 seek、服务器实际选择重封装/转码、轨道重新协商/烧录字幕、弱网恢复、PiP/AirPlay 鉴权及后台状态。模拟测试不能证明这些项目已验收。SwiftVLC 仅公开 UA/Referer/Cookie 请求选项；遇到其他必要请求头会明确失败并由 Core 尝试 Aether，不能保证 SwiftVLC 支持任意自定义请求头。RequiresOpening/Closing 的特殊动态媒体源及直播暂未实现。
+尚需真实服务器和 iOS/Xcode 验证：Aether 网络播放、HLS 的实际时间轴与跨分片 seek、服务器实际选择重封装/转码、轨道重新协商/烧录字幕、弱网恢复、PiP/AirPlay 鉴权及后台状态。模拟测试不能证明这些项目已验收。RequiresOpening/Closing 的特殊动态媒体源及直播暂未实现。
 
 HTTP 仅允许局域网地址，远程服务器要求 HTTPS；未禁用系统证书校验。关闭保留播放进度后不发送 PositionTicks，但服务器是否仍修改播放计数等 UserData 需要实际服务端确认。未修改 workflow、未推送。
 

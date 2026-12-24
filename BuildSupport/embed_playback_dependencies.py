@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Embed the dynamic dependency closure of our isolated bridge frameworks.
-
-Invoked by Vesper's final build phase. Static XCFrameworks stay inside their
-own bridge and are NEVER copied or relinked into the application executable.
-"""
+"""Embed Aether's dynamic dependencies and prepare unsigned builds for signing."""
 import os
 from pathlib import Path
 import plistlib
@@ -15,10 +11,12 @@ import subprocess
 def output(*args):
     return subprocess.check_output(args, text=True)
 
-def executable(bundle):
-    with (bundle / 'Info.plist').open('rb') as stream:
-        info = plistlib.load(stream)
-    return bundle / info['CFBundleExecutable']
+def executable(bundle, name=None):
+    if name is None:
+        with (bundle / 'Info.plist').open('rb') as stream:
+            info = plistlib.load(stream)
+        name = info['CFBundleExecutable']
+    return bundle / name
 
 def prepare_for_external_signing(app):
     """Remove vendor signatures and read-only modes from unsigned app bundles.
@@ -67,14 +65,14 @@ def main():
                 index[bundle.name] = bundle
             except (OSError, subprocess.CalledProcessError, KeyError):
                 continue
-    pending = list(destination.glob('*.framework'))
+    pending = [executable(app, os.environ.get('EXECUTABLE_NAME')), *app.glob('*.dylib')]
     seen = set()
     while pending:
-        bundle = pending.pop()
-        if bundle.name in seen:
+        binary = pending.pop()
+        if binary in seen:
             continue
-        seen.add(bundle.name)
-        for line in output('xcrun', 'otool', '-L', str(executable(bundle))).splitlines()[1:]:
+        seen.add(binary)
+        for line in output('xcrun', 'otool', '-L', str(binary)).splitlines()[1:]:
             dependency = line.strip().split(' (')[0]
             if not dependency.startswith('@rpath/') or '.framework/' not in dependency:
                 continue
@@ -82,6 +80,8 @@ def main():
             target = destination / name
             if not target.exists():
                 source = index.get(name)
+                if source is None and (app / name).is_dir():
+                    source = app / name
                 if source is None:
                     raise SystemExit(f'Missing dynamic playback dependency: {dependency}')
                 shutil.copytree(source, target, symlinks=True)
@@ -89,7 +89,7 @@ def main():
                 # builds must sign every embedded dynamic dependency again.
                 if os.environ.get('CODE_SIGNING_ALLOWED') != 'NO' and os.environ.get('EXPANDED_CODE_SIGN_IDENTITY'):
                     subprocess.run(['codesign', '--force', '--sign', os.environ['EXPANDED_CODE_SIGN_IDENTITY'], '--preserve-metadata=identifier,entitlements', str(target)], check=True)
-            pending.append(target)
+            pending.append(executable(target))
     for bundle in products.glob('*.bundle'):
         target = app / bundle.name
         if target.exists():

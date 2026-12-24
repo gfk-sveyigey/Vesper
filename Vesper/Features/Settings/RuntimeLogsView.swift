@@ -6,8 +6,8 @@ import LocalAuthentication
 struct RuntimeLogsView: View {
     @ObservedObject private var store: RuntimeLogEntries
     @AppStorage("runtimeLogs.retentionDays") private var retentionDays = 7
-    @State private var loadedCount = 100
     @State private var shareFile: SharedLogFile?
+    @State private var isPreparingExport = false
     @State private var isShowingClearConfirmation = false
     @State private var isShowingExportError = false
 
@@ -18,7 +18,7 @@ struct RuntimeLogsView: View {
             Group {
                 SettingsIntroCard(title: "运行日志", symbol: "doc.text", description: "查看运行日志、设置保留时间，导出或清空日志以便排查问题。")
 
-                if store.storageError != nil { Text("日志文件写入失败。").foregroundStyle(.red) }
+                if let error = store.storageError { Text(LocalizedStringKey(error)).foregroundStyle(.red) }
                 SettingsSection {
                     SettingsPicker(selection: $retentionDays) {
                         Text("无限制").tag(0)
@@ -29,10 +29,12 @@ struct RuntimeLogsView: View {
                     .pickerStyle(.menu)
                 }
                 SettingsSection {
-                    if store.entries.isEmpty {
+                    if store.isLoading && store.entries.isEmpty {
+                        ProgressView()
+                    } else if store.entries.isEmpty {
                         ContentUnavailableView("暂无运行日志", systemImage: "doc.text")
                     } else {
-                        ForEach(store.entries.suffix(loadedCount).reversed()) { entry in
+                        ForEach(store.entries) { entry in
                             Text(entry.message)
                                 .font(.system(.footnote, design: .monospaced))
                                 .contextMenu {
@@ -50,7 +52,9 @@ struct RuntimeLogsView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
+                    isPreparingExport = true
                     store.prepareExportFile { result in
+                        isPreparingExport = false
                         switch result {
                         case .success(let url): shareFile = SharedLogFile(url: url)
                         case .failure: isShowingExportError = true
@@ -61,7 +65,7 @@ struct RuntimeLogsView: View {
                 }
                 .accessibilityLabel("导出日志")
                 .tint(nil)
-                .disabled(store.entries.isEmpty)
+                .disabled(store.entries.isEmpty || isPreparingExport || shareFile != nil)
                 Button(role: .destructive) { isShowingClearConfirmation = true } label: {
                     Image(systemName: "trash")
                 }
@@ -74,10 +78,10 @@ struct RuntimeLogsView: View {
             geometry.contentSize.height > 0 &&
                 geometry.visibleRect.maxY >= geometry.contentSize.height - 80
         } action: { _, isNearBottom in
-            guard isNearBottom, loadedCount < store.entries.count else { return }
-            loadedCount = min(loadedCount + 100, store.entries.count)
+            if isNearBottom { store.loadOlder() }
         }
-        .onAppear { store.setRetention(days: retentionDays) }
+        .onAppear { store.showHistory() }
+        .onDisappear { store.hideHistory() }
         .onChange(of: retentionDays) { _, _ in store.setRetention(days: retentionDays) }
         .alert("确定清空所有日志？", isPresented: $isShowingClearConfirmation) {
             Button("清空日志", role: .destructive) { store.clear() }
@@ -90,8 +94,10 @@ struct RuntimeLogsView: View {
         }
         .background {
             RuntimeLogSharePresenter(file: shareFile) {
+                if let shareFile { store.discardExportFile(shareFile.url) }
                 shareFile = nil
             } onError: {
+                if let shareFile { store.discardExportFile(shareFile.url) }
                 shareFile = nil
                 isShowingExportError = true
             }

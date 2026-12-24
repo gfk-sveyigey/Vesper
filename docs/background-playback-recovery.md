@@ -1,7 +1,7 @@
 # Aether / Emby 后台视频恢复
 
 Aether 7.72.0 的 `needsForegroundVideoRestore` 表示后台释放了视频管线；原播放器壳仍在，不能直接 `play()` 或用 seek 代替重建。
-App 通过桥接快照的 `requiresForegroundReload` 消费此状态。此状态不意味着所有暂停画中画都会释放：引擎也检查 PiP 与后台播放策略，窗口关闭的实际原因仍需设备日志确认。
+App 通过 Aether 驱动状态快照的 `requiresForegroundReload` 读取此状态。这不意味着所有暂停的画中画都会释放：Aether 也会检查 PiP 与后台播放策略，窗口关闭的实际原因仍需设备日志确认。
 
 - 桥接层在加载前启用 `retainsVideoPipelineWhenBackgrounded`，暂停进入后台时优先保留原播放管线；它不启用后台播放，不保证系统挂起后解码器仍然有效。
 - 管线仍有效时，前台恢复复用现有会话；仅在引擎报告管线已释放时进入下述 Emby 重建流程，其他播放错误沿用现有错误恢复。
