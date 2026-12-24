@@ -2322,7 +2322,9 @@ final class PlaybackLiveCaptions {
         stage = "language-model"
         if await AssetInventory.status(forModules: [transcriber]) != .installed {
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=language-model-download locale=\(supported.identifier)")
                 try await request.downloadAndInstall()
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=language-model-installed locale=\(supported.identifier)")
             }
         }
         try Task.checkCancellation()
@@ -2336,14 +2338,13 @@ final class PlaybackLiveCaptions {
         try Task.checkCancellation()
         let (input, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(32))
         let converter = CaptionPCMConverter(target: format)
-        var lastEnd: Double?
         var stopped = false
         cues.removeAll()
         timeOrigin = nil
         stage = "install-audio-tap"
         guard let audioTask = driver.startCaptionAudio(consume: { pcm, time, discontinuity in
             guard !stopped, self.revision == token, time.isFinite else { return }
-            if lastEnd != nil && discontinuity {
+            if self.timeOrigin != nil && discontinuity {
                 stopped = true
                 continuation.finish()
                 return
@@ -2353,13 +2354,10 @@ final class PlaybackLiveCaptions {
                 continuation.finish()
                 return
             }
-            // Start each recognition stream at zero, regardless of source PTS or seek position.
+            // Keep source PTS only as the presentation anchor. SpeechAnalyzer
+            // advances by the converted PCM frame counts, without PTS rounding.
             if self.timeOrigin == nil { self.timeOrigin = time }
-            let relativeTime = time - (self.timeOrigin ?? time)
-            let stamp = max(relativeTime, lastEnd ?? relativeTime)
-            let start = CMTime(seconds: stamp, preferredTimescale: 48_000)
-            lastEnd = start.seconds + Double(buffer.frameLength) / format.sampleRate
-            if case .dropped = continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: start)) {
+            if case .dropped = continuation.yield(AnalyzerInput(buffer: buffer)) {
                 stopped = true
                 continuation.finish()
             }
