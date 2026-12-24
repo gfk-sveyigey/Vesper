@@ -773,7 +773,7 @@ struct PlayerScreen: View {
     private func subtitleMenu() -> UIMenu {
         let restoring = session.subtitleRestoreStatus
         let live = session.liveCaptions.locale
-        var actions = [menuAction(VesperLocalization.string("关闭字幕"),
+        var actions: [UIMenuElement] = [menuAction(VesperLocalization.string("关闭字幕"),
                                   selected: live == nil && (session.subtitlesExplicitlyOff || (session.selectedSubtitleID == nil && restoring == .none))) {
             session.selectSubtitle(nil)
         }]
