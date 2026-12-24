@@ -1752,6 +1752,8 @@ private struct PlayerLiveCaptionOverlay: View {
     private struct Request: Equatable {
         let locale: Locale
         let driver: ObjectIdentifier
+        let audioTrack: Int32?
+        let requestID: UUID
     }
 
     var body: some View {
@@ -1759,7 +1761,9 @@ private struct PlayerLiveCaptionOverlay: View {
         let active = scenePhase == .active && session.isPresented && session.isPlaying
             && !session.isSeeking && !session.isLoading && !session.isPictureInPictureActive
         let request = active ? session.liveCaptions.locale.flatMap { locale in
-            driver.map { Request(locale: locale, driver: ObjectIdentifier($0)) }
+            driver.map { Request(locale: locale, driver: ObjectIdentifier($0),
+                                 audioTrack: session.audioTracks.first(where: { $0.isSelected })?.id,
+                                 requestID: session.liveCaptions.requestID) }
         } : nil
         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
             if active, let text = session.liveCaptions.text(at: driver?.captionSourceTime)

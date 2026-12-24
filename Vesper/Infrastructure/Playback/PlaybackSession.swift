@@ -2228,6 +2228,7 @@ final class PhotoVideoFileSizeRequest {
 /// Owns recognition independently from the playback engine and its native subtitles.
 @MainActor @Observable
 final class PlaybackLiveCaptions {
+    private(set) var requestID = UUID()
     private(set) var locale: Locale?
     private(set) var message: String?
     private var cues: [Cue] = []
@@ -2235,7 +2236,6 @@ final class PlaybackLiveCaptions {
     @ObservationIgnored private var stage = "availability"
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var recognition: Task<Void, Never>?
-    @ObservationIgnored private var audio: Task<Void, Never>?
     @ObservationIgnored private weak var driver: AetherDriver?
 
     private struct Cue {
@@ -2252,6 +2252,7 @@ final class PlaybackLiveCaptions {
     func enable(locale: Locale) {
         suspend()
         self.locale = locale
+        requestID = UUID()
         message = nil
     }
 
@@ -2265,8 +2266,6 @@ final class PlaybackLiveCaptions {
         revision = UUID()
         recognition?.cancel()
         recognition = nil
-        audio?.cancel()
-        audio = nil
         driver?.stopCaptionAudio()
         driver = nil
         cues.removeAll()
@@ -2280,18 +2279,13 @@ final class PlaybackLiveCaptions {
         let token = revision
         self.driver = driver
         let task = Task { @MainActor in
-            while !Task.isCancelled && revision == token {
-                do {
-                    try await recognize(locale: locale, on: driver, token: token)
-                } catch {
-                    guard !Task.isCancelled, revision == token else { return }
-                    let detail = error as NSError
-                    AppLog.runtimeEntries.append("[LiveCaptions] stage=\(stage) locale=\(locale.identifier) domain=\(detail.domain) code=\(detail.code)")
-                    message = (error as? CaptionFailure)?.message ?? VesperLocalization.string("实时字幕暂不可用")
-                    return
-                }
-                // A playback reload can end the tap before the new session is ready.
-                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            do {
+                try await recognize(locale: locale, on: driver, token: token)
+            } catch {
+                guard !Task.isCancelled, revision == token else { return }
+                let detail = error as NSError
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=\(stage) locale=\(locale.identifier) domain=\(detail.domain) code=\(detail.code)")
+                message = (error as? CaptionFailure)?.message ?? VesperLocalization.string("实时字幕暂不可用")
             }
         }
         recognition = task
@@ -2336,44 +2330,33 @@ final class PlaybackLiveCaptions {
         stage = "prepare-analyzer"
         try await analyzer.prepareToAnalyze(in: format)
         try Task.checkCancellation()
-        let (input, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(32))
         let converter = CaptionPCMConverter(target: format)
-        var stopped = false
         cues.removeAll()
         timeOrigin = nil
         stage = "install-audio-tap"
-        guard let audioTask = driver.startCaptionAudio(consume: { pcm, time, discontinuity in
-            guard !stopped, self.revision == token, time.isFinite else { return }
-            if self.timeOrigin != nil && discontinuity {
-                stopped = true
-                continuation.finish()
-                return
-            }
-            guard let buffer = converter.convert(pcm) else {
-                stopped = true
-                continuation.finish()
-                return
-            }
-            // Keep source PTS only as the presentation anchor. SpeechAnalyzer
-            // advances by the converted PCM frame counts, without PTS rounding.
-            if self.timeOrigin == nil { self.timeOrigin = time }
-            if case .dropped = continuation.yield(AnalyzerInput(buffer: buffer)) {
-                stopped = true
-                continuation.finish()
-            }
-        }, ended: { continuation.finish() }) else {
-            continuation.finish()
+        guard let next = driver.startCaptionAudio() else {
             throw CaptionFailure(VesperLocalization.string("当前音轨无法提供实时字幕音频"))
         }
-        audio = audioTask
         defer {
-            audioTask.cancel()
-            continuation.finish()
-            if revision == token {
-                audio = nil
-                driver.stopCaptionAudio()
-            }
+            if revision == token { driver.stopCaptionAudio() }
         }
+        let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { @MainActor in
+            try Task.checkCancellation()
+            guard self.revision == token else { throw CancellationError() }
+            guard let sample = await next() else { return nil }
+            try Task.checkCancellation()
+            guard self.revision == token else { throw CancellationError() }
+            if self.timeOrigin != nil && sample.discontinuity {
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=tap-discontinuity")
+                return nil
+            }
+            guard sample.time.isFinite, let buffer = converter.convert(sample.buffer) else {
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=pcm-conversion")
+                return nil
+            }
+            if self.timeOrigin == nil { self.timeOrigin = sample.time }
+            return AnalyzerInput(buffer: buffer)
+        })
         message = nil
         stage = "analyze-audio"
         let results = Task { @MainActor in
@@ -2389,7 +2372,6 @@ final class PlaybackLiveCaptions {
             try await withTaskCancellationHandler {
                 _ = try await analyzer.analyzeSequence(input)
             } onCancel: {
-                continuation.finish()
                 results.cancel()
             }
             results.cancel()
@@ -2400,6 +2382,9 @@ final class PlaybackLiveCaptions {
             await analyzer.cancelAndFinishNow()
             throw error
         }
+        try Task.checkCancellation()
+        AppLog.runtimeEntries.append("[LiveCaptions] stage=stream-ended locale=\(locale.identifier)")
+        throw CaptionFailure(VesperLocalization.string("实时字幕暂不可用"))
     }
 }
 

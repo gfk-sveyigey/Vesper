@@ -370,24 +370,38 @@ public enum AetherSourcePrewarm {
 extension AetherDriver {
     public var captionSourceTime: Double? { engine?.sourceTime }
 
-    public func startCaptionAudio(
-        consume: @escaping @MainActor (AVAudioPCMBuffer, Double, Bool) -> Void,
-        ended: @escaping @MainActor () -> Void
-    ) -> Task<Void, Never>? {
+    public func startCaptionAudio() -> (@MainActor @Sendable () async -> CaptionAudioSample?)? {
         guard let engine else { return nil }
         let stream = engine.installAudioTap()
         guard engine.audioTapHasDeliverySource else {
             engine.removeAudioTap()
             return nil
         }
-        return Task { @MainActor in
-            for await sample in stream {
-                guard !Task.isCancelled else { return }
-                consume(sample.buffer, sample.sourceTime, sample.discontinuity)
-            }
-            if !Task.isCancelled { ended() }
-        }
+        let reader = CaptionAudioReader(stream.makeAsyncIterator())
+        return { await reader.next() }
     }
 
     public func stopCaptionAudio() { engine?.removeAudioTap() }
+}
+
+// The engine transfers ownership of each PCM buffer to its single consumer.
+public struct CaptionAudioSample: @unchecked Sendable {
+    public let buffer: AVAudioPCMBuffer
+    public let time: Double
+    public let discontinuity: Bool
+}
+
+@MainActor
+private final class CaptionAudioReader {
+    private var iterator: AsyncStream<AudioTapBuffer>.Iterator
+
+    init(_ iterator: AsyncStream<AudioTapBuffer>.Iterator) { self.iterator = iterator }
+
+    func next() async -> CaptionAudioSample? {
+        var cursor = iterator
+        defer { iterator = cursor }
+        guard let sample = await cursor.next(isolation: MainActor.shared) else { return nil }
+        return CaptionAudioSample(buffer: sample.buffer, time: sample.sourceTime,
+                                  discontinuity: sample.discontinuity)
+    }
 }
