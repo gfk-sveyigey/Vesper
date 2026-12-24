@@ -1,4 +1,6 @@
 import SwiftUI
+import Speech
+import Combine
 
 enum PlaybackPreferences {
     static var preferredDecoder: PlaybackDecoder { PlaybackDecoder(rawValue: UserDefaults.standard.string(forKey: "player.decoder") ?? "hardware") ?? .hardware }
@@ -105,13 +107,104 @@ struct PlaybackSettingsView: View {
     }
 }
 
+@MainActor
+final class LiveCaptionModels: ObservableObject {
+    static let shared = LiveCaptionModels()
+
+    @Published private(set) var supported: [Locale] = []
+    @Published private(set) var installed: [Locale] = []
+    @Published private(set) var reserved: Set<String> = []
+    @Published private(set) var busy: Locale?
+    @Published private(set) var failed = false
+    private var revision = 0
+
+    static func name(for locale: Locale) -> String {
+        Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
+    }
+
+    func refresh() async {
+        revision += 1
+        let token = revision
+        let available = SpeechTranscriber.isAvailable
+        let all = available ? await SpeechTranscriber.supportedLocales : []
+        let downloaded = available ? await SpeechTranscriber.installedLocales : []
+        let reservations = available ? await AssetInventory.reservedLocales : []
+        guard token == revision else { return }
+        supported = all.sorted { Self.name(for: $0).localizedStandardCompare(Self.name(for: $1)) == .orderedAscending }
+        installed = supported.filter { downloaded.contains($0) }
+        reserved = Set(reservations.map(\.identifier))
+    }
+
+    func manage(_ locale: Locale, remove: Bool) async {
+        guard busy == nil else { return }
+        busy = locale
+        failed = false
+        defer { busy = nil }
+        if remove {
+            failed = !(await AssetInventory.release(reservedLocale: locale))
+        } else {
+            do {
+                let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+                let added = try await AssetInventory.reserve(locale: locale)
+                do {
+                    if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+                        try await request.downloadAndInstall()
+                    }
+                } catch {
+                    if added { await AssetInventory.release(reservedLocale: locale) }
+                    throw error
+                }
+            } catch { failed = true }
+        }
+        await refresh()
+    }
+}
+
 struct SubtitleSettingsView: View {
+    @ObservedObject private var models = LiveCaptionModels.shared
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         SettingsPage {
-            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "请在播放界面打开字幕设置。")
+            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble",
+                              description: "下载语言模型，在播放时离线生成实时字幕。")
+            SettingsSection("实时字幕") {
+                if models.supported.isEmpty {
+                    Text("没有可用的语言模型").foregroundStyle(.secondary)
+                }
+                ForEach(models.supported, id: \.identifier) { locale in
+                    let installed = models.installed.contains(locale)
+                    let reserved = models.reserved.contains(locale.identifier)
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: LiveCaptionModels.name(for: locale))
+                            if installed { Text("已下载").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        if models.busy == locale {
+                            ProgressView()
+                        } else if reserved {
+                            Button("移除模型", role: .destructive) {
+                                Task { await models.manage(locale, remove: true) }
+                            }.disabled(models.busy != nil)
+                        } else if !installed {
+                            Button("下载模型") {
+                                Task { await models.manage(locale, remove: false) }
+                            }.disabled(models.busy != nil)
+                        }
+                    }
+                }
+                if models.failed { Text("无法管理语言模型，请重试。").foregroundStyle(.secondary) }
+            } footer: {
+                Text("移除后由系统决定何时清理模型。")
+            }
+            Text("其他字幕设置请在播放界面打开。").font(.footnote).foregroundStyle(.secondary)
         }
         .navigationTitle("字幕设置")
         .toolbarTitleDisplayMode(.inline)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await models.refresh() }
+        }
     }
 }
 

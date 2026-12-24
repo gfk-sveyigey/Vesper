@@ -2243,6 +2243,52 @@ final class PlaybackLiveCaptions {
         let text: String
     }
 
+    private static func segment(_ text: AttributedString, in range: CMTimeRange) -> [Cue] {
+        let sentenceEnds: Set<Character> = [".", "!", "?", "。", "！", "？", "…", "；", ";"]
+        var segments: [Cue] = []
+        var pending = ""
+        var start: CMTime?
+        var end: CMTime?
+        var sentenceEnded = false
+
+        func flush() {
+            let line = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let start, let end, end > start, !line.isEmpty {
+                segments.append(Cue(range: CMTimeRange(start: start, end: end), text: line))
+            }
+            pending = ""
+            start = nil
+            end = nil
+            sentenceEnded = false
+        }
+
+        for run in text.runs {
+            let fragment = String(text[run.range].characters)
+            let trimmed = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let timing = run.audioTimeRange, timing.start.isNumeric, timing.end.isNumeric,
+               timing.duration.seconds > 0, !trimmed.isEmpty {
+                let pause = end.map { (timing.start - $0).seconds } ?? 0
+                let wideText = pending.unicodeScalars.contains { $0.value >= 0x2e80 }
+                let limit = wideText ? 28 : 62
+                if start != nil && (sentenceEnded || pause >= 0.55
+                    || pending.count + trimmed.count > limit
+                    || start.map({ (timing.start - $0).seconds >= 3.5 }) == true) {
+                    flush()
+                }
+                start = start ?? timing.start
+                end = timing.end
+            }
+            pending += fragment
+            if let last = trimmed.last, sentenceEnds.contains(last) { sentenceEnded = true }
+        }
+        flush()
+
+        // Some results omit word timings. Keep their original range rather
+        // than inventing timings that can make subtitles lead the dialogue.
+        let fallback = String(text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        return segments.isEmpty && !fallback.isEmpty ? [Cue(range: range, text: fallback)] : segments
+    }
+
     func text(at seconds: Double?) -> String? {
         guard let seconds, seconds.isFinite, let timeOrigin else { return nil }
         let time = CMTime(seconds: seconds - timeOrigin, preferredTimescale: 48_000)
@@ -2314,12 +2360,9 @@ final class PlaybackLiveCaptions {
         let transcriber = SpeechTranscriber(locale: supported, preset: .timeIndexedProgressiveTranscription)
         message = VesperLocalization.string("正在准备实时字幕…")
         stage = "language-model"
-        if await AssetInventory.status(forModules: [transcriber]) != .installed {
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                AppLog.runtimeEntries.append("[LiveCaptions] stage=language-model-download locale=\(supported.identifier)")
-                try await request.downloadAndInstall()
-                AppLog.runtimeEntries.append("[LiveCaptions] stage=language-model-installed locale=\(supported.identifier)")
-            }
+        guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+            await LiveCaptionModels.shared.refresh()
+            throw CaptionFailure(VesperLocalization.string("请先在字幕设置下载语言模型"))
         }
         try Task.checkCancellation()
         stage = "audio-format"
@@ -2362,9 +2405,8 @@ final class PlaybackLiveCaptions {
         let results = Task { @MainActor in
             for try await result in transcriber.results {
                 guard !Task.isCancelled, self.revision == token else { return }
-                let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
                 self.cues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
-                if !text.isEmpty { self.cues.append(Cue(range: result.range, text: text)) }
+                self.cues.append(contentsOf: Self.segment(result.text, in: result.range))
                 if self.cues.count > 64 { self.cues.removeFirst(self.cues.count - 64) }
             }
         }

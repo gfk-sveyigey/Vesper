@@ -1203,3 +1203,13 @@
 "正在准备实时字幕…" = "Préparation des sous-titres en direct…";
 "无法准备字幕音频格式" = "Impossible de préparer le format audio des sous-titres";
 "当前音轨无法提供实时字幕音频" = "La piste audio actuelle ne peut pas être utilisée pour les sous-titres en direct";
+
+"下载语言模型，在播放时离线生成实时字幕。" = "Téléchargez des modèles pour générer des sous-titres hors ligne pendant la lecture.";
+"没有可用的语言模型" = "Aucun modèle disponible";
+"已下载" = "Téléchargé";
+"下载模型" = "Télécharger le modèle";
+"移除模型" = "Retirer le modèle";
+"无法管理语言模型，请重试。" = "Impossible de gérer le modèle. Réessayez.";
+"移除后由系统决定何时清理模型。" = "Le système décide quand libérer le stockage après le retrait.";
+"其他字幕设置请在播放界面打开。" = "Ouvrez le lecteur pour les autres réglages de sous-titres.";
+"请先在字幕设置下载语言模型" = "Téléchargez d’abord un modèle dans les réglages de sous-titres";

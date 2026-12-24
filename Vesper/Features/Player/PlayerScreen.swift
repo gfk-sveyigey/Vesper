@@ -87,6 +87,7 @@ private struct PlayerVolumeGlyph: View {
 
 struct PlayerScreen: View {
     @ObservedObject var session: PlaybackSession
+    @ObservedObject private var captionModels = LiveCaptionModels.shared
     @StateObject private var volume = PlayerSystemVolume()
     @StateObject private var airPlayAvailability = PlayerAirPlayAvailability()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -224,6 +225,9 @@ struct PlayerScreen: View {
             .onChange(of: voiceOver) { _, _ in revealControls() }
             .onChange(of: alwaysShowsMoreControls) { _, _ in setMoreControlsExpanded(false) }
             .onChange(of: panel) { _, _ in revealControls() }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await captionModels.refresh() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase != .active else { return }
                 if phase == .background { showsSystemVolume = false }
@@ -789,13 +793,15 @@ struct PlayerScreen: View {
         actions.append(menuAction(VesperLocalization.string("字幕样式"), symbol: "textformat.size") {
             requestPanel(.subtitles)
         })
-        let languages = [("跟随系统语言", Locale.current.identifier), ("普通话", "zh-CN"),
-                         ("英语", "en-US"), ("日语", "ja-JP")]
-        actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: languages.map { label, identifier in
-            menuAction(VesperLocalization.string(label), selected: live?.identifier == identifier, enabled: session.canControl) {
-                session.enableLiveCaptions(locale: Locale(identifier: identifier))
+        var liveActions = captionModels.installed.map { locale in
+            menuAction(LiveCaptionModels.name(for: locale), selected: live == locale, enabled: session.canControl) {
+                session.enableLiveCaptions(locale: locale)
             }
-        }))
+        }
+        if liveActions.isEmpty {
+            liveActions.append(menuAction(VesperLocalization.string("请先在字幕设置下载语言模型"), enabled: false) {})
+        }
+        actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: liveActions))
         return UIMenu(title: VesperLocalization.string("字幕"), image: UIImage(systemName: "captions.bubble"), children: actions)
     }
 

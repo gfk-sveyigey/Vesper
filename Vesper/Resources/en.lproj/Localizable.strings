@@ -1203,3 +1203,13 @@
 "正在准备实时字幕…" = "Preparing live captions…";
 "无法准备字幕音频格式" = "Could not prepare the caption audio format";
 "当前音轨无法提供实时字幕音频" = "The current audio track is unavailable for live captions";
+
+"下载语言模型，在播放时离线生成实时字幕。" = "Download language models to generate live captions offline during playback.";
+"没有可用的语言模型" = "No language models available";
+"已下载" = "Downloaded";
+"下载模型" = "Download Model";
+"移除模型" = "Remove Model";
+"无法管理语言模型，请重试。" = "Could not manage the language model. Try again.";
+"移除后由系统决定何时清理模型。" = "The system decides when to reclaim storage after removal.";
+"其他字幕设置请在播放界面打开。" = "Open the player for other subtitle settings.";
+"请先在字幕设置下载语言模型" = "Download a language model in Subtitle Settings first";
