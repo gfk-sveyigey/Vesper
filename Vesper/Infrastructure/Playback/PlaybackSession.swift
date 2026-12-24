@@ -2243,7 +2243,11 @@ final class PlaybackLiveCaptions {
         let text: String
     }
 
-    private static func segment(_ text: AttributedString, in range: CMTimeRange) -> [Cue] {
+    private static func captionLengthLimit(_ text: String) -> Int {
+        text.unicodeScalars.contains { $0.value >= 0x2e80 } ? 28 : 62
+    }
+
+    private static func segment(_ text: AttributedString, in range: CMTimeRange, isFinal: Bool) -> [Cue] {
         let sentenceEnds: Set<Character> = [".", "!", "?", "。", "！", "？", "…", "；", ";"]
         var segments: [Cue] = []
         var pending = ""
@@ -2268,8 +2272,7 @@ final class PlaybackLiveCaptions {
             if let timing = run.audioTimeRange, timing.start.isNumeric, timing.end.isNumeric,
                timing.duration.seconds > 0, !trimmed.isEmpty {
                 let pause = end.map { (timing.start - $0).seconds } ?? 0
-                let wideText = pending.unicodeScalars.contains { $0.value >= 0x2e80 }
-                let limit = wideText ? 28 : 62
+                let limit = captionLengthLimit(pending + trimmed)
                 if start != nil && (sentenceEnded || pause >= 0.55
                     || pending.count + trimmed.count > limit
                     || start.map({ (timing.start - $0).seconds >= 3.5 }) == true) {
@@ -2283,7 +2286,15 @@ final class PlaybackLiveCaptions {
         }
         flush()
 
-        // Some results omit word timings. Keep their original range rather
+        // A preliminary result can contain a whole paragraph with no usable
+        // word timings, or a single coarse time range. Wait for a better update
+        // rather than flashing the paragraph and replacing it with short cues.
+        if !isFinal {
+            guard segments.allSatisfy({ $0.text.count <= captionLengthLimit($0.text) }) else { return [] }
+            return segments
+        }
+
+        // Some final results omit word timings. Keep their original range rather
         // than inventing timings that can make subtitles lead the dialogue.
         let fallback = String(text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
         return segments.isEmpty && !fallback.isEmpty ? [Cue(range: range, text: fallback)] : segments
@@ -2405,8 +2416,10 @@ final class PlaybackLiveCaptions {
         let results = Task { @MainActor in
             for try await result in transcriber.results {
                 guard !Task.isCancelled, self.revision == token else { return }
+                let update = Self.segment(result.text, in: result.range, isFinal: result.isFinal)
+                guard result.isFinal || !update.isEmpty else { continue }
                 self.cues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
-                self.cues.append(contentsOf: Self.segment(result.text, in: result.range))
+                self.cues.append(contentsOf: update)
                 if self.cues.count > 64 { self.cues.removeFirst(self.cues.count - 64) }
             }
         }

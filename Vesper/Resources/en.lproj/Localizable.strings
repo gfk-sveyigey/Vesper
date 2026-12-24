@@ -1211,3 +1211,5 @@
 "无法管理语言模型，请重试。" = "Could not manage the language model. Try again.";
 "其他字幕设置请在播放界面打开。" = "Open the player for other subtitle settings.";
 "请先在字幕设置下载语言模型" = "Download a language model in Subtitle Settings first";
+"语言模型" = "Language Models";
+"可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "You can leave this page. Downloads may be interrupted if you background or quit the app. Model files are managed by the system.";

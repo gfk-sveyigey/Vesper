@@ -114,6 +114,7 @@ final class LiveCaptionModels: ObservableObject {
     @Published private(set) var supported: [Locale] = []
     @Published private(set) var installed: [Locale] = []
     @Published private(set) var busy: Locale?
+    @Published private(set) var downloadProgress: Progress?
     @Published private(set) var failed = false
     private var revision = 0
 
@@ -136,12 +137,16 @@ final class LiveCaptionModels: ObservableObject {
         guard busy == nil, !installed.contains(locale) else { return }
         busy = locale
         failed = false
-        defer { busy = nil }
+        defer {
+            downloadProgress = nil
+            busy = nil
+        }
         do {
             let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
             let added = try await AssetInventory.reserve(locale: locale)
             do {
                 if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+                    downloadProgress = request.progress
                     try await request.downloadAndInstall()
                 }
             } catch {
@@ -162,6 +167,59 @@ struct SubtitleSettingsView: View {
             SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble",
                               description: "下载语言模型，在播放时离线生成实时字幕。")
             SettingsSection("实时字幕") {
+                NavigationLink {
+                    LiveCaptionModelSettingsView()
+                } label: {
+                    HStack {
+                        Label("语言模型", systemImage: "waveform")
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Text(models.installed.count, format: .number)
+                            Text("已下载")
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let locale = models.busy {
+                LiveCaptionDownloadStatus(locale: locale, progress: models.downloadProgress)
+            }
+            Text("其他字幕设置请在播放界面打开。").font(.footnote).foregroundStyle(.secondary)
+        }
+        .navigationTitle("字幕设置")
+        .toolbarTitleDisplayMode(.inline)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await models.refresh() }
+        }
+    }
+}
+
+private struct LiveCaptionDownloadStatus: View {
+    let locale: Locale
+    let progress: Progress?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: LiveCaptionModels.name(for: locale))
+            if let progress {
+                ProgressView(progress)
+            } else {
+                ProgressView()
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct LiveCaptionModelSettingsView: View {
+    @ObservedObject private var models = LiveCaptionModels.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        SettingsPage {
+            SettingsSection("实时字幕") {
                 if models.supported.isEmpty {
                     Text("没有可用的语言模型").foregroundStyle(.secondary)
                 }
@@ -174,7 +232,11 @@ struct SubtitleSettingsView: View {
                         }
                         Spacer()
                         if models.busy == locale {
-                            ProgressView()
+                            if let progress = models.downloadProgress {
+                                ProgressView(progress).frame(width: 100)
+                            } else {
+                                ProgressView()
+                            }
                         } else if !installed {
                             Button("下载模型") {
                                 Task { await models.download(locale) }
@@ -183,10 +245,11 @@ struct SubtitleSettingsView: View {
                     }
                 }
                 if models.failed { Text("无法管理语言模型，请重试。").foregroundStyle(.secondary) }
+            } footer: {
+                Text("可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。")
             }
-            Text("其他字幕设置请在播放界面打开。").font(.footnote).foregroundStyle(.secondary)
         }
-        .navigationTitle("字幕设置")
+        .navigationTitle("语言模型")
         .toolbarTitleDisplayMode(.inline)
         .task(id: scenePhase) {
             if scenePhase == .active { await models.refresh() }

@@ -372,7 +372,7 @@ extension AetherDriver {
 
     public func startCaptionAudio() -> (@MainActor @Sendable () async -> CaptionAudioSample?)? {
         guard let engine else { return nil }
-        let stream = engine.installAudioTap()
+        let stream = engine.installAudioTap(channels: .dialogue)
         guard engine.audioTapHasDeliverySource else {
             engine.removeAudioTap()
             return nil

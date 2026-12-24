@@ -1211,3 +1211,5 @@
 "无法管理语言模型，请重试。" = "Impossible de gérer le modèle. Réessayez.";
 "其他字幕设置请在播放界面打开。" = "Ouvrez le lecteur pour les autres réglages de sous-titres.";
 "请先在字幕设置下载语言模型" = "Téléchargez d’abord un modèle dans les réglages de sous-titres";
+"语言模型" = "Modèles linguistiques";
+"可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "Vous pouvez quitter cette page. Le téléchargement peut être interrompu si vous quittez l’app ou la mettez en arrière-plan. Le système gère les fichiers des modèles.";
