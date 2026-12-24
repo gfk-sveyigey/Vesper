@@ -2231,6 +2231,8 @@ final class PlaybackLiveCaptions {
     private(set) var locale: Locale?
     private(set) var message: String?
     private var cues: [Cue] = []
+    private var timeOrigin: Double?
+    @ObservationIgnored private var stage = "availability"
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var recognition: Task<Void, Never>?
     @ObservationIgnored private var audio: Task<Void, Never>?
@@ -2242,8 +2244,8 @@ final class PlaybackLiveCaptions {
     }
 
     func text(at seconds: Double?) -> String? {
-        guard let seconds, seconds.isFinite else { return nil }
-        let time = CMTime(seconds: seconds, preferredTimescale: 48_000)
+        guard let seconds, seconds.isFinite, let timeOrigin else { return nil }
+        let time = CMTime(seconds: seconds - timeOrigin, preferredTimescale: 48_000)
         return cues.last { $0.range.containsTime(time) }?.text
     }
 
@@ -2268,6 +2270,7 @@ final class PlaybackLiveCaptions {
         driver?.stopCaptionAudio()
         driver = nil
         cues.removeAll()
+        timeOrigin = nil
         message = nil
     }
 
@@ -2282,6 +2285,8 @@ final class PlaybackLiveCaptions {
                     try await recognize(locale: locale, on: driver, token: token)
                 } catch {
                     guard !Task.isCancelled, revision == token else { return }
+                    let detail = error as NSError
+                    AppLog.runtimeEntries.append("[LiveCaptions] stage=\(stage) locale=\(locale.identifier) domain=\(detail.domain) code=\(detail.code)")
                     message = (error as? CaptionFailure)?.message ?? VesperLocalization.string("实时字幕暂不可用")
                     return
                 }
@@ -2307,19 +2312,26 @@ final class PlaybackLiveCaptions {
     }
 
     private func recognize(locale: Locale, on driver: AetherDriver, token: UUID) async throws {
+        stage = "availability"
         guard SpeechTranscriber.isAvailable else { throw CaptionFailure(VesperLocalization.string("此设备不支持实时字幕")) }
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw CaptionFailure(VesperLocalization.string("此设备不支持所选字幕语言"))
         }
         let transcriber = SpeechTranscriber(locale: supported, preset: .timeIndexedProgressiveTranscription)
         message = VesperLocalization.string("正在准备实时字幕…")
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            try await request.downloadAndInstall()
+        stage = "language-model"
+        if await AssetInventory.status(forModules: [transcriber]) != .installed {
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                try await request.downloadAndInstall()
+            }
         }
+        try Task.checkCancellation()
+        stage = "audio-format"
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
             throw CaptionFailure(VesperLocalization.string("无法准备字幕音频格式"))
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        stage = "prepare-analyzer"
         try await analyzer.prepareToAnalyze(in: format)
         try Task.checkCancellation()
         let (input, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(32))
@@ -2327,6 +2339,8 @@ final class PlaybackLiveCaptions {
         var lastEnd: Double?
         var stopped = false
         cues.removeAll()
+        timeOrigin = nil
+        stage = "install-audio-tap"
         guard let audioTask = driver.startCaptionAudio(consume: { pcm, time, discontinuity in
             guard !stopped, self.revision == token, time.isFinite else { return }
             if lastEnd != nil && discontinuity {
@@ -2339,7 +2353,10 @@ final class PlaybackLiveCaptions {
                 continuation.finish()
                 return
             }
-            let stamp = max(time, lastEnd ?? time)
+            // Start each recognition stream at zero, regardless of source PTS or seek position.
+            if self.timeOrigin == nil { self.timeOrigin = time }
+            let relativeTime = time - (self.timeOrigin ?? time)
+            let stamp = max(relativeTime, lastEnd ?? relativeTime)
             let start = CMTime(seconds: stamp, preferredTimescale: 48_000)
             lastEnd = start.seconds + Double(buffer.frameLength) / format.sampleRate
             if case .dropped = continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: start)) {
@@ -2360,6 +2377,7 @@ final class PlaybackLiveCaptions {
             }
         }
         message = nil
+        stage = "analyze-audio"
         let results = Task { @MainActor in
             for try await result in transcriber.results {
                 guard !Task.isCancelled, self.revision == token else { return }
