@@ -1208,8 +1208,6 @@
 "没有可用的语言模型" = "No language models available";
 "已下载" = "Downloaded";
 "下载模型" = "Download Model";
-"移除模型" = "Remove Model";
 "无法管理语言模型，请重试。" = "Could not manage the language model. Try again.";
-"移除后由系统决定何时清理模型。" = "The system decides when to reclaim storage after removal.";
 "其他字幕设置请在播放界面打开。" = "Open the player for other subtitle settings.";
 "请先在字幕设置下载语言模型" = "Download a language model in Subtitle Settings first";

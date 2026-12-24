@@ -1208,8 +1208,6 @@
 "没有可用的语言模型" = "Keine Sprachmodelle verfügbar";
 "已下载" = "Heruntergeladen";
 "下载模型" = "Modell herunterladen";
-"移除模型" = "Modell entfernen";
 "无法管理语言模型，请重试。" = "Sprachmodell konnte nicht verwaltet werden. Erneut versuchen.";
-"移除后由系统决定何时清理模型。" = "Das System entscheidet, wann der Speicher freigegeben wird.";
 "其他字幕设置请在播放界面打开。" = "Weitere Untertiteleinstellungen findest du im Player.";
 "请先在字幕设置下载语言模型" = "Lade zuerst ein Sprachmodell in den Untertiteleinstellungen herunter";

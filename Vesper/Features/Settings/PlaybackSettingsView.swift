@@ -113,7 +113,6 @@ final class LiveCaptionModels: ObservableObject {
 
     @Published private(set) var supported: [Locale] = []
     @Published private(set) var installed: [Locale] = []
-    @Published private(set) var reserved: Set<String> = []
     @Published private(set) var busy: Locale?
     @Published private(set) var failed = false
     private var revision = 0
@@ -128,34 +127,28 @@ final class LiveCaptionModels: ObservableObject {
         let available = SpeechTranscriber.isAvailable
         let all = available ? await SpeechTranscriber.supportedLocales : []
         let downloaded = available ? await SpeechTranscriber.installedLocales : []
-        let reservations = available ? await AssetInventory.reservedLocales : []
         guard token == revision else { return }
         supported = all.sorted { Self.name(for: $0).localizedStandardCompare(Self.name(for: $1)) == .orderedAscending }
         installed = supported.filter { downloaded.contains($0) }
-        reserved = Set(reservations.map(\.identifier))
     }
 
-    func manage(_ locale: Locale, remove: Bool) async {
-        guard busy == nil else { return }
+    func download(_ locale: Locale) async {
+        guard busy == nil, !installed.contains(locale) else { return }
         busy = locale
         failed = false
         defer { busy = nil }
-        if remove {
-            failed = !(await AssetInventory.release(reservedLocale: locale))
-        } else {
+        do {
+            let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+            let added = try await AssetInventory.reserve(locale: locale)
             do {
-                let module = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
-                let added = try await AssetInventory.reserve(locale: locale)
-                do {
-                    if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-                        try await request.downloadAndInstall()
-                    }
-                } catch {
-                    if added { await AssetInventory.release(reservedLocale: locale) }
-                    throw error
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+                    try await request.downloadAndInstall()
                 }
-            } catch { failed = true }
-        }
+            } catch {
+                if added { await AssetInventory.release(reservedLocale: locale) }
+                throw error
+            }
+        } catch { failed = true }
         await refresh()
     }
 }
@@ -174,7 +167,6 @@ struct SubtitleSettingsView: View {
                 }
                 ForEach(models.supported, id: \.identifier) { locale in
                     let installed = models.installed.contains(locale)
-                    let reserved = models.reserved.contains(locale.identifier)
                     HStack {
                         VStack(alignment: .leading) {
                             Text(verbatim: LiveCaptionModels.name(for: locale))
@@ -183,20 +175,14 @@ struct SubtitleSettingsView: View {
                         Spacer()
                         if models.busy == locale {
                             ProgressView()
-                        } else if reserved {
-                            Button("移除模型", role: .destructive) {
-                                Task { await models.manage(locale, remove: true) }
-                            }.disabled(models.busy != nil)
                         } else if !installed {
                             Button("下载模型") {
-                                Task { await models.manage(locale, remove: false) }
+                                Task { await models.download(locale) }
                             }.disabled(models.busy != nil)
                         }
                     }
                 }
                 if models.failed { Text("无法管理语言模型，请重试。").foregroundStyle(.secondary) }
-            } footer: {
-                Text("移除后由系统决定何时清理模型。")
             }
             Text("其他字幕设置请在播放界面打开。").font(.footnote).foregroundStyle(.secondary)
         }
