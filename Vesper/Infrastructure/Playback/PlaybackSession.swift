@@ -2306,6 +2306,13 @@ final class PlaybackLiveCaptions {
         let text: String
     }
 
+    private struct CaptionTimeAnchor {
+        let analyzerTime: Double
+        let mediaTime: Double
+    }
+
+    private var timeAnchors: [CaptionTimeAnchor] = []
+
     private static func captionLengthLimit(_ text: String) -> Int {
         text.unicodeScalars.contains { $0.value >= 0x2e80 } ? 28 : 62
     }
@@ -2364,8 +2371,10 @@ final class PlaybackLiveCaptions {
     }
 
     func text(at seconds: Double?) -> String? {
-        guard let seconds, seconds.isFinite, let timeOrigin else { return nil }
-        let time = CMTime(seconds: seconds - timeOrigin, preferredTimescale: 48_000)
+        guard let seconds, seconds.isFinite, !timeAnchors.isEmpty else { return nil }
+        guard let anchor = timeAnchors.last(where: { $0.mediaTime <= seconds }) ?? timeAnchors.first else { return nil }
+        let analyzerTime = anchor.analyzerTime + seconds - anchor.mediaTime
+        let time = CMTime(seconds: analyzerTime, preferredTimescale: 48_000)
         guard let cue = cues.last(where: { $0.range.containsTime(time) }) else { return nil }
         if translationTarget == nil { return cue.text }
         return translatedCues.last { $0.range == cue.range }?.text
@@ -2397,6 +2406,7 @@ final class PlaybackLiveCaptions {
         cues.removeAll()
         translatedCues.removeAll()
         timeOrigin = nil
+        timeAnchors.removeAll()
         message = nil
     }
 
@@ -2407,14 +2417,15 @@ final class PlaybackLiveCaptions {
         self.driver = driver
         let task = Task { @MainActor in
             do {
-                for attempt in 0...2 {
+                var attempt = 0
+                repeat {
                     try Task.checkCancellation()
                     guard revision == token else { return }
                     let needsRecovery = try await recognize(locale: locale, on: driver, token: token)
-                    if !needsRecovery { break }
-                    guard attempt < 2, driver.snapshot.phase == .playing else { break }
+                    guard needsRecovery, driver.snapshot.phase == .playing else { break }
                     try await Task.sleep(for: .milliseconds(350))
-                }
+                    attempt += 1
+                } while attempt < 3
             } catch {
                 guard !Task.isCancelled, revision == token else { return }
                 let detail = error as NSError
@@ -2466,6 +2477,7 @@ final class PlaybackLiveCaptions {
         cues.removeAll()
         translatedCues.removeAll()
         timeOrigin = nil
+        timeAnchors.removeAll()
         stage = "install-audio-tap"
         guard let next = driver.startCaptionAudio() else {
             throw CaptionFailure(VesperLocalization.string("当前音轨无法提供实时字幕音频"))
@@ -2474,6 +2486,9 @@ final class PlaybackLiveCaptions {
             if revision == token { driver.stopCaptionAudio() }
         }
         let inputState = CaptionInputState()
+        var sourceTimeline = 0.0
+        var convertedTimeline = 0.0
+        var previousEnd: Double?
         let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { @MainActor in
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
@@ -2483,7 +2498,7 @@ final class PlaybackLiveCaptions {
             }
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
-            if self.timeOrigin != nil && sample.discontinuity {
+            if sample.discontinuity {
                 inputState.interrupted = true
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=tap-discontinuity")
                 return nil
@@ -2492,8 +2507,23 @@ final class PlaybackLiveCaptions {
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=pcm-conversion")
                 throw CaptionFailure(VesperLocalization.string("无法准备字幕音频格式"))
             }
-            if self.timeOrigin == nil { self.timeOrigin = sample.time }
-            return AnalyzerInput(buffer: buffer)
+            if self.timeOrigin == nil {
+                self.timeOrigin = sample.time
+                sourceTimeline = sample.time
+            } else if abs(sample.time - sourceTimeline) > 0.001 {
+                convertedTimeline += max(0, sample.time - sourceTimeline)
+            }
+            let start = CMTime(seconds: convertedTimeline, preferredTimescale: 48_000)
+            let mediaStart = sample.time
+            let mediaEnd = sample.time + Double(sample.buffer.frameLength) / sample.buffer.format.sampleRate
+            if previousEnd == nil || abs(mediaStart - (previousEnd ?? mediaStart)) > 0.001 {
+                self.timeAnchors.append(CaptionTimeAnchor(analyzerTime: convertedTimeline, mediaTime: mediaStart))
+                if self.timeAnchors.count > 24 { self.timeAnchors.removeFirst(self.timeAnchors.count - 24) }
+            }
+            convertedTimeline += Double(buffer.frameLength) / format.sampleRate
+            sourceTimeline = mediaEnd
+            previousEnd = mediaEnd
+            return AnalyzerInput(buffer: buffer, bufferStartTime: start)
         })
         message = nil
         stage = "analyze-audio"
