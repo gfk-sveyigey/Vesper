@@ -19,6 +19,13 @@ class LiveCaptionLifecycleTests(unittest.TestCase):
         self.assertLess(results.index('self.translatedCues.removeAll'), results.index('self.cues.append(contentsOf: update)'))
         self.assertIn('self.revision == token', results)
 
+    def test_analyzer_input_uses_contiguous_timeline_and_tracks_media_mapping(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        recognize = session.split('private func recognize(locale:', 1)[1].split('/// Speech may request', 1)[0]
+        self.assertIn('return AnalyzerInput(buffer: buffer)', recognize)
+        self.assertNotIn('bufferStartTime:', recognize)
+        self.assertIn('CaptionTimeAnchor(analyzerTime: convertedTimeline, mediaTime: sample.time)', recognize)
+
     def test_seek_hides_and_restarts_caption_task(self):
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         overlay = player.split('private struct PlayerLiveCaptionOverlay', 1)[1]

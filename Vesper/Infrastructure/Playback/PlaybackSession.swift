@@ -2494,9 +2494,10 @@ final class PlaybackLiveCaptions {
             if revision == token { driver.stopCaptionAudio() }
         }
         let inputState = CaptionInputState()
-        var sourceTimeline = 0.0
+        // Analyzer input is a continuous stream. Media timestamps can jump or
+        // overlap at segment seams; those belong in the mapping anchors, not in
+        // the analyzer's own input timeline (Speech rejects disordered audio).
         var convertedTimeline = 0.0
-        var previousEnd: Double?
         let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { @MainActor in
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
@@ -2518,23 +2519,13 @@ final class PlaybackLiveCaptions {
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=pcm-conversion")
                 throw CaptionFailure(VesperLocalization.string("无法准备字幕音频格式"))
             }
-            if self.timeOrigin == nil {
-                self.timeOrigin = sample.time
-                sourceTimeline = sample.time
-            } else if abs(sample.time - sourceTimeline) > 0.001 {
-                convertedTimeline += max(0, sample.time - sourceTimeline)
-            }
-            let start = CMTime(seconds: convertedTimeline, preferredTimescale: 48_000)
-            let mediaStart = sample.time
-            let mediaEnd = sample.time + Double(sample.buffer.frameLength) / sample.buffer.format.sampleRate
-            if previousEnd == nil || abs(mediaStart - (previousEnd ?? mediaStart)) > 0.001 {
-                self.timeAnchors.append(CaptionTimeAnchor(analyzerTime: convertedTimeline, mediaTime: mediaStart))
-                if self.timeAnchors.count > 24 { self.timeAnchors.removeFirst(self.timeAnchors.count - 24) }
-            }
+            if self.timeOrigin == nil { self.timeOrigin = sample.time }
+            self.timeAnchors.append(CaptionTimeAnchor(analyzerTime: convertedTimeline, mediaTime: sample.time))
+            // Keep enough history for delayed/progressive results while bounding
+            // memory. Anchoring every buffer also accounts for resampler rounding.
+            if self.timeAnchors.count > 256 { self.timeAnchors.removeFirst(self.timeAnchors.count - 256) }
             convertedTimeline += Double(buffer.frameLength) / format.sampleRate
-            sourceTimeline = mediaEnd
-            previousEnd = mediaEnd
-            return AnalyzerInput(buffer: buffer, bufferStartTime: start)
+            return AnalyzerInput(buffer: buffer)
         })
         message = nil
         stage = "analyze-audio"
