@@ -2401,8 +2401,8 @@ final class PlaybackLiveCaptions {
         revision = UUID()
         recognition?.cancel()
         recognition = nil
-        driver?.stopCaptionAudio()
-        driver = nil
+        self.driver?.stopCaptionAudio()
+        self.driver = nil
         cues.removeAll()
         translatedCues.removeAll()
         timeOrigin = nil
