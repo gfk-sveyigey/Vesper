@@ -2382,6 +2382,9 @@ final class PlaybackLiveCaptions {
 
     func enable(locale: Locale) {
         suspend()
+        translationLanguages = []
+        translationSources = [:]
+        translationInventoryReady = false
         self.locale = locale
         requestID = UUID()
         message = nil
@@ -2569,6 +2572,9 @@ final class PlaybackLiveCaptions {
                 let update = Self.segment(result.text, in: result.range, isFinal: result.isFinal)
                 guard result.isFinal || !update.isEmpty else { continue }
                 self.cues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
+                // A revised recognition result can reuse the same media-time range.
+                // Drop its older translation before showing the replacement source cue.
+                self.translatedCues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
                 self.cues.append(contentsOf: update)
                 if result.isFinal, !update.isEmpty, translation != nil { translationQueue.yield(update) }
                 if self.cues.count > 64 { self.cues.removeFirst(self.cues.count - 64) }

@@ -187,7 +187,7 @@ E6DE6C99132752C914FEF632 = { isa = XCBuildConfiguration; name = Release; buildSe
 
 09ACF4DBA3F6882F5E0D7730 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Vesper/Infrastructure/Playback/PlaybackCore.swift"; sourceTree = SOURCE_ROOT; };
 EAAD44D326D4B6E5A6D03B46 = { isa = PBXBuildFile; fileRef = 09ACF4DBA3F6882F5E0D7730;  };
-271CE95E0C1CD8DDE81F68E2 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/superuser404notfound/AetherEngine.git"; requirement = { kind = exactVersion; version = 7.78.0; }; };
+271CE95E0C1CD8DDE81F68E2 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/superuser404notfound/AetherEngine.git"; requirement = { kind = exactVersion; version = 7.86.0; }; };
 6B7778D84443825CE64E6CE2 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Vesper/Infrastructure/Playback/PlaybackDriverModels.swift"; sourceTree = SOURCE_ROOT; };
 423A5B9C7D69DAED24894D56 = { isa = PBXBuildFile; fileRef = 6B7778D84443825CE64E6CE2;  };
 C4E6E01D17B46AEFFADFB179 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Vesper/Infrastructure/Playback/AetherDriver.swift"; sourceTree = SOURCE_ROOT; };
@@ -208,7 +208,7 @@ DA71D1B1D1B1D1B1D1B1D1B1 = { isa = PBXBuildFile; fileRef = DA71D1B1D1B1D1B1D1B1D
 DA71D1B1D1B1D1B1D1B1D1B2 = { isa = PBXBuildFile; fileRef = DA71D1B1D1B1D1B1D1B1D1B5; };
 DA71D1B1D1B1D1B1D1B1D1B3 = { isa = PBXBuildFile; fileRef = DA71D1B1D1B1D1B1D1B1D1B6; };
 C95B8B46CB1D533003BA7BA3 = { isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = (); alwaysOutOfDate = 1; name = "Embed Aether Dependencies"; shellPath = /bin/sh; shellScript = "set -e\npython3 \"$SRCROOT/BuildSupport/embed_playback_dependencies.py\"\n"; runOnlyForDeploymentPostprocessing = 0; };
-74792623DF8552153113D23B = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/superuser404notfound/FFmpegBuild"; requirement = { kind = exactVersion; version = 3.19.3; }; };
+74792623DF8552153113D23B = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/superuser404notfound/FFmpegBuild"; requirement = { kind = exactVersion; version = 4.2.2; }; };
 4E99BB5C98FF8AB52113E5EC = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/superuser404notfound/LibDovi"; requirement = { kind = exactVersion; version = 2.2.0; }; };
 5A4E00000000000000000001 = { isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = VesperShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 5A4E00000000000000000002 = { isa = PBXGroup; children = (5A4E00000000000000000003,5A4E00000000000000000004,5A4E00000000000000000011,5A4E00000000000000000012,); name = ShareExtension; sourceTree = "<group>"; };

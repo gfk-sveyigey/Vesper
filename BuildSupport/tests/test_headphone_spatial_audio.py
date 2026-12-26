@@ -19,13 +19,13 @@ class HeadphoneSpatialAudioTests(unittest.TestCase):
 
     def test_aetherengine_is_pinned_to_latest_release_tag(self):
         project = (ROOT / 'Vesper.xcodeproj/project.pbxproj').read_text()
-        self.assertIn('requirement = { kind = exactVersion; version = 7.78.0; };', project)
-        # AetherEngine 7.78.0 requires FFmpegBuild >=3.19.3,<3.20.0.
-        self.assertIn('requirement = { kind = exactVersion; version = 3.19.3; };', project)
+        self.assertIn('requirement = { kind = exactVersion; version = 7.86.0; };', project)
+        # AetherEngine 7.86.0 requires FFmpegBuild >=4.2.2,<4.3.0.
+        self.assertIn('requirement = { kind = exactVersion; version = 4.2.2; };', project)
         dependencies = json.loads((ROOT / 'Playback/Dependencies.json').read_text())
-        self.assertEqual(dependencies['AetherEngine']['version'], '7.78.0')
-        self.assertEqual(dependencies['AetherEngine']['revision'], 'be269bb8ce92bd983bb9210636accbbc88060b70')
-        self.assertEqual(dependencies['FFmpegBuild']['version'], '3.19.3')
+        self.assertEqual(dependencies['AetherEngine']['version'], '7.86.0')
+        self.assertEqual(dependencies['AetherEngine']['revision'], 'f32055fa42e52ef42a200e04e7e0351bac3c1141')
+        self.assertEqual(dependencies['FFmpegBuild']['version'], '4.2.2')
 
     def test_setting_and_footer_are_localized_in_all_supported_languages(self):
         locales = ('de', 'en', 'es', 'fr', 'ja', 'ko', 'zh-Hans', 'zh-Hant')

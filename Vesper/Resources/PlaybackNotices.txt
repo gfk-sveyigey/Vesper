@@ -1,15 +1,15 @@
 Vesper PlaybackCore — Aether integration
 
-AetherEngine 7.78.0
+AetherEngine 7.86.0
 Copyright (C) 2026 Vincent Herbst
 License: LGPL-3.0 with the upstream Apple Store / DRM Exception.
 Full upstream license: AetherEngine-LICENSE.txt, bundled with this application.
-Source: https://github.com/superuser404notfound/AetherEngine/tree/7.78.0
-Revision: be269bb8ce92bd983bb9210636accbbc88060b70
+Source: https://github.com/superuser404notfound/AetherEngine/tree/7.86.0
+Revision: f32055fa42e52ef42a200e04e7e0351bac3c1141
 Optional patented object-audio and dual-layer Dolby Vision components are not enabled by this integration.
 
-Aether FFmpegBuild 3.19.3 and its bundled libraries
-Source: https://github.com/superuser404notfound/FFmpegBuild/tree/3.19.3
+Aether FFmpegBuild 4.2.2 and its bundled libraries
+Source: https://github.com/superuser404notfound/FFmpegBuild/tree/4.2.2
 Includes FFmpeg, dav1d, zimg and zvbi; consult upstream component licenses,
 patches and build information. A framework/module prefix is not C symbol renaming.
 LibDovi: https://github.com/superuser404notfound/LibDovi/tree/2.2.0

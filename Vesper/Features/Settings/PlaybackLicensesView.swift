@@ -7,11 +7,11 @@ struct PlaybackLicensesView: View {
     @State private var selectedDependency: OpenSourceDependency?
 
     private let dependencies = [
-        OpenSourceDependency(name: "AetherEngine", version: "7.78.0", license: "LGPL-3.0 + App Store / DRM Exception", resource: "AetherEngine-LICENSE", url: URL(string: "https://github.com/superuser404notfound/AetherEngine/tree/7.78.0")!),
-        OpenSourceDependency(name: "FFmpeg", version: "FFmpegBuild 3.19.3", license: "LGPL-2.1-or-later", resource: "FFmpeg-LICENSE", url: URL(string: "https://ffmpeg.org/legal.html")!),
-        OpenSourceDependency(name: "dav1d", version: "FFmpegBuild 3.19.3", license: "BSD-2-Clause", resource: "dav1d-LICENSE", url: URL(string: "https://code.videolan.org/videolan/dav1d/-/blob/master/COPYING")!),
-        OpenSourceDependency(name: "zimg", version: "FFmpegBuild 3.19.3", license: "WTFPL-2.0", resource: "zimg-LICENSE", url: URL(string: "https://github.com/sekrit-twc/zimg/blob/master/COPYING")!),
-        OpenSourceDependency(name: "zvbi", version: "FFmpegBuild 3.19.3", license: "GPL-2.0-or-later", resource: "zvbi-LICENSE", url: URL(string: "https://github.com/zapping-vbi/zvbi/blob/master/COPYING")!),
+        OpenSourceDependency(name: "AetherEngine", version: "7.86.0", license: "LGPL-3.0 + App Store / DRM Exception", resource: "AetherEngine-LICENSE", url: URL(string: "https://github.com/superuser404notfound/AetherEngine/tree/7.86.0")!),
+        OpenSourceDependency(name: "FFmpeg", version: "FFmpegBuild 4.2.2", license: "LGPL-2.1-or-later", resource: "FFmpeg-LICENSE", url: URL(string: "https://ffmpeg.org/legal.html")!),
+        OpenSourceDependency(name: "dav1d", version: "FFmpegBuild 4.2.2", license: "BSD-2-Clause", resource: "dav1d-LICENSE", url: URL(string: "https://code.videolan.org/videolan/dav1d/-/blob/master/COPYING")!),
+        OpenSourceDependency(name: "zimg", version: "FFmpegBuild 4.2.2", license: "WTFPL-2.0", resource: "zimg-LICENSE", url: URL(string: "https://github.com/sekrit-twc/zimg/blob/master/COPYING")!),
+        OpenSourceDependency(name: "zvbi", version: "FFmpegBuild 4.2.2", license: "GPL-2.0-or-later", resource: "zvbi-LICENSE", url: URL(string: "https://github.com/zapping-vbi/zvbi/blob/master/COPYING")!),
         OpenSourceDependency(name: "LibDovi", version: "2.2.0", license: "MIT / Apache-2.0", resource: "LibDovi-LICENSE", url: URL(string: "https://github.com/superuser404notfound/LibDovi/tree/2.2.0")!),
     ]
 
