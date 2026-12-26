@@ -2446,8 +2446,8 @@ final class PlaybackLiveCaptions {
         }
         guard revision == token else { return }
         recognition = nil
-        driver?.stopCaptionAudio()
-        driver = nil
+        self.driver?.stopCaptionAudio()
+        self.driver = nil
     }
 
     @MainActor private final class CaptionInputState {
