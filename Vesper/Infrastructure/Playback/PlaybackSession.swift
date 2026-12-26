@@ -8,6 +8,7 @@ import SwiftUI
 import UIKit
 import Observation
 import Speech
+import NaturalLanguage
 import Translation
 
 /// High-frequency values are observed only by the timeline, speed label and danmaku.
@@ -2228,6 +2229,83 @@ final class PhotoVideoFileSizeRequest {
     }
 }
 
+/// Pick breaks only at real speech timestamps. A recognition run is not
+/// necessarily a word: punctuation may have its own run, or no timing at all.
+private enum CaptionPhrasing {
+    struct Part {
+        var text: String
+        let start: CMTime
+        var end: CMTime
+    }
+
+    static func width(_ text: String) -> Int {
+        text.reduce(0) { $0 + (($1.unicodeScalars.first?.value ?? 0) >= 0x2e80 ? 2 : 1) }
+    }
+
+    static func split(_ parts: [Part]) -> [Part] {
+        guard parts.count > 1 else { return parts }
+        let widths = parts.map { width($0.text) }
+        var wordBreaks = Set<Int>()
+        // Most progressive updates fit on screen without a forced break.
+        if widths.reduce(0, +) > 56 || (parts[parts.count - 1].end - parts[0].start).seconds > 5.0 {
+            let text = parts.map(\.text).joined()
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = text
+            let wordEnds = Set(tokenizer.tokens(for: text.startIndex..<text.endIndex).map(\.upperBound))
+            var offset = text.startIndex
+            for i in parts.indices {
+                offset = text.utf8.index(offset, offsetBy: parts[i].text.utf8.count)
+                if wordEnds.contains(offset) { wordBreaks.insert(i) }
+            }
+        }
+
+        var output: [Part] = []
+        var first = 0
+        while first < parts.count {
+            var cut = parts.count
+            var size = 0
+            var best: (index: Int, score: Int)?
+            for i in first..<parts.count {
+                size += widths[i]
+                let duration = (parts[i].end - parts[first].start).seconds
+                if i > first, size > 56 || duration > 5.0 {
+                    cut = best?.index ?? i
+                    break
+                }
+                guard i + 1 < parts.count else { break }
+                let next = parts[i + 1]
+                let gap = (next.start - parts[i].end).seconds
+                let left = parts[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let right = next.text.drop(while: { $0.isWhitespace })
+                guard let last = left.last(where: { !$0.isWhitespace && !"”’」』）)]\"".contains($0) }),
+                      let head = right.first else { continue }
+                let number = ".,，:：".contains(last) && left.dropLast().last?.isNumber == true && head.isNumber
+                let abbreviation = last == "." && ["mr.", "mrs.", "dr.", "ms.", "e.g.", "i.e."].contains(left.lowercased())
+                if gap >= 0.8 || ("。！？!?；;.".contains(last) && !number && !abbreviation) {
+                    cut = i + 1
+                    break
+                }
+                guard !number, !abbreviation else { continue }
+                let clause = "，,：:、…—".contains(last)
+                if size >= 22 && (gap >= 0.48 || (clause && duration >= 2.6)) {
+                    cut = i + 1
+                    break
+                }
+                // Prefer a clause or breath over a hard length cut. Leave room
+                // for the trailing few words instead of orphaning them.
+                let word = wordBreaks.contains(i) || next.text.first?.isWhitespace == true || parts[i].text.last?.isWhitespace == true
+                let bonus = clause ? 48 : (gap >= 0.25 ? 32 : (word ? 16 : 0))
+                let score = bonus - abs(size - 40) - (size < 14 && duration < 1.2 ? 48 : 0)
+                if score > (best?.score ?? Int.min) { best = (i + 1, score) }
+            }
+            let line = parts[first..<cut].map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            output.append(Part(text: line, start: parts[first].start, end: parts[cut - 1].end))
+            first = cut
+        }
+        return output
+    }
+}
+
 /// Owns recognition independently from the playback engine and its native subtitles.
 @MainActor @Observable
 final class PlaybackLiveCaptions {
@@ -2253,8 +2331,9 @@ final class PlaybackLiveCaptions {
         if let translationTarget, pairs[translationTarget] == nil {
             selectTranslation(nil)
         } else if sourceChanged {
-            suspend()
-            requestID = UUID()
+            translationRevision = UUID()
+            translatedCues.removeAll()
+            startTranslationWorker(replaying: Array(cues.suffix(3)))
         }
     }
 
@@ -2288,9 +2367,10 @@ final class PlaybackLiveCaptions {
 
     func selectTranslation(_ target: Locale.Language?) {
         guard translationTarget != target, target.map({ translationLanguages.contains($0) }) ?? true else { return }
-        suspend()
         translationTarget = target
-        requestID = UUID()
+        translationRevision = UUID()
+        translatedCues.removeAll()
+        startTranslationWorker(replaying: Array(cues.suffix(3)))
     }
     private(set) var message: String?
     private var cues: [Cue] = []
@@ -2299,6 +2379,9 @@ final class PlaybackLiveCaptions {
     @ObservationIgnored private var stage = "availability"
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var recognition: Task<Void, Never>?
+    @ObservationIgnored private var translationWorker: Task<Void, Never>?
+    @ObservationIgnored private var translationQueue: AsyncStream<Cue>.Continuation?
+    @ObservationIgnored private var translationRevision = UUID()
     @ObservationIgnored private weak var driver: AetherDriver?
 
     private struct Cue {
@@ -2313,61 +2396,40 @@ final class PlaybackLiveCaptions {
 
     private var timeAnchors: [CaptionTimeAnchor] = []
 
-    private static func captionLengthLimit(_ text: String) -> Int {
-        text.unicodeScalars.contains { $0.value >= 0x2e80 } ? 28 : 62
-    }
-
     private static func segment(_ text: AttributedString, in range: CMTimeRange, isFinal: Bool) -> [Cue] {
-        let sentenceEnds: Set<Character> = [".", "!", "?", "。", "！", "？", "…", "；", ";"]
-        var segments: [Cue] = []
-        var pending = ""
-        var start: CMTime?
-        var end: CMTime?
-        var sentenceEnded = false
-
-        func flush() {
-            let line = pending.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let start, let end, end > start, !line.isEmpty {
-                segments.append(Cue(range: CMTimeRange(start: start, end: end), text: line))
-            }
-            pending = ""
-            start = nil
-            end = nil
-            sentenceEnded = false
-        }
-
+        var parts: [CaptionPhrasing.Part] = []
+        var prefix = ""
         for run in text.runs {
             let fragment = String(text[run.range].characters)
             let trimmed = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
             if let timing = run.audioTimeRange, timing.start.isNumeric, timing.end.isNumeric,
-               timing.duration.seconds > 0, !trimmed.isEmpty {
-                let pause = end.map { (timing.start - $0).seconds } ?? 0
-                let limit = captionLengthLimit(pending + trimmed)
-                if start != nil && (sentenceEnded || pause >= 0.55
-                    || pending.count + trimmed.count > limit
-                    || start.map({ (timing.start - $0).seconds >= 3.5 }) == true) {
-                    flush()
+               timing.end > timing.start, trimmed.contains(where: { !$0.isPunctuation }) {
+                if let last = parts.last, timing.start < last.end {
+                    parts[parts.count - 1].text += prefix + fragment
+                    parts[parts.count - 1].end = max(last.end, timing.end)
+                } else {
+                    parts.append(.init(text: prefix + fragment, start: timing.start, end: timing.end))
                 }
-                start = start ?? timing.start
-                end = timing.end
+                prefix = ""
+            } else if parts.isEmpty || !prefix.isEmpty || trimmed.isEmpty || trimmed.first.map({ "“‘「『（([".contains($0) }) == true {
+                prefix += fragment
+            } else {
+                parts[parts.count - 1].text += fragment
             }
-            pending += fragment
-            if let last = trimmed.last, sentenceEnds.contains(last) { sentenceEnded = true }
         }
-        flush()
-
-        // A preliminary result can contain a whole paragraph with no usable
-        // word timings, or a single coarse time range. Wait for a better update
-        // rather than flashing the paragraph and replacing it with short cues.
-        if !isFinal {
-            guard segments.allSatisfy({ $0.text.count <= captionLengthLimit($0.text) }) else { return [] }
-            return segments
+        if parts.isEmpty {
+            guard range.start.isNumeric, range.end.isNumeric, range.end > range.start,
+                  prefix.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) else { return [] }
+            parts.append(.init(text: prefix, start: range.start, end: range.end))
+        } else {
+            parts[parts.count - 1].text += prefix
         }
-
-        // Some final results omit word timings. Keep their original range rather
-        // than inventing timings that can make subtitles lead the dialogue.
-        let fallback = String(text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-        return segments.isEmpty && !fallback.isEmpty ? [Cue(range: range, text: fallback)] : segments
+        return CaptionPhrasing.split(parts).compactMap { part in
+            let line = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // A coarse partial must not hide other, already timed sentences.
+            guard !line.isEmpty, isFinal || CaptionPhrasing.width(line) <= 56 else { return nil }
+            return Cue(range: CMTimeRange(start: part.start, end: part.end), text: line)
+        }
     }
 
     func text(at seconds: Double?) -> String? {
@@ -2376,8 +2438,9 @@ final class PlaybackLiveCaptions {
         let analyzerTime = anchor.analyzerTime + seconds - anchor.mediaTime
         let time = CMTime(seconds: analyzerTime, preferredTimescale: 48_000)
         guard let cue = cues.last(where: { $0.range.containsTime(time) }) else { return nil }
-        if translationTarget == nil { return cue.text }
-        return translatedCues.last { $0.range == cue.range }?.text
+        guard translationTarget != nil else { return cue.text }
+        // Keep captions visible while the first translation is being prepared.
+        return translatedCues.last { $0.range == cue.range }?.text ?? cue.text
     }
 
     func enable(locale: Locale) {
@@ -2387,7 +2450,7 @@ final class PlaybackLiveCaptions {
         translationInventoryReady = false
         self.locale = locale
         requestID = UUID()
-        message = nil
+        message = VesperLocalization.string("正在准备实时字幕…")
     }
 
     func disable() {
@@ -2404,6 +2467,11 @@ final class PlaybackLiveCaptions {
         revision = UUID()
         recognition?.cancel()
         recognition = nil
+        translationRevision = UUID()
+        translationWorker?.cancel()
+        translationWorker = nil
+        translationQueue?.finish()
+        translationQueue = nil
         self.driver?.stopCaptionAudio()
         self.driver = nil
         cues.removeAll()
@@ -2416,6 +2484,7 @@ final class PlaybackLiveCaptions {
     func run(on driver: AetherDriver) async {
         guard !Task.isCancelled, let locale else { return }
         suspend()
+        message = VesperLocalization.string("正在准备实时字幕…")
         let token = revision
         self.driver = driver
         let task = Task { @MainActor in
@@ -2453,6 +2522,40 @@ final class PlaybackLiveCaptions {
         self.driver = nil
     }
 
+    private func startTranslationWorker(replaying backlog: [Cue] = []) {
+        translationWorker?.cancel()
+        translationQueue?.finish()
+        translationQueue = nil
+        guard let target = translationTarget, let source = translationSources[target] else { return }
+        let recognitionToken = revision
+        let workerToken = translationRevision
+        let (stream, continuation) = AsyncStream<Cue>.makeStream(bufferingPolicy: .bufferingNewest(4))
+        translationQueue = continuation
+        translationWorker = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let translator = TranslationSession(installedSource: source, target: target)
+            for await cue in stream {
+                guard !Task.isCancelled, self.revision == recognitionToken,
+                      self.translationRevision == workerToken, self.translationTarget == target else { return }
+                do {
+                    let output = try await translator.translate(cue.text)
+                    guard !Task.isCancelled, self.revision == recognitionToken,
+                          self.translationRevision == workerToken, self.translationTarget == target,
+                          self.cues.contains(where: { $0.range == cue.range && $0.text == cue.text }) else { continue }
+                    self.translatedCues.removeAll { $0.range == cue.range }
+                    self.translatedCues.append(Cue(range: cue.range, text: output.targetText))
+                    if self.translatedCues.count > 64 { self.translatedCues.removeFirst() }
+                } catch {
+                    guard !Task.isCancelled, self.revision == recognitionToken,
+                          self.translationRevision == workerToken else { return }
+                    let detail = error as NSError
+                    AppLog.runtimeEntries.append("[LiveCaptions] stage=translate domain=\(detail.domain) code=\(detail.code)")
+                }
+            }
+        }
+        for cue in backlog { continuation.yield(cue) }
+    }
+
     @MainActor private final class CaptionInputState {
         var interrupted = false
     }
@@ -2486,6 +2589,7 @@ final class PlaybackLiveCaptions {
         translatedCues.removeAll()
         timeOrigin = nil
         timeAnchors.removeAll()
+        startTranslationWorker()
         stage = "install-audio-tap"
         guard let next = driver.startCaptionAudio() else {
             throw CaptionFailure(VesperLocalization.string("当前音轨无法提供实时字幕音频"))
@@ -2498,7 +2602,6 @@ final class PlaybackLiveCaptions {
         // overlap at segment seams; those belong in the mapping anchors, not in
         // the analyzer's own input timeline (Speech rejects disordered audio).
         var convertedTimeline = 0.0
-        var receivedSample = false
         let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { @MainActor in
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
@@ -2508,13 +2611,10 @@ final class PlaybackLiveCaptions {
             }
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
-            if sample.discontinuity && receivedSample {
-                inputState.interrupted = true
-                AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=tap-discontinuity")
-                return nil
-            }
             if sample.discontinuity {
-                AppLog.runtimeEntries.append("[LiveCaptions] stage=input initial-discontinuity accepted")
+                // The analyzer clock remains continuous; the new source-time
+                // anchor accounts for the gap without tearing down recognition.
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=input discontinuity mapped mediaTime=\(sample.time)")
             }
             guard sample.time.isFinite, let buffer = converter.convert(sample.buffer) else {
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=pcm-conversion")
@@ -2524,41 +2624,12 @@ final class PlaybackLiveCaptions {
             self.timeAnchors.append(CaptionTimeAnchor(analyzerTime: convertedTimeline, mediaTime: sample.time))
             // Keep enough history for delayed/progressive results while bounding
             // memory. Anchoring every buffer also accounts for resampler rounding.
-            if self.timeAnchors.count > 256 { self.timeAnchors.removeFirst(self.timeAnchors.count - 256) }
+            if self.timeAnchors.count > 2_048 { self.timeAnchors.removeFirst(self.timeAnchors.count - 2_048) }
             convertedTimeline += Double(buffer.frameLength) / format.sampleRate
-            receivedSample = true
             return AnalyzerInput(buffer: buffer)
         })
         message = nil
         stage = "analyze-audio"
-        let (translationInput, translationQueue) = AsyncStream<[Cue]>.makeStream(bufferingPolicy: .bufferingNewest(8))
-        let translation: Task<Void, Never>? = translationTarget.flatMap { target in
-            translationSources[target].map { source in
-                Task { @MainActor in
-                    let translator = TranslationSession(installedSource: source, target: target)
-                    for await batch in translationInput {
-                        for cue in batch {
-                            guard !Task.isCancelled, self.revision == token else { return }
-                            do {
-                                let output = try await translator.translate(cue.text)
-                                guard !Task.isCancelled, self.revision == token else { return }
-                                self.translatedCues.append(Cue(range: cue.range, text: output.targetText))
-                                if self.translatedCues.count > 64 { self.translatedCues.removeFirst() }
-                            } catch {
-                                guard !Task.isCancelled, self.revision == token else { return }
-                                let detail = error as NSError
-                                AppLog.runtimeEntries.append("[LiveCaptions] stage=translate domain=\(detail.domain) code=\(detail.code)")
-                                continue // A failed cue must not stop later translations.
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        defer {
-            translationQueue.finish()
-            translation?.cancel()
-        }
         let results = Task { @MainActor in
             for try await result in transcriber.results {
                 guard !Task.isCancelled, self.revision == token else { return }
@@ -2569,7 +2640,11 @@ final class PlaybackLiveCaptions {
                 // Drop its older translation before showing the replacement source cue.
                 self.translatedCues.removeAll { $0.range.intersection(result.range).duration.seconds > 0 }
                 self.cues.append(contentsOf: update)
-                if result.isFinal, !update.isEmpty, translation != nil { translationQueue.yield(update) }
+                if !update.isEmpty {
+                    // Start translating progressive cues too; the worker drops
+                    // stale revisions and the bounded queue favors fresh speech.
+                    for cue in update { self.translationQueue?.yield(cue) }
+                }
                 if self.cues.count > 64 { self.cues.removeFirst(self.cues.count - 64) }
             }
         }
