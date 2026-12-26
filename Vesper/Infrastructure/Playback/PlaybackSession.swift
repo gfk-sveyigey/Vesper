@@ -2423,9 +2423,14 @@ final class PlaybackLiveCaptions {
                     guard revision == token else { return }
                     let needsRecovery = try await recognize(locale: locale, on: driver, token: token)
                     guard needsRecovery, driver.snapshot.phase == .playing else { break }
-                    try await Task.sleep(for: .milliseconds(350))
                     attempt += 1
-                } while attempt < 3
+                    guard attempt < 3 else {
+                        message = VesperLocalization.string("实时字幕暂不可用")
+                        AppLog.runtimeEntries.append("[LiveCaptions] recovery exhausted locale=\(locale.identifier)")
+                        break
+                    }
+                    try await Task.sleep(for: .milliseconds(350))
+                } while true
             } catch {
                 guard !Task.isCancelled, revision == token else { return }
                 let detail = error as NSError
@@ -2440,9 +2445,9 @@ final class PlaybackLiveCaptions {
             task.cancel()
         }
         guard revision == token else { return }
-        let failure = message
-        suspend()
-        message = failure
+        recognition = nil
+        driver?.stopCaptionAudio()
+        driver = nil
     }
 
     @MainActor private final class CaptionInputState {
@@ -2498,10 +2503,13 @@ final class PlaybackLiveCaptions {
             }
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
-            if sample.discontinuity {
+            if sample.discontinuity && previousEnd != nil {
                 inputState.interrupted = true
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=tap-discontinuity")
                 return nil
+            }
+            if sample.discontinuity {
+                AppLog.runtimeEntries.append("[LiveCaptions] stage=input initial-discontinuity accepted")
             }
             guard sample.time.isFinite, let buffer = converter.convert(sample.buffer) else {
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=pcm-conversion")
