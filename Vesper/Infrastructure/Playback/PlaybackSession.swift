@@ -2498,6 +2498,7 @@ final class PlaybackLiveCaptions {
         // overlap at segment seams; those belong in the mapping anchors, not in
         // the analyzer's own input timeline (Speech rejects disordered audio).
         var convertedTimeline = 0.0
+        var receivedSample = false
         let input = AsyncThrowingStream<AnalyzerInput, Error>(unfolding: { @MainActor in
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
@@ -2507,7 +2508,7 @@ final class PlaybackLiveCaptions {
             }
             try Task.checkCancellation()
             guard self.revision == token else { throw CancellationError() }
-            if sample.discontinuity && previousEnd != nil {
+            if sample.discontinuity && receivedSample {
                 inputState.interrupted = true
                 AppLog.runtimeEntries.append("[LiveCaptions] stage=input reason=tap-discontinuity")
                 return nil
@@ -2525,6 +2526,7 @@ final class PlaybackLiveCaptions {
             // memory. Anchoring every buffer also accounts for resampler rounding.
             if self.timeAnchors.count > 256 { self.timeAnchors.removeFirst(self.timeAnchors.count - 256) }
             convertedTimeline += Double(buffer.frameLength) / format.sampleRate
+            receivedSample = true
             return AnalyzerInput(buffer: buffer)
         })
         message = nil

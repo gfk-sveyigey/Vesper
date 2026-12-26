@@ -25,6 +25,8 @@ class LiveCaptionLifecycleTests(unittest.TestCase):
         self.assertIn('return AnalyzerInput(buffer: buffer)', recognize)
         self.assertNotIn('bufferStartTime:', recognize)
         self.assertIn('CaptionTimeAnchor(analyzerTime: convertedTimeline, mediaTime: sample.time)', recognize)
+        self.assertIn('var receivedSample = false', recognize)
+        self.assertIn('sample.discontinuity && receivedSample', recognize)
 
     def test_seek_hides_and_restarts_caption_task(self):
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
