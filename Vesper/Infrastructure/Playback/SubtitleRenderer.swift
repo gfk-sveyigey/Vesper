@@ -3,6 +3,9 @@ import os
 internal import AetherEngine
 
 extension VesperSubtitleStyle {
+    // Compensate for the smaller picture without changing the saved inline size.
+    var pictureInPictureSize: Double { size * 1.65 }
+
     static func rgb(_ hex: Int) -> UIColor {
         UIColor(red: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
@@ -21,18 +24,18 @@ extension VesperSubtitleStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineSpacing = lineSpacing
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: Self.rgb(color), .paragraphStyle: paragraph,
-            .strokeWidth: -outline, .strokeColor: UIColor.black
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: Self.rgb(color), .paragraphStyle: paragraph
         ]
+        var underlay = attributes
         if shadow {
             let shade = NSShadow()
             shade.shadowColor = UIColor.black.withAlphaComponent(0.9)
             shade.shadowOffset = CGSize(width: 0, height: 1)
             shade.shadowBlurRadius = 3
-            attributes[.shadow] = shade
+            underlay[.shadow] = shade
         }
-        let string = NSAttributedString(string: text, attributes: attributes)
+        let string = NSAttributedString(string: text, attributes: outline > 0 ? attributes : underlay)
         let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let limit = CGSize(width: bounds.width - 24, height: bounds.height - 12)
         let measured = string.boundingRect(with: limit, options: options, context: nil).integral.size
@@ -44,6 +47,13 @@ extension VesperSubtitleStyle {
         if opacity > 0 {
             Self.rgb(background).withAlphaComponent(opacity).setFill()
             UIBezierPath(roundedRect: rect.insetBy(dx: -7, dy: -4), cornerRadius: 5).fill()
+        }
+        if outline > 0 {
+            // Paint all contours first. The clean fill below covers internal stroke seams in CJK glyphs.
+            underlay[.foregroundColor] = UIColor.black
+            underlay[.strokeWidth] = -outline
+            underlay[.strokeColor] = UIColor.black
+            NSAttributedString(string: text, attributes: underlay).draw(with: rect, options: options, context: nil)
         }
         string.draw(with: rect, options: options, context: nil)
     }
@@ -185,7 +195,7 @@ final class SubtitlePiPFrames: Sendable {
             frame.drawImages(in: bounds, coded: size)
             var style = value.style
             let factor = min(target.width, target.height) / 360
-            style.size *= factor
+            style.size = style.pictureInPictureSize * factor
             style.lineSpacing *= factor
             style.draw(frame.text, in: bounds, portraitLayout: target.height > target.width)
         }

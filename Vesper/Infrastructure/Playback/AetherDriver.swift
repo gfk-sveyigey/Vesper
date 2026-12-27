@@ -265,12 +265,24 @@ internal import AetherEngine
         configuration.subtitleDelay = delay
         engine?.setSoftwareSubtitleDelay(delay)
         engine?.invalidateSubtitleFrameOverlay()
-        if let item = engine?.currentAVPlayer?.currentItem,
-           let rule = AVTextStyleRule(textMarkupAttributes: [
-               kCMTextMarkupAttribute_RelativeFontSize as String: style.size / 22 * 100
-           ]) {
-            item.textStyleRules = [rule]
-        }
+        if let engine { syncNativeSubtitleSize(engine) }
+    }
+
+    private weak var styledSubtitleItem: AVPlayerItem?
+    private var appliedSubtitleSize = 0.0
+
+    private func syncNativeSubtitleSize(_ engine: AetherEngine) {
+        guard let player = engine.currentAVPlayer, let item = player.currentItem else { return }
+        let style = configuration.subtitleStyle
+        let inPiP = engine.pictureInPictureActive && !player.isExternalPlaybackActive
+        let size = inPiP ? style.pictureInPictureSize : style.size
+        guard styledSubtitleItem !== item || appliedSubtitleSize != size,
+              let rule = AVTextStyleRule(textMarkupAttributes: [
+                  kCMTextMarkupAttribute_RelativeFontSize as String: size / 22 * 100
+              ]) else { return }
+        item.textStyleRules = [rule]
+        styledSubtitleItem = item
+        appliedSubtitleSize = size
     }
     public func play() { engine?.play() }
     public func pause() { engine?.pause() }
@@ -304,6 +316,7 @@ internal import AetherEngine
     private var nativeSubtitlesRequested = false
 
     private func syncSubtitleOutput(_ engine: AetherEngine) {
+        syncNativeSubtitleSize(engine)
         let pipActive = engine.pictureInPictureActive
         let external = engine.currentAVPlayer?.isExternalPlaybackActive == true
         let native = external || (pipActive && engine.videoRoute == .loopback)
