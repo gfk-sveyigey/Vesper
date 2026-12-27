@@ -58,6 +58,19 @@
 "日志文件写入失败。" = "Die Protokolldatei konnte nicht geschrieben werden.";
 "主要功能" = "Hauptfunktionen";
 "搜索" = "Suche";
+"搜索字幕" = "Untertitel suchen";
+"片名或番号" = "Titel oder Videocode";
+"全部语言" = "Alle Sprachen";
+"返回搜索结果" = "Zurück zu den Suchergebnissen";
+"请检查 API Key" = "API-Schlüssel überprüfen.";
+"获取 API Key" = "API-Schlüssel anfordern";
+"选择字幕语言" = "Untertitelsprache wählen";
+"字幕源搜索顺序" = "Suchreihenfolge der Untertitelquellen";
+"在线字幕源" = "Online-Quellen";
+"请在字幕设置中启用字幕源并保存 API Key。" = "Aktiviere eine Quelle in den Untertiteleinstellungen und speichere ihren API-Schlüssel.";
+"已达到请求或下载上限" = "Anfrage- oder Downloadlimit erreicht.";
+"无法获取字幕，请重试。" = "Untertitel konnten nicht geladen werden. Erneut versuchen.";
+"未找到可用字幕" = "Keine Untertitel verfügbar";
 "多功能" = "Mehr";
 "媒体" = "Medien";
 "来源" = "Quellen";
@@ -320,7 +333,7 @@
 "播放设置" = "Wiedergabeeinstellungen";
 
 "字幕设置" = "Untertiteleinstellungen";
-"请在播放界面打开字幕设置。" = "Öffne die Untertiteleinstellungen im Player.";
+"管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Verwalte Online-Untertitelquellen. Stil und Timing lassen sich im Player anpassen.";
 
 "字幕字号" = "Untertitelgröße";
 
@@ -1192,30 +1205,3 @@
 
 "耳机空间音效" = "Kopfhörer-Raumklang";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Mehrkanalton wird in räumliches Stereo für Kopfhörer umgewandelt. Mono und Stereo bleiben unverändert. Die Wirkung hängt vom Wiedergabepfad der Engine ab.";
-
-/* Live captions */
-"实时字幕" = "Live-Untertitel";
-"跟随系统语言" = "Systemsprache";
-"普通话" = "Mandarin";
-"实时字幕暂不可用" = "Live-Untertitel sind vorübergehend nicht verfügbar";
-"此设备不支持实时字幕" = "Dieses Gerät unterstützt keine Live-Untertitel";
-"此设备不支持所选字幕语言" = "Dieses Gerät unterstützt die ausgewählte Untertitelsprache nicht";
-"正在准备实时字幕…" = "Live-Untertitel werden vorbereitet…";
-"无法准备字幕音频格式" = "Das Audioformat für Untertitel konnte nicht vorbereitet werden";
-"当前音轨无法提供实时字幕音频" = "Die aktuelle Tonspur kann nicht für Live-Untertitel verwendet werden";
-
-"下载语言模型，在播放时离线生成实时字幕。" = "Lade Sprachmodelle für Offline-Live-Untertitel während der Wiedergabe herunter.";
-"没有可用的语言模型" = "Keine Sprachmodelle verfügbar";
-"已下载" = "Heruntergeladen";
-"下载模型" = "Modell herunterladen";
-"无法管理语言模型，请重试。" = "Sprachmodell konnte nicht verwaltet werden. Erneut versuchen.";
-"其他字幕设置请在播放界面打开。" = "Weitere Untertiteleinstellungen findest du im Player.";
-"请先在字幕设置下载语言模型" = "Lade zuerst ein Sprachmodell in den Untertiteleinstellungen herunter";
-"语言模型" = "Sprachmodelle";
-"可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "Du kannst diese Seite verlassen. Im Hintergrund oder beim Beenden der App kann der Download unterbrochen werden. Das System verwaltet die Modelldateien.";
-"正在下载" = "Wird heruntergeladen";
-"识别语言" = "Erkennungssprache";
-"翻译语言" = "Übersetzungssprache";
-"不翻译" = "Nicht übersetzen";
-"请先选择识别语言" = "Wähle zuerst eine Erkennungssprache";
-"没有已下载的翻译语言" = "Keine Übersetzungssprachen heruntergeladen";

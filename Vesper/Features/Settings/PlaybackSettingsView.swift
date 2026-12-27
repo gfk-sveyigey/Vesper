@@ -1,6 +1,4 @@
 import SwiftUI
-import Speech
-import Combine
 
 enum PlaybackPreferences {
     static var preferredDecoder: PlaybackDecoder { PlaybackDecoder(rawValue: UserDefaults.standard.string(forKey: "player.decoder") ?? "hardware") ?? .hardware }
@@ -107,153 +105,75 @@ struct PlaybackSettingsView: View {
     }
 }
 
-@MainActor
-final class LiveCaptionModels: ObservableObject {
-    static let shared = LiveCaptionModels()
-
-    @Published private(set) var supported: [Locale] = []
-    @Published private(set) var installed: [Locale] = []
-    @Published private(set) var busy: Locale?
-    @Published private(set) var failed = false
-    private var revision = 0
-
-    static func name(for locale: Locale) -> String {
-        Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
-    }
-
-    static func transcriber(for locale: Locale) -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
-    }
-
-    static func isInstalled(_ transcriber: SpeechTranscriber) async -> Bool {
-        await AssetInventory.status(forModules: [transcriber]) == .installed
-    }
-
-    func refresh() async {
-        revision += 1
-        let token = revision
-        let available = SpeechTranscriber.isAvailable
-        let all = available ? await SpeechTranscriber.supportedLocales : []
-        var downloaded: [Locale] = []
-        for locale in all {
-            if await Self.isInstalled(Self.transcriber(for: locale)) { downloaded.append(locale) }
-            guard token == revision, !Task.isCancelled else { return }
-        }
-        guard token == revision else { return }
-        supported = all.sorted { Self.name(for: $0).localizedStandardCompare(Self.name(for: $1)) == .orderedAscending }
-        installed = supported.filter { downloaded.contains($0) }
-    }
-
-    func download(_ locale: Locale) async {
-        guard busy == nil, !installed.contains(locale) else { return }
-        busy = locale
-        failed = false
-        defer {
-            busy = nil
-        }
-        do {
-            let module = Self.transcriber(for: locale)
-            let added = try await AssetInventory.reserve(locale: locale)
-            do {
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-                    try await request.downloadAndInstall()
-                }
-            } catch {
-                if added { await AssetInventory.release(reservedLocale: locale) }
-                throw error
-            }
-        } catch { failed = true }
-        await refresh()
-    }
-}
-
 struct SubtitleSettingsView: View {
-    @ObservedObject private var models = LiveCaptionModels.shared
-    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(SubtitleProvider.orderKey) private var providerOrder = ""
+    private var providers: [SubtitleProvider] { SubtitleProvider.ordered(providerOrder) }
 
     var body: some View {
         SettingsPage {
-            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble",
-                              description: "下载语言模型，在播放时离线生成实时字幕。")
-            SettingsSection("实时字幕") {
-                NavigationLink {
-                    LiveCaptionModelSettingsView()
-                } label: {
-                    HStack {
-                        Label("语言模型", systemImage: "waveform")
-                        Spacer()
-                        HStack(spacing: 4) {
-                            Text(models.installed.count, format: .number)
-                            Text("已下载")
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    }
+            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "管理在线字幕源。字幕样式与同步可在播放界面调整。")
+            SettingsSection("字幕源搜索顺序") {
+                ForEach(providers, id: \.self) { provider in
+                    Text(verbatim: provider.rawValue)
+                }
+                .onMove { offsets, destination in
+                    var updated = providers
+                    updated.move(fromOffsets: offsets, toOffset: destination)
+                    providerOrder = updated.map(\.rawValue).joined(separator: "|")
                 }
             }
-            if let locale = models.busy {
-                LiveCaptionDownloadStatus(locale: locale)
+            .environment(\.editMode, .constant(.active))
+            ForEach(providers, id: \.self) { provider in
+                SubtitleProviderSettings(provider: provider)
             }
-            Text("其他字幕设置请在播放界面打开。").font(.footnote).foregroundStyle(.secondary)
         }
         .navigationTitle("字幕设置")
         .toolbarTitleDisplayMode(.inline)
-        .task(id: scenePhase) {
-            if scenePhase == .active { await models.refresh() }
-        }
     }
 }
 
-private struct LiveCaptionDownloadStatus: View {
-    let locale: Locale
+private struct SubtitleProviderSettings: View {
+    let provider: SubtitleProvider
+    @AppStorage private var enabled: Bool
+    @State private var key = ""
+    @State private var saved = ""
+    @State private var failed = false
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: LiveCaptionModels.name(for: locale))
-            Text("正在下载")
-        }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
+    init(provider: SubtitleProvider) {
+        self.provider = provider
+        _enabled = AppStorage(wrappedValue: provider == .open, provider.preference)
     }
-}
-
-private struct LiveCaptionModelSettingsView: View {
-    @ObservedObject private var models = LiveCaptionModels.shared
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        SettingsPage {
-            SettingsSection("实时字幕") {
-                if models.supported.isEmpty {
-                    Text("没有可用的语言模型").foregroundStyle(.secondary)
-                }
-                ForEach(models.supported, id: \.identifier) { locale in
-                    let installed = models.installed.contains(locale)
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(verbatim: LiveCaptionModels.name(for: locale))
-                            if installed { Text("已下载").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        Spacer()
-                        if models.busy == locale {
-                            Text("正在下载").foregroundStyle(.secondary)
-                        } else if !installed {
-                            Button("下载模型") {
-                                Task { await models.download(locale) }
-                            }.disabled(models.busy != nil)
-                        }
-                    }
-                }
-                if models.failed { Text("无法管理语言模型，请重试。").foregroundStyle(.secondary) }
-            } footer: {
-                Text("可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。")
+        SettingsSection {
+            Toggle(isOn: $enabled) { Text(verbatim: provider.rawValue) }
+            if enabled {
+                SecureField("API Key", text: $key)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .onChange(of: key) { _, _ in failed = false }
+                    .onSubmit { save() }
+                HStack {
+                    Link("获取 API Key", destination: provider.registration)
+                    Spacer()
+                    Button("保存") { save() }.disabled(key == saved)
+                }.buttonStyle(.borderless)
+                if failed { Text("请检查 API Key").foregroundStyle(.red) }
             }
         }
-        .navigationTitle("语言模型")
-        .toolbarTitleDisplayMode(.inline)
-        .task(id: scenePhase) {
-            if scenePhase == .active { await models.refresh() }
+        .onAppear {
+            saved = SubtitleKey(provider: provider).read()
+            key = saved
         }
+    }
+
+    private func save() {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try SubtitleKey(provider: provider).save(value)
+            saved = value
+            key = value
+            failed = false
+        } catch { failed = true }
     }
 }
 

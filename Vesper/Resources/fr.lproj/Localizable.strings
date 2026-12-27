@@ -58,6 +58,19 @@
 "日志文件写入失败。" = "Échec de l’écriture du fichier journal.";
 "主要功能" = "Principal";
 "搜索" = "Rechercher";
+"搜索字幕" = "Rechercher des sous-titres";
+"片名或番号" = "Titre ou code vidéo";
+"全部语言" = "Toutes les langues";
+"返回搜索结果" = "Retour aux résultats";
+"请检查 API Key" = "Vérifiez votre clé API.";
+"获取 API Key" = "Obtenir une clé API";
+"选择字幕语言" = "Choisir la langue des sous-titres";
+"字幕源搜索顺序" = "Ordre de recherche des sous-titres";
+"在线字幕源" = "Sources en ligne";
+"请在字幕设置中启用字幕源并保存 API Key。" = "Activez une source et enregistrez sa clé API dans les réglages des sous-titres.";
+"已达到请求或下载上限" = "Limite de requêtes ou de téléchargements atteinte.";
+"无法获取字幕，请重试。" = "Impossible de charger les sous-titres. Réessayez.";
+"未找到可用字幕" = "Aucun sous-titre disponible";
 "多功能" = "Plus";
 "媒体" = "Médias";
 "来源" = "Sources";
@@ -320,7 +333,7 @@
 "播放设置" = "Réglages de lecture";
 
 "字幕设置" = "Réglages des sous-titres";
-"请在播放界面打开字幕设置。" = "Ouvrez les réglages des sous-titres dans le lecteur.";
+"管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Gérez les sources de sous-titres en ligne. Réglez le style et la synchronisation dans le lecteur.";
 
 "字幕字号" = "Taille des sous-titres";
 
@@ -1192,30 +1205,3 @@
 
 "耳机空间音效" = "Audio spatial pour casque";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Convertit le son multicanal en stéréo spatiale pour casque. Le mono et la stéréo restent inchangés. L’effet dépend du chemin de lecture utilisé par le moteur.";
-
-/* Live captions */
-"实时字幕" = "Sous-titres en direct";
-"跟随系统语言" = "Langue du système";
-"普通话" = "Mandarin";
-"实时字幕暂不可用" = "Sous-titres en direct temporairement indisponibles";
-"此设备不支持实时字幕" = "Cet appareil ne prend pas en charge les sous-titres en direct";
-"此设备不支持所选字幕语言" = "Cet appareil ne prend pas en charge la langue de sous-titres sélectionnée";
-"正在准备实时字幕…" = "Préparation des sous-titres en direct…";
-"无法准备字幕音频格式" = "Impossible de préparer le format audio des sous-titres";
-"当前音轨无法提供实时字幕音频" = "La piste audio actuelle ne peut pas être utilisée pour les sous-titres en direct";
-
-"下载语言模型，在播放时离线生成实时字幕。" = "Téléchargez des modèles pour générer des sous-titres hors ligne pendant la lecture.";
-"没有可用的语言模型" = "Aucun modèle disponible";
-"已下载" = "Téléchargé";
-"下载模型" = "Télécharger le modèle";
-"无法管理语言模型，请重试。" = "Impossible de gérer le modèle. Réessayez.";
-"其他字幕设置请在播放界面打开。" = "Ouvrez le lecteur pour les autres réglages de sous-titres.";
-"请先在字幕设置下载语言模型" = "Téléchargez d’abord un modèle dans les réglages de sous-titres";
-"语言模型" = "Modèles linguistiques";
-"可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "Vous pouvez quitter cette page. Le téléchargement peut être interrompu si vous quittez l’app ou la mettez en arrière-plan. Le système gère les fichiers des modèles.";
-"正在下载" = "Téléchargement en cours";
-"识别语言" = "Langue de reconnaissance";
-"翻译语言" = "Langue de traduction";
-"不翻译" = "Ne pas traduire";
-"请先选择识别语言" = "Sélectionnez d’abord une langue de reconnaissance";
-"没有已下载的翻译语言" = "Aucune langue de traduction téléchargée";

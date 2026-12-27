@@ -1,0 +1,88 @@
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class SubtitleSearchTests(unittest.TestCase):
+    def test_provider_settings_and_search(self):
+        settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
+        search = (ROOT / 'Vesper/Features/Player/SubtitleSearch.swift').read_text()
+        self.assertIn('ForEach(providers', settings)
+        self.assertIn('.onMove', settings)
+        self.assertIn('SubtitleProvider.ordered(providerOrder).filter', search)
+        self.assertIn('for provider in providers {', search)
+        self.assertIn('await SubtitleService.search(provider, query: lookup)', search)
+        for obsolete in ('withTaskGroup', 'nextPage', '加载更多', '"page"'):
+            self.assertNotIn(obsolete, search)
+        self.assertIn('SecureField("API Key"', settings)
+        self.assertNotIn('SecureField(', search)
+        self.assertIn('provider.preference', settings)
+        self.assertIn('object(forKey: provider.preference)', search)
+        self.assertIn('kSecAttrAccount as String: provider.rawValue', search)
+        self.assertIn('enabled && !SubtitleKey(provider: provider).read().isEmpty', search)
+        for host in ('api.subsource.net', 'api.subdl.com', 'sub.wyzie.io', 'api.opensubtitles.com'):
+            self.assertIn('https://' + host + '/', search)
+
+    def test_localizations_and_target(self):
+        project = (ROOT / 'Vesper.xcodeproj/project.pbxproj').read_text()
+        self.assertIn('Vesper/Features/Player/SubtitleSearch.swift', project)
+        for strings in (ROOT / 'Vesper/Resources').glob('*.lproj/Localizable.strings'):
+            text = strings.read_text()
+            for key in ('选择字幕语言', '字幕源搜索顺序', '搜索字幕', '片名或番号', '全部语言', '返回搜索结果', '请检查 API Key', '获取 API Key',
+                        '在线字幕源', '管理在线字幕源。字幕样式与同步可在播放界面调整。', '请在字幕设置中启用字幕源并保存 API Key。',
+                        '已达到请求或下载上限', '无法获取字幕，请重试。', '未找到可用字幕'):
+                self.assertEqual(text.count(f'"{key}" ='), 1, strings)
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
+    def test_identifiers_and_provider_parsing(self):
+        source = (ROOT / 'Vesper/Features/Player/SubtitleSearch.swift').read_text()
+        model = source[source.index('enum SubtitleProvider:'):source.index('private enum SubtitleFailure')]
+        checks = r'''
+typealias Lookup = SubtitleLookup
+precondition(Lookup.filenameIDs("Movie [imdb-tt0123456].mkv") == ["imdb_id": "123456"])
+precondition(Lookup.filenameIDs("Movie {tmdb-42}.mp4") == ["tmdb_id": "42"])
+precondition(Lookup.filenameIDs("Movie.2025.1080p.mkv").isEmpty)
+precondition(Lookup.identifiers(imdb: nil, tmdb: "51", season: 0, episode: 2) ==
+    ["parent_tmdb_id": "51", "season_number": "0", "episode_number": "2"])
+precondition(Lookup.keyword("[abc-123].1080p.mp4") == "ABC-123")
+let base = URL(string: "https://www.subtitlecat.com/index.php")!
+let rows = try Lookup.catLinks(#"<a href="subs/42/Some%20Movie.html">x</a><a href="https://other.test/subs/1/x.html">x</a>"#, page: base)
+precondition(rows.count == 1 && rows.first?.title == "Some Movie")
+let anchor = #"<a id="download_zh-CN" onclick="log_download(1);" href="/subs/42/Movie-zh-CN.srt">Download</a>"#
+let files = try Lookup.catLinks(anchor + anchor, page: base, title: "Movie")
+precondition(files.count == 1 && files[0].language == "zh-CN")
+precondition(rows[0].website == "Subtitle Cat" && rows[0].format == nil)
+precondition(files[0].website == "Subtitle Cat" && files[0].format == "SRT")
+let pack = OnlineSubtitle(title: "Series", language: "ja", source: .subsource(4))
+let file = OnlineSubtitle(title: "Episode.srt", language: pack.language, source: .entry(pack.id, 2, pack.provider))
+precondition(pack.format == "ZIP" && file.format == "SRT" && file.website == "SubSource")
+precondition(file.id == "ss:4#2")
+precondition(!Lookup.allowed(URL(string: "https://opensubtitles.com.evil.test/x")!, cat: false))
+let json = #"{"data":[{"attributes":{"language":"en","files":[{"file_id":7,"file_name":"sample"}]}}],"total_pages":1}"#
+let page = try JSONDecoder().decode(Lookup.Page.self, from: Data(json.utf8))
+precondition(page.results.first?.id == "os:7")
+let query = SubtitleQuery(ids: Lookup.identifiers(imdb: "tt0123456", tmdb: nil, season: 2, episode: 3), title: "Series", language: "en")
+precondition(SubtitleProvider.ordered("") == SubtitleProvider.allCases)
+let order = SubtitleProvider.ordered("Wyzie Subs|unknown|OpenSubtitles|Wyzie Subs")
+precondition(order == [.wyzie, .open, .subsource, .subdl])
+precondition(SubtitleProvider.ordered(order.map(\.rawValue).joined(separator: "|")) == order)
+precondition(query.parameters(for: .open)["parent_imdb_id"] == "123456")
+precondition(query.parameters(for: .wyzie)["id"] == "tt0123456")
+precondition(query.parameters(for: .wyzie)["episode"] == "3")
+precondition(query.parameters(for: .subsource)["imdb"] == "tt0123456")
+precondition(query.parameters(for: .subdl)["type"] == "tv")
+let movie = SubtitleQuery(ids: ["tmdb_id":"42"], title: "Movie", language: "")
+precondition(movie.parameters(for: .subsource)["q"] == "Movie")
+precondition(movie.parameters(for: .wyzie)["id"] == "42")
+precondition(movie.parameters(for: .subdl)["tmdb_id"] == "42")
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'main.swift'
+            path.write_text('import Foundation\n' + model + checks)
+            binary = Path(directory) / 'test'
+            subprocess.run(['swiftc', str(path), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)

@@ -58,6 +58,19 @@
 "日志文件写入失败。" = "Failed to write the log file.";
 "主要功能" = "Main";
 "搜索" = "Search";
+"搜索字幕" = "Search Subtitles";
+"片名或番号" = "Title or video code";
+"全部语言" = "All Languages";
+"返回搜索结果" = "Back to results";
+"请检查 API Key" = "Check your API key.";
+"获取 API Key" = "Get API Key";
+"选择字幕语言" = "Choose Subtitle Language";
+"字幕源搜索顺序" = "Subtitle Search Order";
+"在线字幕源" = "Online Sources";
+"请在字幕设置中启用字幕源并保存 API Key。" = "Enable a source and save its API key in Subtitle Settings.";
+"已达到请求或下载上限" = "Request or download limit reached.";
+"无法获取字幕，请重试。" = "Could not load subtitles. Try again.";
+"未找到可用字幕" = "No subtitles available";
 "多功能" = "More";
 "媒体" = "Media";
 "来源" = "Sources";
@@ -320,7 +333,7 @@
 "播放设置" = "Playback Settings";
 
 "字幕设置" = "Subtitle Settings";
-"请在播放界面打开字幕设置。" = "Open subtitle settings in the player.";
+"管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Manage online subtitle sources. Adjust style and timing in the player.";
 
 "字幕字号" = "Subtitle Font Size";
 
@@ -1192,30 +1205,3 @@
 
 "耳机空间音效" = "Headphone Spatial Audio";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Converts multichannel audio to spatial headphone stereo. Mono and stereo are unchanged. The effect depends on the playback path used by the engine.";
-
-/* Live captions */
-"实时字幕" = "Live Captions";
-"跟随系统语言" = "System Language";
-"普通话" = "Mandarin";
-"实时字幕暂不可用" = "Live captions are temporarily unavailable";
-"此设备不支持实时字幕" = "This device does not support live captions";
-"此设备不支持所选字幕语言" = "This device does not support the selected caption language";
-"正在准备实时字幕…" = "Preparing live captions…";
-"无法准备字幕音频格式" = "Could not prepare the caption audio format";
-"当前音轨无法提供实时字幕音频" = "The current audio track is unavailable for live captions";
-
-"下载语言模型，在播放时离线生成实时字幕。" = "Download language models to generate live captions offline during playback.";
-"没有可用的语言模型" = "No language models available";
-"已下载" = "Downloaded";
-"下载模型" = "Download Model";
-"无法管理语言模型，请重试。" = "Could not manage the language model. Try again.";
-"其他字幕设置请在播放界面打开。" = "Open the player for other subtitle settings.";
-"请先在字幕设置下载语言模型" = "Download a language model in Subtitle Settings first";
-"语言模型" = "Language Models";
-"可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "You can leave this page. Downloads may be interrupted if you background or quit the app. Model files are managed by the system.";
-"正在下载" = "Downloading";
-"识别语言" = "Recognition Language";
-"翻译语言" = "Translation Language";
-"不翻译" = "Do Not Translate";
-"请先选择识别语言" = "Select a recognition language first";
-"没有已下载的翻译语言" = "No downloaded translation languages";

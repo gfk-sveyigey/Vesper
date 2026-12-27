@@ -27,7 +27,7 @@ private struct PlayerTimelinePress: UIGestureRecognizerRepresentable {
 }
 
 private enum PlayerPanel: String, Identifiable {
-    case queue, gestures, danmaku, danmakuSearch, subtitles, synopsis, details, more
+    case queue, gestures, danmaku, danmakuSearch, subtitles, subtitleSearch, synopsis, details, more
     var id: String { rawValue }
 }
 
@@ -88,7 +88,6 @@ private struct PlayerVolumeGlyph: View {
 struct PlayerScreen: View {
     @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
     @ObservedObject var session: PlaybackSession
-    @ObservedObject private var captionModels = LiveCaptionModels.shared
     @StateObject private var volume = PlayerSystemVolume()
     @StateObject private var airPlayAvailability = PlayerAirPlayAvailability()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -226,14 +225,6 @@ struct PlayerScreen: View {
             .onChange(of: voiceOver) { _, _ in revealControls() }
             .onChange(of: alwaysShowsMoreControls) { _, _ in setMoreControlsExpanded(false) }
             .onChange(of: panel) { _, _ in revealControls() }
-            .task(id: scenePhase) {
-                if scenePhase == .active { await captionModels.refresh() }
-            }
-            .task(id: CaptionLanguageRefresh(phase: scenePhase, source: session.liveCaptions.locale)) {
-                if scenePhase == .active, let locale = session.liveCaptions.locale {
-                    await session.liveCaptions.refreshTranslationLanguages(for: locale)
-                }
-            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase != .active else { return }
                 if phase == .background { showsSystemVolume = false }
@@ -261,11 +252,6 @@ struct PlayerScreen: View {
                 showHUD(VesperLocalization.string(notice.kind == .intro ? "已跳过片头" : "已跳过片尾"),
                         symbol: notice.kind == .intro ? "forward.fill" : "forward.end.fill")
             }
-    }
-
-    private struct CaptionLanguageRefresh: Equatable {
-        let phase: ScenePhase
-        let source: Locale?
     }
 
     private var playerWithLifecycleObservers: some View {
@@ -348,8 +334,6 @@ struct PlayerScreen: View {
                     .ignoresSafeArea()
                     .opacity(controlsVisible && !isScrubbing ? 1 : 0)
                     .allowsHitTesting(false)
-                PlayerLiveCaptionOverlay(session: session,
-                                         bottom: safeInsets.bottom + (controlsVisible ? 100 : 30))
                 // Independent placement keeps the transport centered on the
                 // actual video, regardless of header/title/progress height.
                 transportControls(landscape: landscape)
@@ -790,9 +774,8 @@ struct PlayerScreen: View {
 
     private func subtitleMenu() -> UIMenu {
         let restoring = session.subtitleRestoreStatus
-        let live = session.liveCaptions.locale
-        var actions: [UIMenuElement] = [menuAction(VesperLocalization.string("关闭字幕"),
-                                  selected: live == nil && (session.subtitlesExplicitlyOff || (session.selectedSubtitleID == nil && restoring == .none))) {
+        var actions = [menuAction(VesperLocalization.string("关闭字幕"),
+                                  selected: session.subtitlesExplicitlyOff || (session.selectedSubtitleID == nil && restoring == .none)) {
             session.selectSubtitle(nil)
         }]
         actions += session.subtitleTracks.map { track in
@@ -804,36 +787,12 @@ struct PlayerScreen: View {
         case .none:
             if session.subtitleTracks.isEmpty { actions.append(menuAction(VesperLocalization.string("无内嵌字幕"), enabled: false) { }) }
         }
-        actions.append(menuAction(VesperLocalization.string("字幕样式"), symbol: "textformat.size") {
+        actions.append(menuAction(VesperLocalization.string("搜索字幕"), enabled: session.canControl) {
+            requestPanel(.subtitleSearch)
+        })
+        actions.append(menuAction(VesperLocalization.string("字幕样式")) {
             requestPanel(.subtitles)
         })
-        var liveActions = captionModels.installed.map { locale in
-            menuAction(LiveCaptionModels.name(for: locale), selected: live == locale, enabled: session.canControl) {
-                session.enableLiveCaptions(locale: locale)
-            }
-        }
-        if liveActions.isEmpty {
-            liveActions.append(menuAction(VesperLocalization.string("请先在字幕设置下载语言模型"), enabled: false) {})
-        }
-        let captions = session.liveCaptions
-        var translationActions = [menuAction(VesperLocalization.string("不翻译"),
-                                             selected: captions.translationTarget == nil) {
-            captions.selectTranslation(nil)
-        }]
-        translationActions += captions.translationLanguages.map { target in
-            menuAction(PlaybackLiveCaptions.translationName(target), selected: captions.translationTarget == target) {
-                captions.selectTranslation(target)
-            }
-        }
-        if captions.translationLanguages.isEmpty {
-            let hint = live == nil ? "请先选择识别语言"
-                : (captions.translationInventoryReady ? "没有已下载的翻译语言" : "正在准备实时字幕…")
-            translationActions.append(menuAction(VesperLocalization.string(hint), enabled: false) {})
-        }
-        actions.append(UIMenu(title: VesperLocalization.string("实时字幕"), children: [
-            UIMenu(title: VesperLocalization.string("识别语言"), children: liveActions),
-            UIMenu(title: VesperLocalization.string("翻译语言"), children: translationActions)
-        ]))
         return UIMenu(title: VesperLocalization.string("字幕"), image: UIImage(systemName: "captions.bubble"), children: actions)
     }
 
@@ -1030,6 +989,10 @@ struct PlayerScreen: View {
                                          mediaSource: session.queueSource)
                         .id(ObjectIdentifier(session.danmaku))
                 case .subtitles: PlayerSubtitleSettingsView(session: session)
+                case .subtitleSearch:
+                    if let item = session.currentItem {
+                        SubtitleSearchView(session: session, item: item) { panel = nil }.id(item.id)
+                    }
                 case .synopsis: PlayerMediaInfoView(session: session, showsDetails: false)
                 case .details: PlayerMediaInfoView(session: session, showsDetails: true)
                 case .queue:
@@ -1784,50 +1747,5 @@ private struct PlayerBufferMask: Shape {
             path.addRect(CGRect(x: x, y: rect.minY, width: width, height: rect.height))
         }
         return path
-    }
-}
-
-@MainActor
-private struct PlayerLiveCaptionOverlay: View {
-    let session: PlaybackSession
-    let bottom: CGFloat
-    @Environment(\.scenePhase) private var scenePhase
-
-    private struct Request: Equatable {
-        let locale: Locale
-        let driver: ObjectIdentifier
-        let audioTrack: Int32?
-        let requestID: UUID
-    }
-
-    var body: some View {
-        let driver = session.captionDriver
-        let active = scenePhase == .active && session.isPresented && session.isPlaying
-            && !session.isSeeking && !session.isLoading && !session.isPictureInPictureActive
-        let request = active ? session.liveCaptions.locale.flatMap { locale in
-            driver.map { Request(locale: locale, driver: ObjectIdentifier($0),
-                                 audioTrack: session.audioTracks.first(where: { $0.isSelected })?.id,
-                                 requestID: session.liveCaptions.requestID) }
-        } : nil
-        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-            if active, let text = session.liveCaptions.text(at: driver?.captionSourceTime)
-                ?? session.liveCaptions.message {
-                Text(verbatim: text)
-                    .font(.system(size: session.subtitleSize, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, bottom)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            }
-        }
-        .allowsHitTesting(false)
-        .task(id: request) {
-            if request != nil, let driver { await session.liveCaptions.run(on: driver) }
-        }
     }
 }

@@ -206,6 +206,7 @@ internal import AetherEngine
     }
 
     private func load(url: URL, configuration: EngineConfiguration, on engine: AetherEngine) async throws {
+        clearDownloadedSubtitles()
         await localPreview?.shutdown()
         try Task.checkCancellation()
         localPreview = url.isFileURL ? FrameExtractor(url: url) : nil
@@ -283,9 +284,38 @@ internal import AetherEngine
                                                    isCancelled: { Task.isCancelled })
         return frame.map { UIImage(cgImage: $0.image) }
     }
+    private var downloadedSubtitles: [String: (id: Int, url: URL)] = [:]
+
+    func installSubtitle(_ data: Data, key: String, name: String, language: String) async throws -> String {
+        guard let engine else { throw CancellationError() }
+        if let existing = downloadedSubtitles[key] {
+            let candidate = try await engine.prepareExternalSubtitle(id: existing.id)
+            return String(try engine.commitExternalSubtitle(candidate).id)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Vesper-\(UUID()).srt")
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            let track = ExternalSubtitleTrack(url: url, name: name, language: language, httpHeaders: [:])
+            let candidate = try await engine.prepareExternalSubtitle(track)
+            guard self.engine === engine else { throw CancellationError() }
+            let info = try engine.commitExternalSubtitle(candidate)
+            downloadedSubtitles[key] = (info.id, url)
+            return String(info.id)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
+
+    private func clearDownloadedSubtitles() {
+        for file in downloadedSubtitles.values { try? FileManager.default.removeItem(at: file.url) }
+        downloadedSubtitles.removeAll()
+    }
+
     public func shutdown() async {
         pip?.delegate = nil; pip?.stopPictureInPicture(); pip = nil; pipLayer = nil; pipSampleLayer = nil
         engine?.stop(finalTeardown: true)
+        clearDownloadedSubtitles()
         await engine?.releaseScrubPreviewDecoders()
         await localPreview?.shutdown()
         localPreview = nil
@@ -365,43 +395,4 @@ public enum AetherSourcePrewarm {
     }
 
     public static func discard() { AetherEngine.discardPrewarmedSources() }
-}
-
-extension AetherDriver {
-    public var captionSourceTime: Double? { engine?.sourceTime }
-
-    public func startCaptionAudio() -> (@MainActor @Sendable () async -> CaptionAudioSample?)? {
-        guard let engine else { return nil }
-        let stream = engine.installAudioTap(channels: .dialogue)
-        guard engine.audioTapHasDeliverySource else {
-            engine.removeAudioTap()
-            return nil
-        }
-        let reader = CaptionAudioReader(stream.makeAsyncIterator())
-        return { await reader.next() }
-    }
-
-    public func stopCaptionAudio() { engine?.removeAudioTap() }
-}
-
-// The engine transfers ownership of each PCM buffer to its single consumer.
-public struct CaptionAudioSample: @unchecked Sendable {
-    public let buffer: AVAudioPCMBuffer
-    public let time: Double
-    public let discontinuity: Bool
-}
-
-@MainActor
-private final class CaptionAudioReader {
-    private var iterator: AsyncStream<AudioTapBuffer>.Iterator
-
-    init(_ iterator: AsyncStream<AudioTapBuffer>.Iterator) { self.iterator = iterator }
-
-    func next() async -> CaptionAudioSample? {
-        var cursor = iterator
-        defer { iterator = cursor }
-        guard let sample = await cursor.next(isolation: MainActor.shared) else { return nil }
-        return CaptionAudioSample(buffer: sample.buffer, time: sample.sourceTime,
-                                  discontinuity: sample.discontinuity)
-    }
 }

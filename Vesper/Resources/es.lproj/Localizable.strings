@@ -58,6 +58,19 @@
 "日志文件写入失败。" = "No se pudo escribir el archivo de registro.";
 "主要功能" = "Principal";
 "搜索" = "Buscar";
+"搜索字幕" = "Buscar subtítulos";
+"片名或番号" = "Título o código de vídeo";
+"全部语言" = "Todos los idiomas";
+"返回搜索结果" = "Volver a los resultados";
+"请检查 API Key" = "Comprueba la clave de API.";
+"获取 API Key" = "Obtener clave de API";
+"选择字幕语言" = "Elegir idioma de subtítulos";
+"字幕源搜索顺序" = "Orden de búsqueda de subtítulos";
+"在线字幕源" = "Fuentes en línea";
+"请在字幕设置中启用字幕源并保存 API Key。" = "Activa una fuente y guarda su clave de API en los ajustes de subtítulos.";
+"已达到请求或下载上限" = "Se alcanzó el límite de solicitudes o descargas.";
+"无法获取字幕，请重试。" = "No se pudieron cargar los subtítulos. Inténtalo de nuevo.";
+"未找到可用字幕" = "No hay subtítulos disponibles";
 "多功能" = "Más";
 "媒体" = "Medios";
 "来源" = "Fuentes";
@@ -320,7 +333,7 @@
 "播放设置" = "Ajustes de reproducción";
 
 "字幕设置" = "Ajustes de subtítulos";
-"请在播放界面打开字幕设置。" = "Abre los ajustes de subtítulos en el reproductor.";
+"管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Gestiona las fuentes de subtítulos en línea. Ajusta el estilo y la sincronización en el reproductor.";
 
 "字幕字号" = "Tamaño de subtítulos";
 
@@ -1192,30 +1205,3 @@
 
 "耳机空间音效" = "Audio espacial para auriculares";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Convierte el audio multicanal en estéreo espacial para auriculares. El audio mono y estéreo no cambia. El efecto depende de la ruta de reproducción del motor.";
-
-/* Live captions */
-"实时字幕" = "Subtítulos en directo";
-"跟随系统语言" = "Idioma del sistema";
-"普通话" = "Mandarín";
-"实时字幕暂不可用" = "Los subtítulos en directo no están disponibles temporalmente";
-"此设备不支持实时字幕" = "Este dispositivo no admite subtítulos en directo";
-"此设备不支持所选字幕语言" = "Este dispositivo no admite el idioma de subtítulos seleccionado";
-"正在准备实时字幕…" = "Preparando subtítulos en directo…";
-"无法准备字幕音频格式" = "No se pudo preparar el formato de audio para los subtítulos";
-"当前音轨无法提供实时字幕音频" = "La pista de audio actual no se puede usar para los subtítulos en directo";
-
-"下载语言模型，在播放时离线生成实时字幕。" = "Descarga modelos para generar subtítulos sin conexión durante la reproducción.";
-"没有可用的语言模型" = "No hay modelos disponibles";
-"已下载" = "Descargado";
-"下载模型" = "Descargar modelo";
-"无法管理语言模型，请重试。" = "No se pudo gestionar el modelo. Inténtalo de nuevo.";
-"其他字幕设置请在播放界面打开。" = "Abre el reproductor para ver otros ajustes de subtítulos.";
-"请先在字幕设置下载语言模型" = "Descarga primero un modelo en los ajustes de subtítulos";
-"语言模型" = "Modelos de idioma";
-"可以离开此页面。切到后台或退出 App 后，下载可能中断；模型文件由系统管理。" = "Puedes salir de esta página. La descarga puede interrumpirse al cerrar la app o enviarla a segundo plano. El sistema gestiona los archivos de los modelos.";
-"正在下载" = "Descargando";
-"识别语言" = "Idioma de reconocimiento";
-"翻译语言" = "Idioma de traducción";
-"不翻译" = "No traducir";
-"请先选择识别语言" = "Selecciona primero un idioma de reconocimiento";
-"没有已下载的翻译语言" = "No hay idiomas de traducción descargados";
