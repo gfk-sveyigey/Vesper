@@ -181,7 +181,7 @@ struct PlayerSubtitleSettingsView: View {
     @ObservedObject var session: PlaybackSession
     var body: some View {
         SettingsPage {
-            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "调整当前内核支持的字幕显示与同步选项。")
+            SettingsIntroCard(title: "字幕样式", symbol: "captions.bubble", description: "调整当前内核支持的字幕显示与同步选项。")
             SettingsSection("Aether 字幕") {
                 Slider(value: Binding(get: { session.subtitleSize }, set: { session.setSubtitleSize($0) }), in: 14...40, step: 1)
                 LabeledContent("字幕字号", value: String(format: "%.0f", session.subtitleSize))
@@ -189,7 +189,7 @@ struct PlayerSubtitleSettingsView: View {
                 Text("字号仅用于支持样式覆盖的原生文本字幕，软件路径或图片字幕可能不生效。当前引擎没有跨播放路径通用的字幕延迟接口，暂不提供延迟调整。")
             }
         }
-        .navigationTitle("字幕设置")
+        .navigationTitle("字幕样式")
         .toolbarTitleDisplayMode(.inline)
     }
 }

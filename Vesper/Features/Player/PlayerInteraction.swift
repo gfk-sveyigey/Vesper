@@ -98,7 +98,7 @@ enum PlayerGestureAction: String, CaseIterable, Identifiable {
         case .synopsis: "视频简介"; case .details: "详细信息"; case .debugInfo: "显隐调试信息"; case .rotate: "切换屏幕方向"; case .fill: "切换填充方式"
         case .fillScreen: "填满屏幕"; case .fitScreen: "完整显示"; case .landscape: "横屏"; case .portrait: "竖屏"
         case .pictureInPicture: "画中画"; case .close: "退出播放"; case .speedUp: "加快播放速度"; case .speedDown: "减慢播放速度"
-        case .moreSettings: "更多设置"; case .subtitles: "字幕设置"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
+        case .moreSettings: "更多设置"; case .subtitles: "字幕样式"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
         }
     }
     static func choices(for kind: PlayerGestureKind) -> [Self] { allCases }

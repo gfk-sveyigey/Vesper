@@ -333,6 +333,7 @@
 "播放设置" = "Réglages de lecture";
 
 "字幕设置" = "Réglages des sous-titres";
+"字幕样式" = "Style des sous-titres";
 "管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Gérez les sources de sous-titres en ligne. Réglez le style et la synchronisation dans le lecteur.";
 
 "字幕字号" = "Taille des sous-titres";

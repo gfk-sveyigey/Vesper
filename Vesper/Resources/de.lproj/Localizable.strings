@@ -333,6 +333,7 @@
 "播放设置" = "Wiedergabeeinstellungen";
 
 "字幕设置" = "Untertiteleinstellungen";
+"字幕样式" = "Untertitelstil";
 "管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Verwalte Online-Untertitelquellen. Stil und Timing lassen sich im Player anpassen.";
 
 "字幕字号" = "Untertitelgröße";

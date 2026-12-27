@@ -285,14 +285,56 @@ internal import AetherEngine
         return frame.map { UIImage(cgImage: $0.image) }
     }
     private var downloadedSubtitles: [String: (id: Int, url: URL)] = [:]
+    private var downloadedLabel: UILabel?
 
-    func installSubtitle(_ data: Data, key: String, name: String, language: String) async throws -> String {
+    // Sidecars committed after load have cues but no AVPlayer rendition.
+    func refreshDownloadedSubtitle(at time: Double) {
+        guard let engine, engine.isSubtitleActive, let id = engine.activeSubtitleTrackIndex,
+              downloadedSubtitles.values.contains(where: { $0.id == id }),
+              time.isFinite, !engine.needsForegroundVideoRestore else {
+            downloadedLabel?.isHidden = true
+            return
+        }
+        let text = engine.subtitleCues.lazy.filter { $0.startTime <= time && time < $0.endTime }
+            .compactMap(\.text).joined(separator: "\n")
+        guard !text.isEmpty else { downloadedLabel?.isHidden = true; return }
+        let label: UILabel
+        if let existing = downloadedLabel {
+            label = existing
+        } else {
+            label = UILabel()
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.numberOfLines = 0
+            label.textAlignment = .center
+            label.textColor = .white
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            label.layer.cornerRadius = 4
+            label.layer.masksToBounds = true
+            label.layer.zPosition = 1
+            surface.addSubview(label)
+            let safe = surface.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+                label.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, multiplier: 0.92),
+                label.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -16),
+                label.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, multiplier: 0.6)
+            ])
+            downloadedLabel = label
+        }
+        let size = CGFloat(configuration.subtitleFontSize)
+        if label.font.pointSize != size { label.font = .systemFont(ofSize: size) }
+        if label.text != text { label.text = text }
+        label.isHidden = false
+    }
+
+    func installSubtitle(_ data: Data, key: String, name: String, language: String, format: String) async throws -> String {
         guard let engine else { throw CancellationError() }
         if let existing = downloadedSubtitles[key] {
             let candidate = try await engine.prepareExternalSubtitle(id: existing.id)
             return String(try engine.commitExternalSubtitle(candidate).id)
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Vesper-\(UUID()).srt")
+        let ext = ["vtt", "ass", "ssa"].contains(format.lowercased()) ? format.lowercased() : "srt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Vesper-\(UUID()).\(ext)")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtection])
             let track = ExternalSubtitleTrack(url: url, name: name, language: language, httpHeaders: [:])
@@ -308,6 +350,8 @@ internal import AetherEngine
     }
 
     private func clearDownloadedSubtitles() {
+        downloadedLabel?.removeFromSuperview()
+        downloadedLabel = nil
         for file in downloadedSubtitles.values { try? FileManager.default.removeItem(at: file.url) }
         downloadedSubtitles.removeAll()
     }

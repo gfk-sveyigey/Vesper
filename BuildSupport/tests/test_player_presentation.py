@@ -9,6 +9,12 @@ class PlayerPresentationTests(unittest.TestCase):
         subtitle_menu = player.split('private func subtitleMenu()', 1)[1].split('private func audioMenu()', 1)[0]
         self.assertIn('字幕样式', subtitle_menu)
         self.assertIn('requestPanel(.subtitles)', subtitle_menu)
+        style = settings.split('struct PlayerSubtitleSettingsView:', 1)[1].split('struct DanmakuSettingsView:', 1)[0]
+        self.assertIn('.navigationTitle("字幕样式")', style)
+        self.assertIn('.navigationTitle("字幕设置")', settings.split('struct PlayerSubtitleSettingsView:', 1)[0])
+        request = player.split('private func requestPanel(', 1)[1].split('private func requestRotation', 1)[0]
+        self.assertIn('if selected == .subtitles {', request)
+        self.assertLess(request.index('panel = selected'), request.index('pendingPanel = selected'))
         self.assertIn('session.setSubtitleSize($0)', settings)
     def test_detail_anchor_and_menu_groups(self):
         source = (ROOT / 'Vesper/Features/Media/EmbySeriesDetailView.swift').read_text()

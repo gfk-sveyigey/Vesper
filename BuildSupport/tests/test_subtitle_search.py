@@ -8,6 +8,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SubtitleSearchTests(unittest.TestCase):
+    def test_single_search_field(self):
+        source = (ROOT / 'Vesper/Features/Player/SubtitleSearch.swift').read_text()
+        view = source[source.index('struct SubtitleSearchView:'):]
+        self.assertEqual(view.count('TextField('), 1)
+        self.assertIn('Button("搜索", systemImage: "magnifyingglass")', view)
+        self.assertNotIn('Picker(', view)
+        self.assertIn('.toolbar(.hidden, for: .navigationBar)', view)
+        self.assertNotIn('LabeledContent(', view)
+        self.assertIn('query == originalKeyword ? ids : SubtitleLookup.filenameIDs(query)', view)
+        self.assertIn('searchIDs.isEmpty || providers.isEmpty', view)
+
+    def test_downloaded_subtitle_display(self):
+        playback = ROOT / 'Vesper/Infrastructure/Playback'
+        core = (playback / 'PlaybackCore.swift').read_text()
+        driver = (playback / 'AetherDriver.swift').read_text()
+        self.assertLess(core.index('self.snapshot.time += self.timelineOffset'),
+                        core.index('driver.refreshDownloadedSubtitle(at: self.snapshot.time)'))
+        self.assertIn('downloadedSubtitles.values.contains(where: { $0.id == id })', driver)
+        self.assertIn('$0.startTime <= time && time < $0.endTime', driver)
+        self.assertIn('downloadedLabel?.removeFromSuperview()', driver)
+
     def test_provider_settings_and_search(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
         search = (ROOT / 'Vesper/Features/Player/SubtitleSearch.swift').read_text()
@@ -46,6 +67,12 @@ typealias Lookup = SubtitleLookup
 precondition(Lookup.filenameIDs("Movie [imdb-tt0123456].mkv") == ["imdb_id": "123456"])
 precondition(Lookup.filenameIDs("Movie {tmdb-42}.mp4") == ["tmdb_id": "42"])
 precondition(Lookup.filenameIDs("Movie.2025.1080p.mkv").isEmpty)
+precondition(Lookup.filenameIDs("Show.S01E02.[tmdb-42].mkv") == ["parent_tmdb_id":"42", "season_number":"1", "episode_number":"2"])
+precondition(Lookup.searchTitle("S1E1", metadata: "Show", localFile: nil) == "Show")
+precondition(Lookup.searchTitle("第一季", metadata: "剧名", localFile: nil) == "剧名")
+precondition(Lookup.searchTitle("第一季", metadata: nil, localFile: nil).isEmpty)
+precondition(Lookup.searchTitle("Show.S01E02.1080p.mkv", metadata: nil, localFile: nil) == "Show")
+precondition(Lookup.searchTitle("S1E1", metadata: nil, localFile: URL(fileURLWithPath: "/Series/Show/Season 1/S1E1.mkv")) == "Show")
 precondition(Lookup.identifiers(imdb: nil, tmdb: "51", season: 0, episode: 2) ==
     ["parent_tmdb_id": "51", "season_number": "0", "episode_number": "2"])
 precondition(Lookup.keyword("[abc-123].1080p.mp4") == "ABC-123")
@@ -61,6 +88,7 @@ let pack = OnlineSubtitle(title: "Series", language: "ja", source: .subsource(4)
 let file = OnlineSubtitle(title: "Episode.srt", language: pack.language, source: .entry(pack.id, 2, pack.provider))
 precondition(pack.format == "ZIP" && file.format == "SRT" && file.website == "SubSource")
 precondition(file.id == "ss:4#2")
+precondition(OnlineSubtitle(title: "Episode.ass", language: "en", source: .entry(pack.id, 3, pack.provider)).format == "ASS")
 precondition(!Lookup.allowed(URL(string: "https://opensubtitles.com.evil.test/x")!, cat: false))
 let json = #"{"data":[{"attributes":{"language":"en","files":[{"file_id":7,"file_name":"sample"}]}}],"total_pages":1}"#
 let page = try JSONDecoder().decode(Lookup.Page.self, from: Data(json.utf8))

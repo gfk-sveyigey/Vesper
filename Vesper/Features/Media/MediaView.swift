@@ -278,6 +278,11 @@ struct MediaView: View {
                                          isMediaRoot: path.isEmpty && pendingCarouselRoute == nil,
                                          hidesInformation: hidesCarouselInformation,
                                          openDetail: openCarouselDetail)
+                        .background {
+                            CarouselDetailCrossfade.Anchor(transition: carouselCrossfade)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     if library.embyHome != nil {
                         recentPlaybackGroup(source: source)
                         embyMediaGroups
@@ -285,14 +290,6 @@ struct MediaView: View {
                         mediaSourceContent
                             .padding(.top, 20)
                     }
-                }
-                .overlay(alignment: .topLeading) {
-                    // Keep the window anchor inside the scroll content so it
-                    // doesn't interfere with native tab reselection scrolling.
-                    CarouselDetailCrossfade.Anchor(transition: carouselCrossfade)
-                        .frame(width: 0, height: 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
                 }
             } else {
                 mediaSourceContent
@@ -678,10 +675,8 @@ struct MediaView: View {
 
     private func showCarouselDestination(_ route: EmbyMediaRoute) {
         guard path.isEmpty, library.selectedID == route.source.id else { return }
-        if !reduceMotion, !carouselCrossfade.coverMediaPage() {
-            path.append(route)
-            return
-        }
+        // A missing snapshot should skip only the fade, never slide the poster.
+        if !reduceMotion { carouselCrossfade.coverMediaPage() }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -1046,12 +1041,12 @@ private final class CarouselDetailCrossfade {
     private weak var pushCover: UIView?
     private weak var returnCover: UIView?
 
-    func coverMediaPage() -> Bool {
+    func coverMediaPage() {
         pushCover?.removeFromSuperview()
         mediaSnapshot = nil
-        guard let anchor, let window = anchor.window else { return false }
+        guard let window = anchor?.window else { return }
         let frame = window.bounds
-        guard let snapshot = snapshot(in: window, frame: frame) else { return false }
+        guard let snapshot = snapshot(in: window, frame: frame) else { return }
 
         mediaWindow = window
         mediaWindowBounds = window.bounds
@@ -1060,8 +1055,6 @@ private final class CarouselDetailCrossfade {
         snapshot.frame = cover.bounds
         cover.addSubview(snapshot)
         pushCover = cover
-
-        return true
     }
 
     func revealDetail() {
@@ -1107,6 +1100,7 @@ private final class CarouselDetailCrossfade {
     private func snapshot(in window: UIWindow, frame: CGRect) -> UIView? {
         guard !frame.isEmpty else { return nil }
         return window.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero)
+            ?? window.snapshotView(afterScreenUpdates: false)
     }
 
     private func makeCover(in window: UIWindow, frame: CGRect) -> UIView {
@@ -1127,7 +1121,9 @@ private final class CarouselDetailCrossfade {
             return view
         }
 
-        func updateUIView(_ view: UIView, context: Context) {}
+        func updateUIView(_ view: UIView, context: Context) {
+            transition.anchor = view
+        }
     }
 
     struct ReturnObserver: UIViewControllerRepresentable {

@@ -1411,7 +1411,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     func installSubtitle(_ data: Data, result: OnlineSubtitle, for itemID: MediaID) async throws {
         guard currentItem?.id == itemID, canControl, let driver = core.driver else { throw CancellationError() }
         let name = "[\(result.language)] \(result.title)"
-        let id = try await driver.installSubtitle(data, key: result.id, name: name, language: result.language)
+        let id = try await driver.installSubtitle(data, key: result.id, name: name, language: result.language,
+                                                  format: result.format ?? "SRT")
         guard currentItem?.id == itemID, core.driver === driver else { throw CancellationError() }
         core.selectSubtitle(id)
         refreshTracks()

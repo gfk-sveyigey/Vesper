@@ -48,7 +48,8 @@ struct OnlineSubtitle: Identifiable, Sendable {
         case .page: nil
         case .subsource: "ZIP"
         case .subdl(let url): url.pathExtension.lowercased() == "zip" ? "ZIP" : nil
-        case .open, .file, .wyzie, .entry: "SRT"
+        case .entry: (title as NSString).pathExtension.uppercased()
+        case .open, .file, .wyzie: "SRT"
         }
     }
     var id: String {
@@ -86,8 +87,31 @@ enum SubtitleLookup {
     }
 
     static func filenameIDs(_ text: String) -> [String: String] {
-        identifiers(imdb: match(#"\b(tt[0-9]{5,10})\b"#, in: text),
-                    tmdb: match(#"\btmdb(?:id)?[ :=_-]+([0-9]+)\b"#, in: text))
+        let marker = match(#"(?:^|[ ._\-\[])(s\d{1,3}e\d{1,4})(?!\d)"#, in: text)
+        return identifiers(imdb: match(#"\b(tt[0-9]{5,10})\b"#, in: text),
+                           tmdb: match(#"\btmdb(?:id)?[ :=_-]+([0-9]+)\b"#, in: text),
+                           season: marker.flatMap { match(#"s(\d+)"#, in: $0) }.flatMap(Int.init),
+                           episode: marker.flatMap { match(#"e(\d+)"#, in: $0) }.flatMap(Int.init))
+    }
+
+    static func searchTitle(_ title: String, metadata: String?, localFile: URL?) -> String {
+        let marker = #"(?i)(?:^|[ ._\-\[]+)(?:s\d{1,3}(?:[ ._-]*e\d{1,4})?|season[ ._-]*\d+|(?:ep?|episode)[ ._-]*\d+|第[零〇一二三四五六七八九十百两\d]+[季集话話])(?=$|[ ._\-\]]).*"#
+        func clean(_ raw: String) -> String {
+            raw.replacingOccurrences(of: marker, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let metadata, !clean(metadata).isEmpty { return clean(metadata) }
+        let label = clean(keyword(title))
+        if !label.isEmpty { return label }
+        guard let localFile, localFile.isFileURL else { return "" }
+        let file = clean(keyword(localFile.lastPathComponent))
+        if !file.isEmpty { return file }
+        let folder = localFile.deletingLastPathComponent()
+        for directory in [folder, folder.deletingLastPathComponent()] {
+            let name = clean(directory.lastPathComponent)
+            if !name.isEmpty, !["/", "tmp", "Documents", "Downloads", "Inbox"].contains(name), UUID(uuidString: name) == nil { return name }
+        }
+        return ""
     }
 
     static func keyword(_ title: String) -> String {
@@ -495,14 +519,13 @@ struct SubtitleSearchView: View {
     @Environment(\.locale) private var locale
     @State private var ids: [String: String] = [:]
     @State private var resolving = true
-    @State private var useCat = false
+    @State private var originalKeyword = ""
     @State private var keyword = ""
     @State private var providers: [SubtitleProvider] = []
     @State private var errors: [SubtitleProvider: String] = [:]
     @AppStorage(SubtitleProvider.orderKey) private var providerOrder = ""
     @State private var searching: SubtitleProvider?
     @State private var archive: Data?
-    @State private var language = ""
     @State private var results: [OnlineSubtitle] = []
     @State private var files: [OnlineSubtitle]?
     @State private var message: String?
@@ -521,40 +544,20 @@ struct SubtitleSearchView: View {
 
     var body: some View {
         List {
-            if resolving { ProgressView() }
-            else if files == nil {
-                if !ids.isEmpty {
-                    Picker("搜索字幕", selection: $useCat) {
-                        Text("在线字幕源").tag(false)
-                        Text(verbatim: "Subtitle Cat").tag(true)
-                    }.pickerStyle(.segmented).disabled(busy)
-                }
-                Section {
-                    if useCat {
-                        TextField("片名或番号", text: $keyword).autocorrectionDisabled().submitLabel(.search)
-                            .onSubmit { search() }.disabled(busy)
-                    } else {
-                        if let value = SubtitleQuery(ids: ids, title: query, language: language).imdb { LabeledContent("IMDb", value: value) }
-                        if let value = ids["tmdb_id"] ?? ids["parent_tmdb_id"] { LabeledContent("TMDB", value: value) }
-                        if let season = ids["season_number"], let episode = ids["episode_number"] {
-                            Text(verbatim: "S\(season) E\(episode)")
-                        }
-                        Picker("语言", selection: $language) {
-                            Text("全部语言").tag("")
-                            ForEach(["zh-CN", "zh-TW", "en", "ja", "ko", "de", "es", "fr", "pt-BR", "ru", "it"], id: \.self) { code in
-                                Text(verbatim: languageName(code)).tag(code)
-                            }
-                        }.disabled(busy)
-                        if providers.isEmpty { Text("请在字幕设置中启用字幕源并保存 API Key。") }
-                    }
+            if files == nil {
+                HStack(spacing: 12) {
+                    TextField("片名或番号", text: $keyword)
+                        .autocorrectionDisabled().submitLabel(.search)
+                        .onSubmit { search() }.disabled(busy)
                     Button("搜索", systemImage: "magnifyingglass") { search() }
-                        .disabled(busy || (useCat ? query.isEmpty : providers.isEmpty))
-                } header: { Text(verbatim: useCat ? "Subtitle Cat" : providers.map(\.rawValue).joined(separator: " · ")) }
+                        .buttonStyle(.borderless).fixedSize()
+                        .disabled(busy || query.isEmpty)
+                }
             } else {
                 Button("返回搜索结果", systemImage: "chevron.left") { files = nil; archive = nil; message = nil }.disabled(busy)
             }
             if let searching { ProgressView { Text(verbatim: searching.rawValue) } }
-            else if work != nil { ProgressView() }
+            else if busy { ProgressView() }
             ForEach(providers, id: \.self) { provider in
                 if let error = errors[provider], files == nil {
                     Text(verbatim: provider.rawValue + ": " + VesperLocalization.string(error)).foregroundStyle(.secondary)
@@ -569,16 +572,15 @@ struct SubtitleSearchView: View {
                 }
             }
         }
-        .navigationTitle("搜索字幕")
+        .toolbar(.hidden, for: .navigationBar)
+        .accessibilityAction(.escape) { close() }
         .task { await resolve() }
-        .onChange(of: useCat) { _, _ in reset() }
-        .onChange(of: language) { _, _ in reset() }
         .onChange(of: keyword) { _, _ in reset() }
         .onDisappear { cancelWork() }
     }
 
     private func resolve() async {
-        keyword = SubtitleLookup.keyword(item.title)
+        var metadataTitle: String?
         providers = SubtitleProvider.ordered(providerOrder).filter { provider in
             let enabled = UserDefaults.standard.object(forKey: provider.preference) as? Bool ?? (provider == .open)
             return enabled && !SubtitleKey(provider: provider).read().isEmpty
@@ -586,8 +588,13 @@ struct SubtitleSearchView: View {
         var values: [String: String] = [:]
         if let source = session.queueSource, source.kind == .emby {
             if let info = try? await MediaSourceServices.identity.skipIdentity(for: item, source: source) {
+                metadataTitle = info.title
                 values = SubtitleLookup.identifiers(imdb: info.provider("Imdb"), tmdb: info.provider("Tmdb"),
                                                     season: info.season, episode: info.episode)
+            }
+            if item.embyItemType == "Episode", metadataTitle?.isEmpty != false,
+               let detail = try? await MediaSourceServices.seriesCatalog.detailMetadata(for: item, source: source) {
+                metadataTitle = detail.series?.title
             }
             if values.isEmpty, item.embyItemType == "Episode",
                let info = try? await MediaSourceServices.identity.traktIdentity(for: item, source: source) {
@@ -596,8 +603,12 @@ struct SubtitleSearchView: View {
             }
         }
         guard !Task.isCancelled else { return }
+        let localFile = item.resource?.url.isFileURL == true ? item.resource?.url : nil
+        let title = SubtitleLookup.searchTitle(item.title, metadata: metadataTitle, localFile: localFile)
+        keyword = SubtitleLookup.keyword(title)
         ids = values.isEmpty ? SubtitleLookup.filenameIDs(item.title) : values
-        useCat = ids.isEmpty
+        if ids.isEmpty, let localFile { ids = SubtitleLookup.filenameIDs(localFile.lastPathComponent) }
+        originalKeyword = query
         resolving = false
     }
 
@@ -630,14 +641,15 @@ struct SubtitleSearchView: View {
     }
 
     private func search() {
-        guard !busy, useCat ? !query.isEmpty : !providers.isEmpty else { return }
+        guard !busy, !query.isEmpty else { return }
+        let searchIDs = query == originalKeyword ? ids : SubtitleLookup.filenameIDs(query)
         reset()
         perform {
-            if useCat {
+            if searchIDs.isEmpty || providers.isEmpty {
                 let data = try await SubtitleService.request(SubtitleService.cat, query: ["search": query])
                 results = try SubtitleLookup.catLinks(String(decoding: data, as: UTF8.self), page: SubtitleService.cat)
             } else {
-                let lookup = SubtitleQuery(ids: ids, title: query, language: language)
+                let lookup = SubtitleQuery(ids: searchIDs, title: query, language: "")
                 var seen = Set(results.map(\.id))
                 for provider in providers {
                     try Task.checkCancellation()
@@ -663,6 +675,7 @@ struct SubtitleSearchView: View {
                 return
             }
             let bytes: Data
+            var selected = result
             if case .entry(_, let index, _) = result.source, let archive {
                 bytes = try await SubtitleService.extract(archive, index: index)
             } else {
@@ -673,11 +686,12 @@ struct SubtitleSearchView: View {
                     try Task.checkCancellation()
                     if options.count > 1 { archive = data; files = options; return }
                     guard let first = options.first, case .entry(_, let index, _) = first.source else { throw SubtitleFailure.invalid }
+                    selected = first
                     bytes = try await SubtitleService.extract(data, index: index)
                 } else { bytes = data }
             }
             try Task.checkCancellation()
-            try await session.installSubtitle(bytes, result: result, for: item.id)
+            try await session.installSubtitle(bytes, result: selected, for: item.id)
             if !Task.isCancelled { close() }
         }
     }
@@ -692,7 +706,7 @@ private extension SubtitleService {
             guard index < 512 else { throw SubtitleFailure.invalid }
             let name = (entry.path as NSString).lastPathComponent
             guard entry.type == .file, entry.uncompressedSize > 0, entry.uncompressedSize <= 5 * 1024 * 1024,
-                  !name.hasPrefix("."), name.lowercased().hasSuffix(".srt") else { continue }
+                  !name.hasPrefix("."), ["srt", "vtt", "ass", "ssa"].contains((name as NSString).pathExtension.lowercased()) else { continue }
             rows.append(OnlineSubtitle(title: name, language: result.language, source: .entry(result.id, index, result.provider)))
         }
         return rows

@@ -620,6 +620,7 @@ struct PlaybackTrackRestoration {
                     return
                 }
                 self.restoreTracks(on: driver, from: self.snapshot)
+                driver.refreshDownloadedSubtitle(at: self.snapshot.time)
                 if Self.needsStateNotification(from: previous, to: self.snapshot)
                     || previousAudioStatus != self.audioRestoreStatus || previousSubtitleStatus != self.subtitleRestoreStatus
                     || previousAudioTarget != self.restoringAudioID || previousSubtitleTarget != self.restoringSubtitleID {

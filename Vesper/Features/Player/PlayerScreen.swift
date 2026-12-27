@@ -885,13 +885,19 @@ struct PlayerScreen: View {
             UIMenu(options: .displayInline, children: [decoding]),
             UIMenu(options: .displayInline, children: [
                 menuAction(VesperLocalization.string("弹幕设置"), symbol: "text.bubble") { requestPanel(.danmaku) },
-                menuAction(VesperLocalization.string("字幕设置"), symbol: "textformat.size") { requestPanel(.subtitles) },
+                menuAction(VesperLocalization.string("字幕样式"), symbol: "textformat.size") { requestPanel(.subtitles) },
                 menuAction(VesperLocalization.string("播放手势"), symbol: "hand.draw") { requestPanel(.gestures) }
             ])
         ])
     }
 
     private func requestPanel(_ selected: PlayerPanel) {
+        // Start the style sheet alongside the menu dismissal, not at its completion.
+        if selected == .subtitles {
+            pendingPanel = nil
+            panel = selected
+            return
+        }
         if selected == .details && !session.canShowMediaDetails { return }
         if selected == .queue {
             PlayerQueueDiagnostic.write("open.request source=\(session.queueSource?.kind.rawValue ?? "none") count=\(session.queue.count)")
@@ -978,7 +984,7 @@ struct PlayerScreen: View {
                         }
                         SettingsSection {
                             NavigationLink("弹幕设置") { PlayerDanmakuSettingsView(document: session.danmaku) }
-                            NavigationLink("字幕设置") { PlayerSubtitleSettingsView(session: session) }
+                            NavigationLink("字幕样式") { PlayerSubtitleSettingsView(session: session) }
                             NavigationLink("播放手势") { PlayerGestureSettingsView() }
                         }
                     }.contentMargins(.top, 0, for: .scrollContent).navigationTitle("更多设置")
@@ -1158,7 +1164,7 @@ struct PlayerScreen: View {
         case .speedUp: return "加快播放速度"
         case .speedDown: return "减慢播放速度"
         case .moreSettings: return "更多设置"
-        case .subtitles: return "字幕设置"
+        case .subtitles: return "字幕样式"
         case .danmaku: return "弹幕设置"
         case .gestures: return "播放手势"
         default: return "播放"

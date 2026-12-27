@@ -333,6 +333,7 @@
 "播放设置" = "Playback Settings";
 
 "字幕设置" = "Subtitle Settings";
+"字幕样式" = "Subtitle Style";
 "管理在线字幕源。字幕样式与同步可在播放界面调整。" = "Manage online subtitle sources. Adjust style and timing in the player.";
 
 "字幕字号" = "Subtitle Font Size";

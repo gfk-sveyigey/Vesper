@@ -7,6 +7,20 @@ SOURCE = ROOT.read_text()
 
 
 class CarouselSharedBottomBlurTests(unittest.TestCase):
+    def test_carousel_keeps_mirrored_edges_inside_parallax_clip(self):
+        self.assertIn('let edgeWidth = size.width * mirroredEdgeFraction', SOURCE)
+        self.assertRegex(SOURCE, r'\.padding\(\.horizontal, edgeWidth\)\s*'
+                                 r'\.posterParallax\(offset: posterParallaxOffset\)\s*'
+                                 r'\.padding\(\.horizontal, -edgeWidth\)')
+
+    def test_carousel_push_stays_stationary_even_without_snapshot(self):
+        media = ROOT.with_name('MediaView.swift').read_text()
+        self.assertRegex(media, r'openDetail: openCarouselDetail\)\s*\.background \{\s*CarouselDetailCrossfade.Anchor')
+        push = media.split('private func showCarouselDestination(', 1)[1].split('private func mediaSourceMenu', 1)[0]
+        self.assertEqual(push.count('path.append(route)'), 1)
+        self.assertIn('carouselCrossfade.coverMediaPage()', push)
+        self.assertRegex(push, r'transaction.disablesAnimations = true\s*withTransaction\(transaction\) \{\s*path.append\(route\)')
+
     def test_carousel_draws_one_viewport_blur_above_sliding_pages(self):
         carousel = SOURCE.split("struct EmbyFeaturedCarousel:", 1)[1].split("private struct EmbyCarouselRevealLayout", 1)[0]
         self.assertIn("EmbyCarouselBottomBlur(size: geometry.size", carousel)
