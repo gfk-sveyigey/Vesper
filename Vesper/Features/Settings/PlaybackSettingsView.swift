@@ -179,18 +179,112 @@ private struct SubtitleProviderSettings: View {
 
 struct PlayerSubtitleSettingsView: View {
     @ObservedObject var session: PlaybackSession
+    @State private var portrait = false
+
+    private func setting<T>(_ path: WritableKeyPath<VesperSubtitleStyle, T>) -> Binding<T> {
+        Binding(get: { session.subtitleStyle[keyPath: path] }, set: { value in
+            var style = session.subtitleStyle
+            style[keyPath: path] = value
+            session.setSubtitleStyle(style)
+        })
+    }
+
+    private func color(_ path: WritableKeyPath<VesperSubtitleStyle, Int>) -> Binding<Color> {
+        let rgb = setting(path)
+        return Binding(get: { Color(uiColor: VesperSubtitleStyle.rgb(rgb.wrappedValue)) }, set: { value in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+            guard UIColor(value).getRed(&r, green: &g, blue: &b, alpha: nil) else { return }
+            func byte(_ v: CGFloat) -> Int { Int((min(1, max(0, v)) * 255).rounded()) }
+            rgb.wrappedValue = (byte(r) << 16) | (byte(g) << 8) | byte(b)
+        })
+    }
+
+    private func slider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>,
+                        percent: Bool = false) -> some View {
+        VStack {
+            LabeledContent(title, value: String(format: "%.0f", value.wrappedValue) + (percent ? "%" : ""))
+            Slider(value: value, in: range, step: 1) { Text(title) }
+        }
+    }
+
     var body: some View {
         SettingsPage {
-            SettingsIntroCard(title: "字幕样式", symbol: "captions.bubble", description: "调整当前内核支持的字幕显示与同步选项。")
-            SettingsSection("Aether 字幕") {
-                Slider(value: Binding(get: { session.subtitleSize }, set: { session.setSubtitleSize($0) }), in: 14...40, step: 1)
-                LabeledContent("字幕字号", value: String(format: "%.0f", session.subtitleSize))
+            SettingsSection("字幕延迟") {
+                let delay = Binding(get: { session.subtitleDelay }, set: { session.setSubtitleDelay($0) })
+                Stepper(value: delay, in: -60...60, step: 0.1) {
+                    Text(verbatim: String(format: "%+.1f s", delay.wrappedValue)).monospacedDigit()
+                }
+                Slider(value: delay, in: -60...60, step: 0.1) { Text("字幕延迟") }
+                Button("重置延迟") { session.setSubtitleDelay(0) }.disabled(session.subtitleDelay == 0)
             } footer: {
-                Text("字号仅用于支持样式覆盖的原生文本字幕，软件路径或图片字幕可能不生效。当前引擎没有跨播放路径通用的字幕延迟接口，暂不提供延迟调整。")
+                Text("负值提前，正值延后。仅为当前影片保存。")
             }
+            SettingsSection("字幕样式") {
+                slider("字幕字号", Binding(get: { session.subtitleStyle.size }, set: { session.setSubtitleSize($0) }), 12...48)
+                SettingsPicker("字体", selection: setting(\.face)) {
+                    Text("默认").tag(VesperSubtitleStyle.Face.system)
+                    Text("圆体").tag(VesperSubtitleStyle.Face.rounded)
+                    Text("衬线").tag(VesperSubtitleStyle.Face.serif)
+                    Text("等宽").tag(VesperSubtitleStyle.Face.mono)
+                }
+                Toggle("粗体", isOn: setting(\.bold))
+                ColorPicker("字幕颜色", selection: color(\.color), supportsOpacity: false)
+                Toggle("文字阴影", isOn: setting(\.shadow))
+                slider("描边宽度", setting(\.outline), 0...10, percent: true)
+                slider("行距", setting(\.lineSpacing), 0...16)
+            }
+            SettingsSection("字幕背景") {
+                ColorPicker("背景颜色", selection: color(\.background), supportsOpacity: false)
+                slider("不透明度", Binding(get: { session.subtitleStyle.opacity * 100 },
+                                       set: { setting(\.opacity).wrappedValue = $0 / 100 }), 0...100, percent: true)
+            }
+            SettingsSection("底部位置") {
+                Picker("底部位置", selection: $portrait) {
+                    Text("横屏").tag(false)
+                    Text("竖屏").tag(true)
+                }.pickerStyle(.segmented)
+                slider("底部位置", setting(portrait ? \.portrait : \.landscape), 0...50, percent: true)
+            }
+            SettingsSection {
+                Button("恢复默认") { session.setSubtitleStyle(.init()) }
+            } footer: {
+                Text("样式适用于 Vesper 绘制的文字字幕。系统渲染的字幕不支持自定义延迟。")
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SubtitlePreview(style: session.subtitleStyle, portrait: portrait)
+                .frame(height: 112).background(Color(white: 0.32))
+                .accessibilityLabel("字幕预览")
         }
         .navigationTitle("字幕样式")
         .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+private struct SubtitlePreview: UIViewRepresentable {
+    let style: VesperSubtitleStyle
+    let portrait: Bool
+
+    final class Preview: UIView {
+        var style = VesperSubtitleStyle()
+        var portrait = false
+        override func draw(_ rect: CGRect) {
+            style.draw(String(localized: "字幕预览"), in: bounds, portraitLayout: portrait)
+        }
+    }
+
+    func makeUIView(context: Context) -> Preview {
+        let view = Preview()
+        view.isOpaque = false
+        view.contentMode = .redraw
+        return view
+    }
+
+    func updateUIView(_ view: Preview, context: Context) {
+        guard view.style != style || view.portrait != portrait else { return }
+        view.style = style
+        view.portrait = portrait
+        view.setNeedsDisplay()
     }
 }
 

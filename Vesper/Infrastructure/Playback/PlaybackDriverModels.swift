@@ -102,6 +102,28 @@ public enum VideoViewportLayout {
     }
 }
 
+struct VesperSubtitleStyle: Codable, Equatable, Sendable {
+    enum Face: String, Codable, Sendable { case system, rounded, serif, mono }
+    var size = 22.0
+    var face = Face.system
+    var bold = true
+    var color = 0xFFFFFF
+    var outline = 4.0
+    var shadow = true
+    var background = 0x000000
+    var opacity = 0.0
+    var lineSpacing = 2.0
+    var portrait = 12.0
+    var landscape = 6.0
+
+    static let key = "player.subtitle.style.v1"
+    static func saved() -> Self {
+        guard let bytes = UserDefaults.standard.data(forKey: key),
+              let value = try? JSONDecoder().decode(Self.self, from: bytes) else { return Self() }
+        return value
+    }
+}
+
 public struct EngineConfiguration: Sendable {
     public var decoder: DecodePreference = .hardware
     public var position: Double = 0
@@ -112,7 +134,8 @@ public struct EngineConfiguration: Sendable {
     public var fillsScreen = false
     public var backgroundEnabled = true
     public var automaticPiP = false
-    public var subtitleFontSize: Double = 22
+    var subtitleStyle = VesperSubtitleStyle()
+    var subtitleDelay = 0.0
     /// Optional Emby compressed-media cache budget, in bytes.
     public var preloadCacheLimitBytes: Int? = nil
     public var requestHeaders: [String: String] = [:]

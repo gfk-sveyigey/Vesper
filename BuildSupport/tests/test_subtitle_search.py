@@ -24,10 +24,52 @@ class SubtitleSearchTests(unittest.TestCase):
         core = (playback / 'PlaybackCore.swift').read_text()
         driver = (playback / 'AetherDriver.swift').read_text()
         self.assertLess(core.index('self.snapshot.time += self.timelineOffset'),
-                        core.index('driver.refreshDownloadedSubtitle(at: self.snapshot.time)'))
+                        core.index('driver.refreshSubtitles(at: self.snapshot.time)'))
         self.assertIn('downloadedSubtitles.values.contains(where: { $0.id == id })', driver)
-        self.assertIn('$0.startTime <= time && time < $0.endTime', driver)
-        self.assertIn('downloadedLabel?.removeFromSuperview()', driver)
+        self.assertIn('downloaded ? mediaTime : engine.sourceTime', driver)
+        self.assertIn('timeline.frame(at: time - delay)', driver)
+        self.assertIn('subtitleCanvas?.removeFromSuperview()', driver)
+        self.assertIn('cueSubscription = nil', driver)
+        self.assertIn('engine.setNativeSubtitleRendering(native)', driver)
+        self.assertIn('timeShift: shift - delay', driver)
+        self.assertIn('engine.subtitleFrameOverlayProvider = nil', driver)
+
+    def test_subtitle_style_localizations(self):
+        import re
+        settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
+        panel = settings.split('struct PlayerSubtitleSettingsView:', 1)[1].split('struct DanmakuSettingsView:', 1)[0]
+        keys = set(re.findall(r'"([^"\n]*[\u4e00-\u9fff][^"\n]*)"', panel))
+        self.assertTrue({'字幕延迟', '字幕预览', '描边宽度'} <= keys)
+        for table in (ROOT / 'Vesper/Resources').glob('*.lproj/Localizable.strings'):
+            contents = table.read_text()
+            for key in keys:
+                self.assertEqual(contents.count(f'"{key}" = '), 1, (table, key))
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
+    def test_subtitle_timeline(self):
+        renderer = (ROOT / 'Vesper/Infrastructure/Playback/SubtitleRenderer.swift').read_text()
+        timeline = renderer[renderer.index('struct SubtitleTimeline:'):renderer.index('struct SubtitleFrame:')]
+        swift = '''
+struct SubtitleCue: Sendable { let startTime, endTime: Double; let text: String }
+struct SubtitleFrame {
+    var text = ""
+    mutating func append(_ cue: SubtitleCue) { text += cue.text }
+}
+''' + timeline + '''
+let t = SubtitleTimeline([.init(startTime: 2, endTime: 3, text: "B"),
+                          .init(startTime: 1, endTime: 5, text: "A"),
+                          .init(startTime: 3, endTime: 4, text: "C")])
+for (time, expected) in [(0.0,""), (2,"AB"), (3,"AC"), (4,"A"), (5,""), (1,"A"), (.nan,"")] {
+    precondition(t.frame(at: time).text == expected)
+}
+precondition(SubtitleTimeline().frame(at: 0).text.isEmpty)
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'timeline.swift'
+            path.write_text(swift)
+            binary = path.with_suffix('')
+            subprocess.run(['swiftc', str(path), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
 
     def test_provider_settings_and_search(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()

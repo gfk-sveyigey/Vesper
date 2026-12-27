@@ -101,12 +101,38 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var isPictureInPicturePossible = false
     @Published private(set) var isPictureInPictureActive = false
     @Published var playbackNotice: String?
-    @Published private(set) var subtitleSize: Double = 22
+    @Published private(set) var subtitleStyle = VesperSubtitleStyle.saved()
+    @Published private(set) var subtitleDelay = 0.0
+
+    func setSubtitleStyle(_ value: VesperSubtitleStyle) {
+        guard value != subtitleStyle else { return }
+        subtitleStyle = value
+        if let bytes = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(bytes, forKey: VesperSubtitleStyle.key)
+        }
+        core.updateSubtitles(style: value, delay: subtitleDelay)
+    }
 
     func setSubtitleSize(_ value: Double) {
         guard value.isFinite else { return }
-        subtitleSize = min(40, max(14, value))
-        core.configure(engineConfiguration)
+        var style = subtitleStyle
+        style.size = min(48, max(12, value))
+        setSubtitleStyle(style)
+    }
+
+    private func subtitleDelayKey(_ id: MediaID) -> String {
+        "player.subtitle.delay.\(id.sourceID.uuidString).\(id.localID)"
+    }
+
+    func setSubtitleDelay(_ seconds: Double) {
+        guard seconds.isFinite, let item = currentItem else { return }
+        let value = (min(60, max(-60, seconds)) * 10).rounded() / 10
+        guard value != subtitleDelay else { return }
+        subtitleDelay = value
+        let key = subtitleDelayKey(item.id)
+        if value == 0 { UserDefaults.standard.removeObject(forKey: key) }
+        else { UserDefaults.standard.set(value, forKey: key) }
+        core.updateSubtitles(style: subtitleStyle, delay: value)
     }
 
     struct PlaybackTransitionNotice: Equatable {
@@ -349,6 +375,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         currentDecoder = decoder ?? PlaybackPreferences.preferredDecoder
         suppressedProgressID = nil
         currentItem = item
+        subtitleDelay = UserDefaults.standard.double(forKey: subtitleDelayKey(item.id))
         videoSize = nil
         hasLoadedMedia = false
         refreshPlaybackSubtitle(for: item, source: source, token: token)
@@ -1833,7 +1860,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         value.headphoneSpatialAudio = PlaybackPreferences.headphoneSpatialAudio
         value.backgroundEnabled = PlaybackPreferences.backgroundEnabled
         value.automaticPiP = automaticallyStartsPictureInPicture
-        value.subtitleFontSize = subtitleSize
+        value.subtitleStyle = subtitleStyle
+        value.subtitleDelay = subtitleDelay
         value.requestHeaders = resource?.headers ?? [:]
         value.externalSubtitles = resource?.externalSubtitles ?? []
         return value
