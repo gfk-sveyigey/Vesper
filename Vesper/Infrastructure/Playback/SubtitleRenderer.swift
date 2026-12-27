@@ -3,8 +3,14 @@ import os
 internal import AetherEngine
 
 extension VesperSubtitleStyle {
-    // Compensate for the smaller picture without changing the saved inline size.
-    var pictureInPictureSize: Double { size * 1.65 }
+    // The saved size is for a matching orientation, including PiP. Only scale mismatched layouts.
+    func fitted(to video: CGSize, portraitLayout: Bool) -> Self {
+        let w = Double(video.width), h = Double(video.height)
+        guard w.isFinite, h.isFinite, w > 0, h > 0, (h > w) != portraitLayout else { return self }
+        var result = self
+        result.size *= 0.6 + 0.4 * min(w, h) / max(w, h)
+        return result
+    }
 
     static func rgb(_ hex: Int) -> UIColor {
         UIColor(red: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
@@ -158,7 +164,9 @@ final class SubtitleCanvas: UIView {
             video = CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
         }
         content.drawImages(in: video, coded: coded)
-        style.draw(content.text, in: bounds.inset(by: safeAreaInsets), portraitLayout: bounds.height > bounds.width)
+        let portrait = bounds.height > bounds.width
+        style.fitted(to: display, portraitLayout: portrait)
+            .draw(content.text, in: bounds.inset(by: safeAreaInsets), portraitLayout: portrait)
     }
 }
 
@@ -195,7 +203,8 @@ final class SubtitlePiPFrames: Sendable {
             frame.drawImages(in: bounds, coded: size)
             var style = value.style
             let factor = min(target.width, target.height) / 360
-            style.size = style.pictureInPictureSize * factor
+            // Convert the matching-orientation size to overlay pixels, independent of device rotation.
+            style.size *= factor
             style.lineSpacing *= factor
             style.draw(frame.text, in: bounds, portraitLayout: target.height > target.width)
         }

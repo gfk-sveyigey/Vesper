@@ -102,6 +102,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var isPictureInPictureActive = false
     @Published var playbackNotice: String?
     @Published private(set) var subtitleStyle = VesperSubtitleStyle.saved()
+    var subtitleVideoSize: CGSize { core.driver?.subtitleVideoSize ?? videoSize ?? .zero }
     @Published private(set) var subtitleDelay = 0.0
 
     func setSubtitleStyle(_ value: VesperSubtitleStyle) {

@@ -252,7 +252,8 @@ struct PlayerSubtitleSettingsView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            SubtitlePreview(style: session.subtitleStyle, portrait: portrait)
+            SubtitlePreview(style: session.subtitleStyle.fitted(to: session.subtitleVideoSize, portraitLayout: portrait),
+                            portrait: portrait)
                 .frame(height: 112).background(Color(white: 0.32))
                 .accessibilityLabel("字幕预览")
         }

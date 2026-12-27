@@ -274,8 +274,8 @@ internal import AetherEngine
     private func syncNativeSubtitleSize(_ engine: AetherEngine) {
         guard let player = engine.currentAVPlayer, let item = player.currentItem else { return }
         let style = configuration.subtitleStyle
-        let inPiP = engine.pictureInPictureActive && !player.isExternalPlaybackActive
-        let size = inPiP ? style.pictureInPictureSize : style.size
+        let inline = !engine.pictureInPictureActive && !player.isExternalPlaybackActive && !surface.bounds.isEmpty
+        let size = inline ? style.fitted(to: subtitleVideoSize, portraitLayout: surface.bounds.height > surface.bounds.width).size : style.size
         guard styledSubtitleItem !== item || appliedSubtitleSize != size,
               let rule = AVTextStyleRule(textMarkupAttributes: [
                   kCMTextMarkupAttribute_RelativeFontSize as String: size / 22 * 100
@@ -338,6 +338,13 @@ internal import AetherEngine
         }
     }
 
+    var subtitleVideoSize: CGSize {
+        guard let engine else { return .zero }
+        if let display = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize,
+           display.width > 0, display.height > 0 { return display }
+        return CGSize(width: CGFloat(engine.sourceVideoWidth), height: CGFloat(engine.sourceVideoHeight))
+    }
+
     func refreshSubtitles(at mediaTime: Double) {
         guard let engine else { return }
         syncSubtitleOutput(engine)
@@ -369,9 +376,8 @@ internal import AetherEngine
             subtitleCanvas = canvas
         }
         let coded = CGSize(width: CGFloat(engine.sourceVideoWidth), height: CGFloat(engine.sourceVideoHeight))
-        let display = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize ?? coded
         subtitleCanvas?.update(timeline.frame(at: time - delay), style: style,
-                               coded: coded, display: display, fills: configuration.fillsScreen)
+                               coded: coded, display: subtitleVideoSize, fills: configuration.fillsScreen)
     }
 
     func installSubtitle(_ data: Data, key: String, name: String, language: String, format: String) async throws -> String {
