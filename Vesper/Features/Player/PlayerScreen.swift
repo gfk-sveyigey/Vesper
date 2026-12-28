@@ -585,7 +585,8 @@ struct PlayerScreen: View {
     }
 
     private func bottomControls(landscape: Bool, availableWidth: CGFloat, bottomInset: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: bottomControlSpacing) {
+        // The timeline owns both gaps so a drag can start just outside the glass.
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     if let subtitle = session.playbackSubtitle, !subtitle.isEmpty {
@@ -618,12 +619,14 @@ struct PlayerScreen: View {
             GeometryReader { geometry in
                 progressRowContent
                     .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
                     .background {
                         Color.clear
                             .glassEffect(controlGlass, in: Capsule())
                             .allowsHitTesting(false)
                     }
+                    .padding(.vertical, bottomControlSpacing)
                     .contentShape(Rectangle())
                     .gesture(PlayerTimelinePress { phase, x in
                         switch phase {
@@ -651,7 +654,7 @@ struct PlayerScreen: View {
                 revealControls()
             }
         }
-        .frame(height: 44)
+        .frame(height: 44 + 2 * bottomControlSpacing)
     }
 
     private var progressRowContent: some View {
@@ -892,8 +895,8 @@ struct PlayerScreen: View {
     }
 
     private func requestPanel(_ selected: PlayerPanel) {
-        // Start the style sheet alongside the menu dismissal, not at its completion.
-        if selected == .subtitles {
+        // Present both subtitle sheets alongside the menu dismissal.
+        if selected == .subtitles || selected == .subtitleSearch {
             pendingPanel = nil
             panel = selected
             return

@@ -664,7 +664,7 @@ struct SubtitleSearchView: View {
         }
     }
 
-    var body: some View {
+    private var resultList: some View {
         let rows = files ?? results
         let selection = files == nil ? $filters : $fileFilters
         let filter = selection.wrappedValue
@@ -703,26 +703,42 @@ struct SubtitleSearchView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .scrollContentBackground(.hidden)
+        .clipped()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
             if files == nil { searchBar }
             else {
                 Button("返回搜索结果", systemImage: "chevron.left") {
                     files = nil; archive = nil; message = nil; fileFilters = SubtitleFilters()
                 }.disabled(busy).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal)
             }
+            resultList
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("搜索字幕")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .accessibilityAction(.escape) { close() }
         .task { await resolve() }
         .onDisappear { cancelWork() }
     }
 
-    private func resolve() async {
-        var metadataTitle: String?
-        providers = SubtitleProvider.ordered(providerOrder).filter { provider in
+    // Keychain reads are synchronous; keep them off the sheet presentation path.
+    @concurrent private nonisolated static func configuredProviders(_ providerOrder: String) async -> [SubtitleProvider] {
+        SubtitleProvider.ordered(providerOrder).filter { provider in
             let enabled = UserDefaults.standard.object(forKey: provider.preference) as? Bool ?? (provider == .open)
             return enabled && !SubtitleKey(provider: provider).read().isEmpty
         }
+    }
+
+    private func resolve() async {
+        async let configured = Self.configuredProviders(providerOrder)
+        var metadataTitle: String?
         var values: [String: String] = [:]
         if let source = session.queueSource, source.kind == .emby {
             if let info = try? await MediaSourceServices.identity.skipIdentity(for: item, source: source) {
@@ -740,7 +756,9 @@ struct SubtitleSearchView: View {
                                                     season: info.season, episode: info.episode)
             }
         }
+        let available = await configured
         guard !Task.isCancelled else { return }
+        providers = available
         let localFile = item.resource?.url.isFileURL == true ? item.resource?.url : nil
         let title = SubtitleLookup.searchTitle(item.title, metadata: metadataTitle, localFile: localFile)
         originalKeyword = SubtitleLookup.keyword(title).trimmingCharacters(in: .whitespacesAndNewlines)

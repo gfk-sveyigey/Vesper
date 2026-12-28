@@ -266,7 +266,11 @@ struct PlayerSubtitleSettingsView: View {
 
     var body: some View {
         GeometryReader { area in
-            settings(pinPreview: area.size.height >= 480 && !typeSize.isAccessibilitySize)
+            let pinPreview = area.size.height >= 480 && !typeSize.isAccessibilitySize
+            VStack(spacing: 0) {
+                if pinPreview { preview.padding(.horizontal, 20).padding(.vertical, 8) }
+                settings(pinPreview: pinPreview).clipped()
+            }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onAppear {
@@ -333,9 +337,6 @@ struct PlayerSubtitleSettingsView: View {
             } footer: {
                 Text("样式适用于 Vesper 绘制的文字字幕。系统渲染的字幕不支持自定义延迟。")
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if pinPreview { preview.padding(.horizontal, 20).padding(.vertical, 8) }
         }
     }
 }

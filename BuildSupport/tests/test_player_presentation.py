@@ -13,7 +13,9 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.navigationTitle("字幕样式")', style)
         self.assertIn('.navigationTitle("字幕设置")', settings.split('struct PlayerSubtitleSettingsView:', 1)[0])
         request = player.split('private func requestPanel(', 1)[1].split('private func requestRotation', 1)[0]
-        self.assertIn('if selected == .subtitles {', request)
+        self.assertIn('if selected == .subtitles || selected == .subtitleSearch {', request)
+        self.assertIn('settings(pinPreview: pinPreview).clipped()', style)
+        self.assertNotIn('.safeAreaInset(edge: .top', style)
         self.assertLess(request.index('panel = selected'), request.index('pendingPanel = selected'))
         self.assertIn('session.setSubtitleSize($0)', settings)
     def test_detail_anchor_and_menu_groups(self):
@@ -56,6 +58,11 @@ class PlayerPresentationTests(unittest.TestCase):
         row = bottom.split('private var progressRow:', 1)[1]
         self.assertRegex(row, r'\.contentShape\(Rectangle\(\)\)\s*\.gesture\(PlayerTimelinePress')
         self.assertIn(".frame(height: 44)", row)
+        self.assertIn('VStack(alignment: .leading, spacing: 0)', bottom)
+        self.assertIn('.frame(height: 44 + 2 * bottomControlSpacing)', row)
+        padding = row.index('.padding(.vertical, bottomControlSpacing)')
+        self.assertLess(row.index('.glassEffect('), padding)
+        self.assertLess(padding, row.index('.contentShape(Rectangle())'))
         self.assertIn('recognizer.allowableMovement = .greatestFiniteMagnitude', source)
         self.assertNotIn('Text(timeLabel(scrubTime))', bottom)
         progress_content = bottom.split('private var progressRowContent:', 1)[1].split('private var progressBar:', 1)[0]

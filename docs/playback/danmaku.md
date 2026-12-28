@@ -1,4 +1,8 @@
-# 本地弹幕
+# 弹幕：导入、搜索与显示
+
+[文档索引](../index.md) · [解析和布局](../../Vesper/Features/Player/DanmakuDocument.swift) · [网络接口](../../Vesper/Features/Player/DanmakuAPI.swift)
+
+## 本地 XML
 
 播放界面 → 进度条上方最右侧的多功能按钮 → 导入本地弹幕文件，选择 Bilibili XML。
 
@@ -9,7 +13,7 @@
 - App Canvas 使用播放器时间绘制，不依赖 Aether 的具体播放路径。轨道满时丢弃新弹幕，避免重叠。
 - 画中画不显示弹幕；未修改引擎依赖或系统画中画渲染。
 
-Linux 可运行 `BuildSupport/tests/test_danmaku.py` 验证 XML 解析及大小限制。
+在仓库根目录执行 `python3 -m unittest discover -s BuildSupport/tests -p test_danmaku.py`。涉及 Swift 编译的用例需要 `swiftc`。
 显示、拖动进度、切换视频及文件选择器仍需 iOS 编译与真机验证。
 
 ## 自定义弹幕 API
@@ -31,7 +35,7 @@ JSON 的 `p` 为 `时间,模式,十进制颜色,用户`，不同于 Bilibili XML
 仍受 16 MB / 50000 条限制，HTTP 错误和无效数据明确提示；退出搜索页取消请求。
 API 地址保存在本机 UserDefaults；路径中的令牌不展示在列表中，不写入播放日志。
 
-已人工验证顺影服务的搜索、作品详情和弹幕响应。没有使用自动匹配接口，避免跨来源/季集误配。
+接口示例不代表服务当前可用。应用不使用自动匹配接口，避免跨来源或季集误配。
 
 ## 常用显示设置
 
