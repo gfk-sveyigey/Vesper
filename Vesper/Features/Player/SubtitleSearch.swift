@@ -669,7 +669,7 @@ struct SubtitleSearchView: View {
         let selection = files == nil ? $filters : $fileFilters
         let filter = selection.wrappedValue
         let visible = filter.active ? rows.filter(filter.matches) : rows
-        List {
+        return List {
             status
             if !rows.isEmpty {
                 Section {
