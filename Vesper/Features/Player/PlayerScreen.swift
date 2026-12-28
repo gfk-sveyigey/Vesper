@@ -27,7 +27,7 @@ private struct PlayerTimelinePress: UIGestureRecognizerRepresentable {
 }
 
 private enum PlayerPanel: String, Identifiable {
-    case queue, sleepTimer, gestures, danmaku, danmakuSearch, subtitles, subtitleSearch, synopsis, details, more
+    case queue, customSleepTimer, gestures, danmaku, danmakuSearch, subtitles, subtitleSearch, synopsis, details, more
     var id: String { rawValue }
 }
 
@@ -451,7 +451,7 @@ struct PlayerScreen: View {
                     .accessibilityHidden(true)
                 }
                 .environment(\.settingsIntroCardsHidden, true)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(selected == .customSleepTimer ? [.height(300)] : [.medium, .large])
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(.dark)
                 .onAppear {
@@ -770,8 +770,8 @@ struct PlayerScreen: View {
                     .glassEffectTransition(.matchedGeometry)
                 }
                 playbackOptionButton("播放选项", symbol: "ellipsis") {
-                    if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerAction()]) }
-                    return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerAction()])
+                    if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()]) }
+                    return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()])
                 }
                 .transaction { transaction in transaction.animation = nil }
                 .glassEffect(controlGlass.interactive(), in: Circle())
@@ -792,16 +792,48 @@ struct PlayerScreen: View {
         })
     }
 
-    private func sleepTimerAction() -> UIAction {
-        let action = menuAction(VesperLocalization.string("睡眠定时器"), symbol: "moon.zzz") {
-            requestPanel(.sleepTimer)
+    private func sleepTimerMenu() -> UIMenu {
+        let timer = session.sleepTimer
+        let presets = [15, 30, 45, 60]
+        let selectedMinutes: Int?
+        let subtitle: String?
+        switch timer {
+        case .off:
+            selectedMinutes = nil
+            subtitle = nil
+        case .endOfVideo:
+            selectedMinutes = nil
+            subtitle = VesperLocalization.string("当前视频结束后")
+        case let .countdown(minutes, _):
+            selectedMinutes = minutes
+            let remaining = mediaTimeLabel((timer.remainingSeconds ?? 0).rounded(.up))
+            subtitle = String(format: VesperLocalization.string("剩余 %@"), remaining)
         }
-        if let seconds = session.sleepTimer.remainingSeconds {
-            action.subtitle = mediaTimeLabel(seconds.rounded(.up))
-        } else if session.sleepTimer == .endOfVideo {
-            action.subtitle = VesperLocalization.string("当前视频结束后")
+
+        var actions: [UIMenuElement] = []
+        if timer != .off {
+            actions.append(menuAction(VesperLocalization.string("取消定时"), symbol: "xmark.circle") {
+                session.cancelSleepTimer()
+            })
         }
-        return action
+        actions.append(menuAction(VesperLocalization.string("当前视频结束后"), selected: timer == .endOfVideo) {
+            session.stopAtEndOfVideo()
+        })
+        actions.append(UIMenu(options: .displayInline, children: presets.map { minutes in
+            menuAction(sleepTimerMinutesLabel(minutes), selected: selectedMinutes == minutes) {
+                session.startSleepTimer(minutes: minutes)
+            }
+        }))
+        let custom = menuAction(VesperLocalization.string("自定义时长…"),
+                                selected: selectedMinutes.map { !presets.contains($0) } ?? false) {
+            requestPanel(.customSleepTimer)
+        }
+        if let selectedMinutes, !presets.contains(selectedMinutes) {
+            custom.subtitle = sleepTimerMinutesLabel(selectedMinutes)
+        }
+        actions.append(UIMenu(options: .displayInline, children: [custom]))
+        return UIMenu(title: VesperLocalization.string("睡眠定时器"), subtitle: subtitle,
+                      image: UIImage(systemName: "moon.zzz"), identifier: nil, options: [], children: actions)
     }
 
     private func danmakuMenu() -> UIMenu {
@@ -1110,7 +1142,7 @@ struct PlayerScreen: View {
                             NavigationLink("播放手势") { PlayerGestureSettingsView() }
                         }
                     }.contentMargins(.top, 0, for: .scrollContent).navigationTitle("更多设置")
-                case .sleepTimer: PlayerSleepTimerView(session: session) { panel = nil }
+                case .customSleepTimer: PlayerCustomSleepTimerView(session: session) { panel = nil }
                 case .gestures: PlayerGestureSettingsView()
                 case .danmaku: PlayerDanmakuSettingsView(document: session.danmaku)
                 case .danmakuSearch:
@@ -1637,91 +1669,34 @@ private struct PlayerEpisodePreviewCard: View {
     }
 }
 
-private struct PlayerSleepTimerView: View {
+private func sleepTimerMinutesLabel(_ minutes: Int) -> String {
+    String(format: VesperLocalization.string("%d 分钟"), minutes)
+}
+
+private struct PlayerCustomSleepTimerView: View {
     @ObservedObject var session: PlaybackSession
     let close: () -> Void
     @State private var customMinutes = 30
-    private let presets = [15, 30, 45, 60]
-
-    private var selectedMinutes: Int? {
-        if case let .countdown(minutes, _) = session.sleepTimer { return minutes }
-        return nil
-    }
 
     var body: some View {
-        List {
-            if session.sleepTimer != .off {
-                Section {
-                    if case .countdown = session.sleepTimer {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            LabeledContent("剩余时间") {
-                                Text(verbatim: mediaTimeLabel((session.sleepTimer.remainingSeconds ?? 0).rounded(.up)))
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                    Button("关闭定时器") {
-                        session.cancelSleepTimer()
-                        close()
-                    }
-                }
+        Picker("自定义时长", selection: $customMinutes) {
+            ForEach(PlaybackSession.SleepTimer.minuteRange, id: \.self) { minutes in
+                Text(verbatim: sleepTimerMinutesLabel(minutes)).tag(minutes)
             }
-            Section {
-                ForEach(presets, id: \.self) { minutes in
-                    Button { start(minutes) } label: {
-                        option(minutesLabel(minutes), selected: selectedMinutes == minutes)
-                    }
-                }
-                Button {
-                    session.stopAtEndOfVideo()
+        }
+        .pickerStyle(.wheel)
+        .navigationTitle("自定义时长")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("开始计时") {
+                    session.startSleepTimer(minutes: customMinutes)
                     close()
-                } label: {
-                    option(VesperLocalization.string("当前视频结束后"), selected: session.sleepTimer == .endOfVideo)
                 }
-                NavigationLink {
-                    VStack {
-                        Picker("自定义时长", selection: $customMinutes) {
-                            ForEach(PlaybackSession.SleepTimer.minuteRange, id: \.self) { minutes in
-                                Text(verbatim: minutesLabel(minutes)).tag(minutes)
-                            }
-                        }
-                        .pickerStyle(.wheel)
-                        Button("开始计时") { start(customMinutes) }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .navigationTitle("自定义时长")
-                } label: {
-                    if let minutes = selectedMinutes, !presets.contains(minutes) {
-                        LabeledContent("自定义时长", value: minutesLabel(minutes))
-                    } else {
-                        Text("自定义时长")
-                    }
-                }
-            } footer: {
-                Text("倒计时不会因暂停或切换视频而中断。选择当前视频结束后停止，将不再自动跳过片尾或播放下一集。")
             }
         }
-        .navigationTitle("睡眠定时器")
-        .onAppear { customMinutes = selectedMinutes ?? 30 }
-    }
-
-    private func option(_ title: String, selected: Bool) -> some View {
-        HStack {
-            Text(verbatim: title).foregroundStyle(.primary)
-            Spacer()
-            if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+        .onAppear {
+            if case let .countdown(minutes, _) = session.sleepTimer { customMinutes = minutes }
         }
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func minutesLabel(_ minutes: Int) -> String {
-        String(format: VesperLocalization.string("%d 分钟"), minutes)
-    }
-
-    private func start(_ minutes: Int) {
-        session.startSleepTimer(minutes: minutes)
-        close()
     }
 }
 

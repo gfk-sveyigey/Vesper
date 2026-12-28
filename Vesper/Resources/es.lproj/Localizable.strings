@@ -1239,13 +1239,13 @@
 "长按默认倍速" = "Velocidad al mantener pulsado";
 "长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Mantén pulsado el vídeo y desliza hacia arriba para acelerar o hacia abajo para ir más despacio. Suelta para volver a la velocidad original.";
 "睡眠定时器" = "Temporizador de apagado";
-"剩余时间" = "Tiempo restante";
-"关闭定时器" = "Desactivar temporizador";
+"剩余 %@" = "Tiempo restante: %@";
+"取消定时" = "Cancelar temporizador";
 "当前视频结束后" = "Al finalizar el vídeo actual";
 "自定义时长" = "Duración personalizada";
 "开始计时" = "Iniciar temporizador";
 "%d 分钟" = "%d min";
-"倒计时不会因暂停或切换视频而中断。选择当前视频结束后停止，将不再自动跳过片尾或播放下一集。" = "La cuenta atrás continúa al pausar o cambiar de vídeo. Si eliges detener la reproducción al final del vídeo, no se omitirán los créditos ni se reproducirá automáticamente el siguiente episodio.";
+"自定义时长…" = "Duración personalizada…";
 "导入本地字幕" = "Importar subtítulos locales";
 "字幕已导入" = "Subtítulos importados";
 "移除当前外挂字幕" = "Quitar los subtítulos externos actuales";

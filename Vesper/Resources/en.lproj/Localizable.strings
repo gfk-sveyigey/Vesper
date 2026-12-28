@@ -1239,13 +1239,13 @@
 "长按默认倍速" = "Default Hold Speed";
 "长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Touch and hold the video to change speed. Slide up to speed up or down to slow down. Release to return to the original speed.";
 "睡眠定时器" = "Sleep Timer";
-"剩余时间" = "Time Remaining";
-"关闭定时器" = "Turn Off Timer";
+"剩余 %@" = "%@ remaining";
+"取消定时" = "Cancel Timer";
 "当前视频结束后" = "End of Current Video";
 "自定义时长" = "Custom Duration";
 "开始计时" = "Start Timer";
 "%d 分钟" = "%d min";
-"倒计时不会因暂停或切换视频而中断。选择当前视频结束后停止，将不再自动跳过片尾或播放下一集。" = "The countdown continues when you pause or switch videos. Stopping at the end of this video disables automatic credit skipping and autoplay of the next episode.";
+"自定义时长…" = "Custom Duration…";
 "导入本地字幕" = "Import Local Subtitles";
 "字幕已导入" = "Subtitles Imported";
 "移除当前外挂字幕" = "Remove Current Imported Subtitles";

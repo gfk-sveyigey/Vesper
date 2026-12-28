@@ -138,8 +138,22 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.glassEffectID("player-options-origin", in: playbackOptionsGlass)', options)
         self.assertIn('.glassEffectID(expanded ? "player-options-menu" : "player-options-origin", in: playbackOptionsGlass)', options)
         self.assertEqual(options.count('.glassEffectTransition(.matchedGeometry)'), 2)
-        self.assertIn('if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerAction()]) }', options)
-        self.assertIn('return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerAction()])', options)
+        self.assertIn('if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()]) }', options)
+        self.assertIn('return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()])', options)
+
+    def test_sleep_timer_menu_only_presents_custom_duration(self):
+        screen = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        menu = screen.split('private func sleepTimerMenu()', 1)[1].split('private func danmakuMenu()', 1)[0]
+        self.assertIn('let presets = [15, 30, 45, 60]', menu)
+        self.assertIn('timer.remainingSeconds', menu)
+        self.assertIn('selected: selectedMinutes == minutes', menu)
+        self.assertIn('session.stopAtEndOfVideo()', menu)
+        self.assertIn('session.cancelSleepTimer()', menu)
+        self.assertIn('session.startSleepTimer(minutes: minutes)', menu)
+        self.assertEqual(menu.count('requestPanel('), 1)
+        self.assertIn('requestPanel(.customSleepTimer)', menu)
+        self.assertIn('selected == .customSleepTimer ? [.height(300)]', screen)
+        self.assertIn('session.startSleepTimer(minutes: customMinutes)', screen)
 
     def test_sleep_timer_is_session_owned_and_cancelled_on_stop(self):
         source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()

@@ -1239,13 +1239,13 @@
 "长按默认倍速" = "Starttempo beim Gedrückthalten";
 "长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Halte das Video gedrückt. Streiche nach oben, um es schneller abzuspielen, oder nach unten, um es langsamer abzuspielen. Lass los, um zum ursprünglichen Tempo zurückzukehren.";
 "睡眠定时器" = "Schlaftimer";
-"剩余时间" = "Verbleibende Zeit";
-"关闭定时器" = "Timer ausschalten";
+"剩余 %@" = "Noch %@";
+"取消定时" = "Timer abbrechen";
 "当前视频结束后" = "Am Ende des aktuellen Videos";
 "自定义时长" = "Eigene Dauer";
 "开始计时" = "Timer starten";
 "%d 分钟" = "%d Min.";
-"倒计时不会因暂停或切换视频而中断。选择当前视频结束后停止，将不再自动跳过片尾或播放下一集。" = "Der Countdown läuft bei Pausen und beim Videowechsel weiter. Beim Stopp am Videoende wird der Abspann nicht übersprungen und die nächste Folge nicht automatisch gestartet.";
+"自定义时长…" = "Eigene Dauer…";
 "导入本地字幕" = "Lokale Untertitel importieren";
 "字幕已导入" = "Untertitel importiert";
 "移除当前外挂字幕" = "Aktuelle externe Untertitel entfernen";
