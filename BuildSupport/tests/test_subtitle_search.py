@@ -13,7 +13,12 @@ class SubtitleSearchTests(unittest.TestCase):
         view = source[source.index('struct SubtitleSearchView:'):]
         self.assertEqual(view.count('TextField('), 1)
         self.assertIn('Button("搜索", systemImage: "magnifyingglass")', view)
-        self.assertNotIn('Picker(', view)
+        self.assertNotIn('Picker(', view.split('private var failureList:', 1)[0])
+        self.assertIn('SubtitleFilterMenu(rows: rows', view)
+        self.assertIn('rows.filter(filter.matches)', view)
+        self.assertIn('Button("停止搜索", systemImage: "stop.circle") { cancelWork() }', view)
+        self.assertIn('if isSearching { cancelWork() }', view)
+        self.assertIn('DisclosureGroup(isExpanded: $showFailures)', view)
         self.assertIn('.toolbar(.hidden, for: .navigationBar)', view)
         self.assertNotIn('LabeledContent(', view)
         self.assertIn('query == originalKeyword ? ids : SubtitleLookup.filenameIDs(query)', view)
@@ -95,7 +100,8 @@ precondition(SubtitleTimeline().frame(at: 0).text.isEmpty)
         self.assertIn('Vesper/Features/Player/SubtitleSearch.swift', project)
         for strings in (ROOT / 'Vesper/Resources').glob('*.lproj/Localizable.strings'):
             text = strings.read_text()
-            for key in ('选择字幕语言', '字幕源搜索顺序', '搜索字幕', '片名或番号', '全部语言', '返回搜索结果', '请检查 API Key', '获取 API Key',
+            for key in ('停止搜索', '清除搜索', '清除筛选', '筛选', '全部', '字幕源搜索失败', '字幕格式', '字幕来源', '没有符合筛选条件的字幕',
+                        '选择字幕语言', '字幕源搜索顺序', '搜索字幕', '片名或番号', '全部语言', '返回搜索结果', '请检查 API Key', '获取 API Key',
                         '在线字幕源', '管理在线字幕源。字幕样式与同步可在播放界面调整。', '请在字幕设置中启用字幕源并保存 API Key。',
                         '已达到请求或下载上限', '无法获取字幕，请重试。', '未找到可用字幕'):
                 self.assertEqual(text.count(f'"{key}" ='), 1, strings)
@@ -130,6 +136,12 @@ let pack = OnlineSubtitle(title: "Series", language: "ja", source: .subsource(4)
 let file = OnlineSubtitle(title: "Episode.srt", language: pack.language, source: .entry(pack.id, 2, pack.provider))
 precondition(pack.format == "ZIP" && file.format == "SRT" && file.website == "SubSource")
 precondition(file.id == "ss:4#2")
+precondition(OnlineSubtitle.languageID(" English ") == "en")
+precondition(OnlineSubtitle.languageID("chinese-simplified") == files[0].languageID)
+precondition(OnlineSubtitle.languageID("zh_TW") != files[0].languageID)
+let filters = SubtitleFilters(language: "ja", website: "SubSource", format: "SRT")
+precondition([pack, file, files[0]].filter(filters.matches).map(\.id) == [file.id])
+precondition(!SubtitleFilters().active && SubtitleFilters().matches(rows[0]))
 precondition(OnlineSubtitle(title: "Episode.ass", language: "en", source: .entry(pack.id, 3, pack.provider)).format == "ASS")
 precondition(!Lookup.allowed(URL(string: "https://opensubtitles.com.evil.test/x")!, cat: false))
 let json = #"{"data":[{"attributes":{"language":"en","files":[{"file_id":7,"file_name":"sample"}]}}],"total_pages":1}"#

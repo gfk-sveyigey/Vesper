@@ -42,6 +42,18 @@ struct OnlineSubtitle: Identifiable, Sendable {
         case .page, .file: nil
         }
     }
+    var languageID: String { Self.languageID(language) }
+    static func languageID(_ code: String) -> String {
+        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        let key = SubtitleQuery.languageNames.first { $0.value == normalized }?.key.lowercased() ?? normalized
+        switch key {
+        case "zh-cn", "zh-hans": return "zh-Hans"
+        case "zh-tw", "zh-hant": return "zh-Hant"
+        case "br-pt", "pt-br": return "pt-BR"
+        default: return key
+        }
+    }
     var website: String { provider?.rawValue ?? "Subtitle Cat" }
     var format: String? {
         switch source {
@@ -215,6 +227,19 @@ struct SubtitleQuery: Sendable {
             params["season"] = season
         }
         return params
+    }
+}
+
+struct SubtitleFilters {
+    var language = ""
+    var website = ""
+    var format = ""
+    var active: Bool { !language.isEmpty || !website.isEmpty || !format.isEmpty }
+
+    func matches(_ row: OnlineSubtitle) -> Bool {
+        (language.isEmpty || language == row.languageID) &&
+        (website.isEmpty || website == row.website) &&
+        (format.isEmpty || format == row.format)
     }
 }
 
@@ -461,6 +486,7 @@ struct SubtitleKey {
 }
 
 private struct SubtitleResultRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let result: OnlineSubtitle
     let language: String
 
@@ -495,7 +521,7 @@ private struct SubtitleResultRow: View {
                     }
                 }
                 Text(verbatim: result.title).font(.subheadline).foregroundStyle(.secondary)
-                    .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle).multilineTextAlignment(.leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             switch result.source {
@@ -508,6 +534,41 @@ private struct SubtitleResultRow: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct SubtitleFilterMenu: View {
+    let rows: [OnlineSubtitle]
+    @Binding var selection: SubtitleFilters
+    let languageName: (String) -> String
+
+    private struct Option: Identifiable {
+        let id: String
+        let name: String
+    }
+
+    private func choices(_ title: LocalizedStringKey, _ values: [String], selection: Binding<String>,
+                         label: (String) -> String = { $0 }) -> some View {
+        let options = Set(values).filter { !$0.isEmpty }.map { Option(id: $0, name: label($0)) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return Menu(title) {
+            Picker(title, selection: selection) {
+                Text("全部").tag("")
+                ForEach(options) { option in Text(verbatim: option.name).tag(option.id) }
+            }.pickerStyle(.inline)
+        }.disabled(options.isEmpty)
+    }
+
+    var body: some View {
+        Menu {
+            choices("语言", rows.map(\.languageID), selection: $selection.language, label: languageName)
+            choices("字幕来源", rows.map(\.website), selection: $selection.website)
+            choices("字幕格式", rows.compactMap(\.format), selection: $selection.format)
+            if selection.active { Button("清除筛选") { selection = SubtitleFilters() } }
+        } label: {
+            Label("筛选", systemImage: selection.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .frame(minHeight: 44)
+        }
     }
 }
 
@@ -524,6 +585,7 @@ struct SubtitleSearchView: View {
     @State private var providers: [SubtitleProvider] = []
     @State private var errors: [SubtitleProvider: String] = [:]
     @AppStorage(SubtitleProvider.orderKey) private var providerOrder = ""
+    @State private var isSearching = false
     @State private var searching: SubtitleProvider?
     @State private var archive: Data?
     @State private var results: [OnlineSubtitle] = []
@@ -531,51 +593,127 @@ struct SubtitleSearchView: View {
     @State private var message: String?
     @State private var work: Task<Void, Never>?
 
+    @State private var filters = SubtitleFilters()
+    @State private var fileFilters = SubtitleFilters()
+    @State private var showFailures = false
+    @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private var busy: Bool { work != nil || resolving }
     private var query: String { keyword.trimmingCharacters(in: .whitespacesAndNewlines) }
     private func languageName(_ code: String) -> String {
-        let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return "" }
-        let normalized = value.lowercased().replacingOccurrences(of: "_", with: "-")
-        let identifier = SubtitleQuery.languageNames.first { $0.value == normalized }?.key
-            ?? ["zh-cn":"zh-Hans", "zh-tw":"zh-Hant", "br-pt":"pt-BR"][normalized] ?? normalized
-        return locale.localizedString(forIdentifier: identifier) ?? value
+        let identifier = OnlineSubtitle.languageID(code)
+        guard !identifier.isEmpty else { return "" }
+        return locale.localizedString(forIdentifier: identifier) ?? code
+    }
+
+    private var searchBar: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("片名或番号", text: Binding(get: { keyword }, set: { value in
+                    guard value != keyword else { return }
+                    cancelWork()
+                    reset()
+                    keyword = value
+                }))
+                .autocorrectionDisabled().submitLabel(.search).focused($focused)
+                .onSubmit { search() }
+                if !keyword.isEmpty {
+                    Button("清除搜索", systemImage: "xmark.circle.fill") {
+                        cancelWork(); reset(); keyword = ""; focused = true
+                    }
+                    .labelStyle(.iconOnly).foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+                }
+            }
+            .disabled(work != nil && !isSearching)
+            .padding(.leading, 12).frame(minHeight: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            if isSearching {
+                Button("停止搜索", systemImage: "stop.circle") { cancelWork() }
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            } else {
+                Button("搜索", systemImage: "magnifyingglass") { search() }
+                    .labelStyle(.titleOnly).frame(minWidth: 44, minHeight: 44)
+                    .disabled(busy || query.isEmpty)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var failureList: some View {
+        ForEach(providers, id: \.self) { provider in
+            if let error = errors[provider] {
+                Text(verbatim: provider.rawValue + ": " + VesperLocalization.string(error)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        if let searching { ProgressView { Text(verbatim: searching.rawValue) } }
+        else if isSearching { ProgressView("正在搜索") }
+        else if busy { ProgressView() }
+        if let message { Text(verbatim: VesperLocalization.string(message)).foregroundStyle(.secondary) }
+        if files == nil, results.isEmpty, !busy {
+            if !errors.isEmpty { failureList }
+            if !errors.isEmpty || (message != nil && message != "未找到可用字幕") {
+                Button("重试") { search() }
+            }
+        }
     }
 
     var body: some View {
+        let rows = files ?? results
+        let selection = files == nil ? $filters : $fileFilters
+        let filter = selection.wrappedValue
+        let visible = filter.active ? rows.filter(filter.matches) : rows
         List {
-            if files == nil {
-                HStack(spacing: 12) {
-                    TextField("片名或番号", text: $keyword)
-                        .autocorrectionDisabled().submitLabel(.search)
-                        .onSubmit { search() }.disabled(busy)
-                    Button("搜索", systemImage: "magnifyingglass") { search() }
-                        .buttonStyle(.borderless).fixedSize()
-                        .disabled(busy || query.isEmpty)
+            status
+            if !rows.isEmpty {
+                Section {
+                    if visible.isEmpty {
+                        Text("没有符合筛选条件的字幕").foregroundStyle(.secondary)
+                        Button("清除筛选") { selection.wrappedValue = SubtitleFilters() }
+                    }
+                    ForEach(visible) { result in
+                        Button { choose(result) } label: {
+                            SubtitleResultRow(result: result, language: languageName(result.language))
+                        }.buttonStyle(.plain).disabled(busy && !isSearching)
+                    }
+                } header: {
+                    HStack {
+                        Text("搜索结果")
+                        Text(verbatim: String(visible.count)).monospacedDigit()
+                        Spacer()
+                        SubtitleFilterMenu(rows: rows, selection: selection, languageName: languageName)
+                    }.textCase(nil)
                 }
-            } else {
-                Button("返回搜索结果", systemImage: "chevron.left") { files = nil; archive = nil; message = nil }.disabled(busy)
             }
-            if let searching { ProgressView { Text(verbatim: searching.rawValue) } }
-            else if busy { ProgressView() }
-            ForEach(providers, id: \.self) { provider in
-                if let error = errors[provider], files == nil {
-                    Text(verbatim: provider.rawValue + ": " + VesperLocalization.string(error)).foregroundStyle(.secondary)
+            if files == nil, !results.isEmpty, !errors.isEmpty {
+                DisclosureGroup(isExpanded: $showFailures) {
+                    failureList
+                } label: {
+                    HStack {
+                        Text("字幕源搜索失败")
+                        Text(verbatim: String(errors.count)).monospacedDigit()
+                    }.foregroundStyle(.secondary)
                 }
             }
-            if let message { Text(verbatim: VesperLocalization.string(message)).foregroundStyle(.secondary) }
-            Section {
-                ForEach(files ?? results) { result in
-                    Button { choose(result) } label: {
-                        SubtitleResultRow(result: result, language: languageName(result.language))
-                    }.buttonStyle(.plain).disabled(busy && searching == nil)
-                }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if files == nil { searchBar }
+            else {
+                Button("返回搜索结果", systemImage: "chevron.left") {
+                    files = nil; archive = nil; message = nil; fileFilters = SubtitleFilters()
+                }.disabled(busy).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .accessibilityAction(.escape) { close() }
         .task { await resolve() }
-        .onChange(of: keyword) { _, _ in reset() }
         .onDisappear { cancelWork() }
     }
 
@@ -605,29 +743,32 @@ struct SubtitleSearchView: View {
         guard !Task.isCancelled else { return }
         let localFile = item.resource?.url.isFileURL == true ? item.resource?.url : nil
         let title = SubtitleLookup.searchTitle(item.title, metadata: metadataTitle, localFile: localFile)
-        keyword = SubtitleLookup.keyword(title)
+        originalKeyword = SubtitleLookup.keyword(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        if keyword.isEmpty && !focused { keyword = originalKeyword }
         ids = values.isEmpty ? SubtitleLookup.filenameIDs(item.title) : values
         if ids.isEmpty, let localFile { ids = SubtitleLookup.filenameIDs(localFile.lastPathComponent) }
-        originalKeyword = query
         resolving = false
     }
 
     private func reset() {
         results = []; files = nil; archive = nil; message = nil
         errors = [:]
+        filters = SubtitleFilters(); fileFilters = SubtitleFilters(); showFailures = false
     }
 
     private func cancelWork() {
         work?.cancel()
         work = nil
         searching = nil
+        isSearching = false
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         message = nil
         work = Task { @MainActor in
-            defer { if !Task.isCancelled { work = nil; searching = nil } }
+            defer { if !Task.isCancelled { work = nil; searching = nil; isSearching = false } }
+            guard !Task.isCancelled else { return }
             do { try await operation() }
             catch {
                 guard !Task.isCancelled else { return }
@@ -641,12 +782,16 @@ struct SubtitleSearchView: View {
     }
 
     private func search() {
+        let query = self.query
         guard !busy, !query.isEmpty else { return }
+        focused = false
+        isSearching = true
         let searchIDs = query == originalKeyword ? ids : SubtitleLookup.filenameIDs(query)
         reset()
         perform {
             if searchIDs.isEmpty || providers.isEmpty {
                 let data = try await SubtitleService.request(SubtitleService.cat, query: ["search": query])
+                try Task.checkCancellation()
                 results = try SubtitleLookup.catLinks(String(decoding: data, as: UTF8.self), page: SubtitleService.cat)
             } else {
                 let lookup = SubtitleQuery(ids: searchIDs, title: query, language: "")
@@ -665,10 +810,11 @@ struct SubtitleSearchView: View {
     }
 
     private func choose(_ result: OnlineSubtitle) {
-        if searching != nil { cancelWork() }
+        if isSearching { cancelWork() }
         perform {
             if case .page(let url) = result.source {
                 let data = try await SubtitleService.request(url)
+                try Task.checkCancellation()
                 let links = try SubtitleLookup.catLinks(String(decoding: data, as: UTF8.self), page: url, title: result.title)
                 files = links.sorted { languageName($0.language).localizedStandardCompare(languageName($1.language)) == .orderedAscending }
                 if links.isEmpty { message = "未找到可用字幕" }

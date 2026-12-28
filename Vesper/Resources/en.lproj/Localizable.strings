@@ -1216,3 +1216,19 @@
 
 "耳机空间音效" = "Headphone Spatial Audio";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Converts multichannel audio to spatial headphone stereo. Mono and stereo are unchanged. The effect depends on the playback path used by the engine.";
+"文字" = "Text";
+"文字效果" = "Text Effects";
+"时间同步" = "Timing";
+"输入秒数（-60 至 60）" = "Enter seconds from −60 to 60.";
+"恢复默认样式" = "Reset Subtitle Style";
+"每一次出发，" = "Every journey";
+"都能遇见新风景。" = "brings a new view.";
+"全部" = "All";
+"字幕来源" = "Source";
+"字幕格式" = "Format";
+"筛选" = "Filter";
+"清除筛选" = "Clear Filters";
+"清除搜索" = "Clear Search";
+"停止搜索" = "Stop Search";
+"字幕源搜索失败" = "Failed Sources";
+"没有符合筛选条件的字幕" = "No subtitles match these filters.";

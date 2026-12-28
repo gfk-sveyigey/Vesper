@@ -1216,3 +1216,19 @@
 
 "耳机空间音效" = "Audio spatial pour casque";
 "将多声道音频处理为空间感耳机立体声；单声道和立体声保持不变，效果取决于当前播放引擎路径。" = "Convertit le son multicanal en stéréo spatiale pour casque. Le mono et la stéréo restent inchangés. L’effet dépend du chemin de lecture utilisé par le moteur.";
+"文字" = "Texte";
+"文字效果" = "Effets de texte";
+"时间同步" = "Synchronisation";
+"输入秒数（-60 至 60）" = "Saisissez une durée de −60 à 60 secondes.";
+"恢复默认样式" = "Réinitialiser le style";
+"每一次出发，" = "Chaque voyage";
+"都能遇见新风景。" = "ouvre un horizon.";
+"全部" = "Tout";
+"字幕来源" = "Source";
+"字幕格式" = "Format";
+"筛选" = "Filtrer";
+"清除筛选" = "Effacer les filtres";
+"清除搜索" = "Effacer la recherche";
+"停止搜索" = "Arrêter la recherche";
+"字幕源搜索失败" = "Sources en échec";
+"没有符合筛选条件的字幕" = "Aucun sous-titre ne correspond aux filtres.";
