@@ -42,10 +42,10 @@ class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
         seek = session.split('private func performPendingSeek()', 1)[1].split('func didSeekToEpisodeEnd', 1)[0]
         self.assertLess(seek.index('self.isSeeking = false'), seek.index('self.didSeekToEpisodeEnd(next.time)'))
         self.assertLess(seek.index('self.recordPlaybackHistory(finalizing: true)'),
-                        seek.index('self.advanceAfterEpisodeEnd()'))
+                        seek.index('self.advanceAfterPlaybackEnd()'))
         self.assertIn('return position >= duration - 0.5', session)
-        advance = session.split('private func advanceAfterEpisodeEnd()', 1)[1].split('private func endEpisodeHandoff()', 1)[0]
-        self.assertIn('playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)', advance)
+        advance = session.split('private func advanceAfterPlaybackEnd()', 1)[1].split('private func endEpisodeHandoff()', 1)[0]
+        self.assertIn('playNext(nextQueueItem, source: source, automaticAdvance: true)', advance)
 
     def test_next_episode_resume_lookup_overlaps_source_prewarm(self):
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
@@ -82,10 +82,10 @@ class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
     def test_automatic_episode_advance_starts_at_zero_and_skips_intro_afterward(self):
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
         load = session.split('private func load(_ item:', 1)[1].split('func togglePlayback()', 1)[0]
-        self.assertIn('self.effectivePlayed(for: item) || automaticEpisodeAdvance', load)
+        self.assertIn('self.effectivePlayed(for: item) || automaticAdvance', load)
         self.assertIn('startPosition = 0', load)
         skip = session.split('private func applySkipMarkers()', 1)[1].split('private func prepareNextEpisodeIfNeeded()', 1)[0]
-        self.assertIn('playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)', skip)
+        self.assertIn('playNext(nextQueueItem, source: source, automaticAdvance: true)', skip)
 
     def test_core_adopts_prepared_driver_without_reopening_media(self):
         core = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()

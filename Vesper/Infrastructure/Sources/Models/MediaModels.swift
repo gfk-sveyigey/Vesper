@@ -19,6 +19,7 @@ struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     var isContainer = false
     var embyItemID: String? = nil
     var embyItemType: String? = nil
+    var embySeriesID: String? = nil
     var embyMediaSourceID: String? = nil
     var imageURL: URL? = nil
     var fallbackImageURL: URL? = nil

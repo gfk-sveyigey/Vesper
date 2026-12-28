@@ -388,10 +388,11 @@ internal import AetherEngine
                                coded: coded, display: subtitleVideoSize, fills: configuration.fillsScreen)
     }
 
-    func installSubtitle(_ data: Data, key: String, name: String, language: String, format: String) async throws -> String {
+    func installSubtitle(_ data: Data, key: String, name: String, language: String?, format: String) async throws -> String {
         guard let engine else { throw CancellationError() }
         if let existing = downloadedSubtitles[key] {
             let candidate = try await engine.prepareExternalSubtitle(id: existing.id)
+            guard self.engine === engine else { throw CancellationError() }
             return String(try engine.commitExternalSubtitle(candidate).id)
         }
         let ext = ["vtt", "ass", "ssa"].contains(format.lowercased()) ? format.lowercased() : "srt"
@@ -408,6 +409,20 @@ internal import AetherEngine
             try? FileManager.default.removeItem(at: url)
             throw error
         }
+    }
+
+    func isDownloadedSubtitle(_ id: String) -> Bool {
+        downloadedSubtitles.values.contains { String($0.id) == id }
+    }
+
+    func importedSubtitleKey(for id: String) -> String? {
+        downloadedSubtitles.first { $0.key.hasPrefix("local:") && String($0.value.id) == id }?.key
+    }
+
+    func removeImportedSubtitle(key: String) {
+        guard key.hasPrefix("local:"), let file = downloadedSubtitles.removeValue(forKey: key) else { return }
+        engine?.removeExternalSubtitleTrack(id: file.id)
+        try? FileManager.default.removeItem(at: file.url)
     }
 
     private func clearDownloadedSubtitles() {

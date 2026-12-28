@@ -2,7 +2,7 @@ import Foundation
 
 /// Stable, metadata-based matching; version display names and filenames are not reliable quality labels.
 enum EmbyVersionMatcher {
-    struct Format {
+    struct Format: Codable, Sendable {
         var container: String = ""
         var videoCodec: String = ""
         var dynamicRange: String = ""
@@ -28,7 +28,7 @@ enum EmbyVersionMatcher {
         }
     }
 
-    private static func format(_ version: EmbyMediaVersionDetails) -> Format {
+    static func format(_ version: EmbyMediaVersionDetails) -> Format {
         let video = version.streams.first { $0.type == "Video" }
         let audio = version.streams.first { $0.type == "Audio" && $0.isDefault }
             ?? version.streams.first { $0.type == "Audio" }

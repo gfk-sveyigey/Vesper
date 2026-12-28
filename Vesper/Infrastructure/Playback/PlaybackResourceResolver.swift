@@ -62,7 +62,8 @@ struct PlaybackResourceResolver {
         self.playbackServices = playbackServices
     }
 
-    func resolve(_ item: MediaItem, source: MediaSource, position: Double = 0) async throws -> ResolvedPlaybackResource {
+    func resolve(_ item: MediaItem, source: MediaSource, position: Double = 0,
+                 discoverLocalSubtitles: Bool = false) async throws -> ResolvedPlaybackResource {
         guard item.id.sourceID == source.id else { throw PlaybackFailure.missingFile }
         switch source.kind {
         case .local:
@@ -80,7 +81,8 @@ struct PlaybackResourceResolver {
                 if scoped { folder.stopAccessingSecurityScopedResource() }
                 throw PlaybackFailure.missingFile
             }
-            return ResolvedPlaybackResource(url: file, scopedFolder: scoped ? folder : nil)
+            let subtitles = discoverLocalSubtitles ? await LocalSubtitle.discover(beside: file) : []
+            return ResolvedPlaybackResource(url: file, externalSubtitles: subtitles, scopedFolder: scoped ? folder : nil)
         case .photos:
             let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             guard status == .authorized || status == .limited,

@@ -247,6 +247,16 @@ struct MediaDetailView: View {
     }
 
     private var item: MediaItem { metadata?.item ?? series }
+    private var preferenceSeriesID: String? {
+        if series.isEmbySeries { return series.id.localID }
+        guard isEpisode else { return nil }
+        return parentSeries?.id.localID ?? item.embySeriesID ?? metadata?.series?.id.localID ?? series.embySeriesID
+    }
+
+    private var seriesPreferences: SeriesPlaybackPreferences? {
+        SeriesPlaybackPreferences(source: source, seriesID: preferenceSeriesID)
+    }
+
     private var availableVersions: [EmbyMediaVersionDetails] {
         if series.isEmbySeries {
             return versionsEpisodeID == selectedEpisodeID ? episodeVersions : []
@@ -379,6 +389,13 @@ struct MediaDetailView: View {
         )) {
             Button("好", role: .cancel) { actionError = nil }
         } message: { Text(verbatim: actionError ?? "") }
+        .onChange(of: playback.isPresented) { _, presented in
+            guard !presented, let seriesPreferences else { return }
+            if let version = seriesPreferences.choices.version(in: availableVersions) {
+                selectedMediaSourceID = version.id
+            }
+            if let selectedVersion { resetTrackSelection(for: selectedVersion) }
+        }
         .task(id: selectedEpisodeID) {
             guard series.isEmbySeries else { return }
             episodeVersions = []
@@ -392,7 +409,8 @@ struct MediaDetailView: View {
                 guard !Task.isCancelled, selectedEpisodeID == selected.id else { return }
                 episodeVersions = details.mediaVersions
                 versionsEpisodeID = selected.id
-                selectedMediaSourceID = details.mediaVersions.first(where: { $0.id == selected.item.embyMediaSourceID })?.id
+                selectedMediaSourceID = seriesPreferences?.choices.version(in: details.mediaVersions)?.id
+                    ?? details.mediaVersions.first(where: { $0.id == selected.item.embyMediaSourceID })?.id
                     ?? details.mediaVersions.first?.id
                 if let selectedVersion { resetTrackSelection(for: selectedVersion) }
             } catch {
@@ -475,6 +493,7 @@ struct MediaDetailView: View {
 
     private func playCurrentItem() {
         var playable = playableItem
+        if isEpisode { playable.embySeriesID = preferenceSeriesID }
         if hasClearedServerProgress(for: item) { playable.resumePosition = 0 }
         let audio = selectedVersion?.streams.first { $0.type == "Audio" && $0.id == selectedAudioIndex }
         let subtitle = selectedVersion?.streams.first { $0.type == "Subtitle" && $0.id == selectedSubtitleIndex }
@@ -615,6 +634,7 @@ struct MediaDetailView: View {
                 set: { id in
                     guard let version = availableVersions.first(where: { $0.id == id }) else { return }
                     selectedMediaSourceID = version.id
+                    seriesPreferences?.update { $0.format = EmbyVersionMatcher.format(version) }
                     resetTrackSelection(for: version)
                 }
             )) {
@@ -642,6 +662,11 @@ struct MediaDetailView: View {
                 set: { index in
                     if audio { selectedAudioIndex = index }
                     else { selectedSubtitleIndex = index }
+                    seriesPreferences?.update { choices in
+                        let track = tracks.first(where: { $0.id == index }).map { SeriesPlaybackPreferences.Track($0) }
+                        if audio { choices.audio = track }
+                        else { choices.subtitle = track; choices.subtitlesOff = index == nil }
+                    }
                 }
             )) {
                 if !audio { Text("关闭").tag(nil as Int?) }
@@ -1122,8 +1147,11 @@ struct MediaDetailView: View {
             let details = try await info
             try Task.checkCancellation()
             metadata = details
-            selectedMediaSourceID = series.embyMediaSourceID ?? details.mediaVersions.first?.id
-            if let selectedVersion { resetTrackSelection(for: selectedVersion) }
+            if !series.isEmbySeries {
+                selectedMediaSourceID = seriesPreferences?.choices.version(in: details.mediaVersions)?.id
+                    ?? series.embyMediaSourceID ?? details.mediaVersions.first?.id
+                if let selectedVersion { resetTrackSelection(for: selectedVersion) }
+            }
             loadedSeriesID = series.id
         } catch {
             if !Task.isCancelled {
@@ -1145,9 +1173,9 @@ struct MediaDetailView: View {
     }
 
     private func resetTrackSelection(for version: EmbyMediaVersionDetails) {
-        let preferredAudio = EmbyTrackPreferences.selection(version.streams, type: "Audio")
-        selectedAudioIndex = preferredAudio ?? version.streams.first(where: { $0.type == "Audio" })?.id
-        selectedSubtitleIndex = EmbyTrackPreferences.selection(version.streams, type: "Subtitle")
+        let choices = seriesPreferences?.choices ?? SeriesPlaybackPreferences.Choices()
+        selectedAudioIndex = choices.selection(version.streams, type: "Audio")
+        selectedSubtitleIndex = choices.selection(version.streams, type: "Subtitle")
     }
 
     private func loadEpisodes() async {
@@ -1187,6 +1215,7 @@ struct MediaDetailView: View {
         guard let selected = episodes.first(where: { $0.id == selectedEpisodeID }) else { return }
         guard let selectedVersion, versionsEpisodeID == selected.id else { return }
         var playable = selected.item
+        playable.embySeriesID = preferenceSeriesID
         playable.embyMediaSourceID = selectedVersion.id
         playable.duration = selectedVersion.duration ?? playable.duration
         let audio = selectedVersion.streams.first { $0.type == "Audio" && $0.id == selectedAudioIndex }

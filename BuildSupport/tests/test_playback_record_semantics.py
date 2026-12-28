@@ -115,7 +115,7 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
     def test_skipping_credits_marks_current_video_before_either_transition(self):
         source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         skip = source.split("if EmbySkipSettings.outroEnabled, !skippedCredits", 1)[1]
-        self.assertLess(skip.index("recordPlaybackHistory(skippingCredits: true)"), skip.index("if hasNext"))
+        self.assertLess(skip.index("recordPlaybackHistory(skippingCredits: true)"), skip.index("if let source, let nextQueueItem = automaticNextItem"))
         record = source.split("private func recordPlaybackHistory(", 1)[1].split("private func saveProgress", 1)[0]
         self.assertIn("currentTime >= duration * 0.9", record)
         self.assertIn("priorPlayed || reachedWatchedThreshold || skippingCredits", record)
@@ -128,19 +128,21 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
             "embySession?.update(position: currentTime",
             "traktReporter.update(",
             "if state.phase == .ended {\n            embySession?.finish()",
-            "if advanceAfterEpisodeEnd() { return }",
-            'if awaitingSourceAuthentication || (currentItem?.embyItemType == "Episode" && !hasNext) {\n                stop()\n                return',
+            "if advanceAfterPlaybackEnd() { return }",
+            'if awaitingSourceAuthentication || (!isSeeking && currentItem?.embyItemType == "Episode" && !hasNext) {\n                stop()\n                return',
             "if applySkipMarkers()",
         ]
         order = [sync.index(step) for step in completion]
         self.assertEqual(order, sorted(order))
 
-        advance = source.split("private func advanceAfterEpisodeEnd()", 1)[1].split("private func endEpisodeHandoff", 1)[0]
-        self.assertIn('currentItem.embyItemType == "Episode"', advance)
-        self.assertIn('nextQueueItem.embyItemType == "Episode"', advance)
-        self.assertIn("nextQueueItem.id.sourceID == source.id", advance)
+        advance = source.split("private func advanceAfterPlaybackEnd()", 1)[1].split("private func endEpisodeHandoff", 1)[0]
+        target = source.split("private var automaticNextItem:", 1)[1].split("var hasPrevious", 1)[0]
+        self.assertIn("let nextQueueItem = automaticNextItem", advance)
+        self.assertIn('currentItem.embyItemType == "Episode"', target)
+        self.assertIn('nextQueueItem.embyItemType == "Episode"', target)
+        self.assertIn("nextQueueItem.id.sourceID == source.id", target)
         self.assertIn("!appIsInBackground || PlaybackPreferences.backgroundEnabled", advance)
-        self.assertIn("playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)", advance)
+        self.assertIn("playNext(nextQueueItem, source: source, automaticAdvance: true)", advance)
 
 
 if __name__ == "__main__":

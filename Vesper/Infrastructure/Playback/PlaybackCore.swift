@@ -556,7 +556,7 @@ struct PlaybackTrackRestoration {
         }
     }
 
-    private static func chineseScript(_ track: EngineTrack) -> String? {
+    static func chineseScript(_ track: EngineTrack) -> String? {
         let language = (track.language ?? "").lowercased().replacingOccurrences(of: "_", with: "-")
         let text = trackLabel(track.name + " " + (track.sourceTitle ?? ""))
         if language.contains("hans") || ["-cn", "-sg"].contains(where: { language.hasSuffix($0) })
