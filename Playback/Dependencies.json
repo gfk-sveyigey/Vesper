@@ -1,13 +1,13 @@
 {
   "AetherEngine": {
     "repository": "https://github.com/superuser404notfound/AetherEngine.git",
-    "version": "7.78.0",
-    "revision": "be269bb8ce92bd983bb9210636accbbc88060b70"
+    "version": "7.87.0",
+    "revision": "5e6a6ca964baa62ad8131952d6800f842d9d5b8d"
   },
   "FFmpegBuild": {
-    "version": "3.19.3"
+    "version": "4.4.0"
   },
   "LibDovi": {
-    "version": "2.2.0"
+    "version": "2.3.0"
   }
 }

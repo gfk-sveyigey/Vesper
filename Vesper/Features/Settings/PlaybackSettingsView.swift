@@ -106,29 +106,266 @@ struct PlaybackSettingsView: View {
 }
 
 struct SubtitleSettingsView: View {
+    @AppStorage(SubtitleProvider.orderKey) private var providerOrder = ""
+    private var providers: [SubtitleProvider] { SubtitleProvider.ordered(providerOrder) }
+
     var body: some View {
         SettingsPage {
-            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "请在播放界面打开字幕设置。")
+            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "管理在线字幕源。字幕样式与同步可在播放界面调整。")
+            SettingsSection("字幕源搜索顺序") {
+                ForEach(providers, id: \.self) { provider in
+                    Text(verbatim: provider.rawValue)
+                }
+                .onMove { offsets, destination in
+                    var updated = providers
+                    updated.move(fromOffsets: offsets, toOffset: destination)
+                    providerOrder = updated.map(\.rawValue).joined(separator: "|")
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            ForEach(providers, id: \.self) { provider in
+                SubtitleProviderSettings(provider: provider)
+            }
         }
         .navigationTitle("字幕设置")
         .toolbarTitleDisplayMode(.inline)
     }
 }
 
-struct PlayerSubtitleSettingsView: View {
-    @ObservedObject var session: PlaybackSession
+private struct SubtitleProviderSettings: View {
+    let provider: SubtitleProvider
+    @AppStorage private var enabled: Bool
+    @State private var key = ""
+    @State private var saved = ""
+    @State private var failed = false
+
+    init(provider: SubtitleProvider) {
+        self.provider = provider
+        _enabled = AppStorage(wrappedValue: provider == .open, provider.preference)
+    }
+
     var body: some View {
-        SettingsPage {
-            SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "调整当前内核支持的字幕显示与同步选项。")
-            SettingsSection("Aether 字幕") {
-                Slider(value: Binding(get: { session.subtitleSize }, set: { session.setSubtitleSize($0) }), in: 14...40, step: 1)
-                LabeledContent("字幕字号", value: String(format: "%.0f", session.subtitleSize))
-            } footer: {
-                Text("字号仅用于支持样式覆盖的原生文本字幕，软件路径或图片字幕可能不生效。当前引擎没有跨播放路径通用的字幕延迟接口，暂不提供延迟调整。")
+        SettingsSection {
+            Toggle(isOn: $enabled) { Text(verbatim: provider.rawValue) }
+            if enabled {
+                SecureField("API Key", text: $key)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .onChange(of: key) { _, _ in failed = false }
+                    .onSubmit { save() }
+                HStack {
+                    Link("获取 API Key", destination: provider.registration)
+                    Spacer()
+                    Button("保存") { save() }.disabled(key == saved)
+                }.buttonStyle(.borderless)
+                if failed { Text("请检查 API Key").foregroundStyle(.red) }
             }
         }
-        .navigationTitle("字幕设置")
+        .onAppear {
+            saved = SubtitleKey(provider: provider).read()
+            key = saved
+        }
+    }
+
+    private func save() {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try SubtitleKey(provider: provider).save(value)
+            saved = value
+            key = value
+            failed = false
+        } catch { failed = true }
+    }
+}
+
+struct PlayerSubtitleSettingsView: View {
+    @ObservedObject var session: PlaybackSession
+    @State private var portrait = false
+    @State private var previewImage: UIImage?
+    @State private var lastOpacity = 0.6
+    @State private var editingDelay = false
+    @State private var delayText = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var delayValue: Double? {
+        let normalized = delayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "−", with: "-")
+        guard let value = Double(normalized), (-60...60).contains(value) else { return nil }
+        return value
+    }
+
+    private var backgroundEnabled: Binding<Bool> {
+        Binding(get: { session.subtitleStyle.opacity > 0 }, set: { enabled in
+            if !enabled { lastOpacity = session.subtitleStyle.opacity }
+            setting(\.opacity).wrappedValue = enabled ? lastOpacity : 0
+        })
+    }
+    private func setting<T>(_ path: WritableKeyPath<VesperSubtitleStyle, T>) -> Binding<T> {
+        Binding(get: { session.subtitleStyle[keyPath: path] }, set: { value in
+            var style = session.subtitleStyle
+            style[keyPath: path] = value
+            session.setSubtitleStyle(style)
+        })
+    }
+
+    private func color(_ path: WritableKeyPath<VesperSubtitleStyle, Int>) -> Binding<Color> {
+        let rgb = setting(path)
+        return Binding(get: { Color(uiColor: VesperSubtitleStyle.rgb(rgb.wrappedValue)) }, set: { value in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+            guard UIColor(value).getRed(&r, green: &g, blue: &b, alpha: nil) else { return }
+            func byte(_ v: CGFloat) -> Int { Int((min(1, max(0, v)) * 255).rounded()) }
+            rgb.wrappedValue = (byte(r) << 16) | (byte(g) << 8) | byte(b)
+        })
+    }
+
+    private func slider(_ title: LocalizedStringKey, _ value: Binding<Double>, _ range: ClosedRange<Double>,
+                        percent: Bool = false) -> some View {
+        VStack {
+            LabeledContent(title, value: String(format: "%.0f", value.wrappedValue) + (percent ? "%" : ""))
+            Slider(value: value, in: range, step: 1) { Text(title) }
+        }
+    }
+
+    private var timing: some View {
+        SettingsSection("时间同步") {
+            let delay = Binding(get: { session.subtitleDelay }, set: { session.setSubtitleDelay($0) })
+            let value = String(format: "%+.1f s", session.subtitleDelay)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            layout {
+                Button {
+                    delayText = String(format: "%.1f", session.subtitleDelay)
+                    editingDelay = true
+                } label: {
+                    LabeledContent("字幕延迟") { Text(verbatim: value).monospacedDigit().foregroundStyle(.tint) }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Stepper("字幕延迟", value: delay, in: -60...60, step: 0.1)
+                    .labelsHidden().accessibilityValue(Text(verbatim: value))
+            }
+            if session.subtitleDelay != 0 { Button("重置延迟") { session.setSubtitleDelay(0) } }
+        } footer: {
+            Text("负值提前，正值延后。仅为当前影片保存。")
+        }
+    }
+
+    private var preview: some View {
+        ZStack {
+            LinearGradient(colors: [Color(white: 0.15), Color(white: 0.72)], startPoint: .leading, endPoint: .trailing)
+            if let previewImage {
+                GeometryReader { box in
+                    Image(uiImage: previewImage).resizable().scaledToFill()
+                        .frame(width: box.size.width, height: box.size.height)
+                }
+            }
+            SubtitlePreview(style: session.subtitleStyle.fitted(to: session.subtitleVideoSize, portraitLayout: portrait),
+                            portrait: portrait)
+        }
+        .frame(height: max(116, session.subtitleStyle.size * 3 + session.subtitleStyle.lineSpacing + 16))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .ignore).accessibilityLabel("字幕预览")
+    }
+
+    var body: some View {
+        GeometryReader { area in
+            let pinPreview = area.size.height >= 480 && !typeSize.isAccessibilitySize
+            VStack(spacing: 0) {
+                if pinPreview { preview.padding(.horizontal, 20).padding(.vertical, 8) }
+                settings(pinPreview: pinPreview).clipped()
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .onAppear {
+            if let bounds = session.videoView?.bounds, !bounds.isEmpty { portrait = bounds.height > bounds.width }
+        }
+        .task(id: session.currentItem?.id) {
+            previewImage = nil
+            guard session.currentItem != nil else { return }
+            let image = await session.scrubPreview(at: session.currentTime)
+            if !Task.isCancelled { previewImage = image }
+        }
+        .alert("字幕延迟", isPresented: $editingDelay) {
+            TextField("字幕延迟", text: $delayText).keyboardType(.numbersAndPunctuation)
+            Button("取消", role: .cancel) {}
+            Button("完成") { if let delayValue { session.setSubtitleDelay(delayValue) } }.disabled(delayValue == nil)
+        } message: { Text("输入秒数（-60 至 60）") }
+        .navigationTitle("字幕样式")
         .toolbarTitleDisplayMode(.inline)
+    }
+
+    private func settings(pinPreview: Bool) -> some View {
+        SettingsPage {
+            if !pinPreview {
+                preview.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
+            SettingsSection("文字") {
+                slider("字幕字号", Binding(get: { session.subtitleStyle.size }, set: { session.setSubtitleSize($0) }), 12...48)
+                SettingsPicker("字体", selection: setting(\.face)) {
+                    Text("默认").tag(VesperSubtitleStyle.Face.system)
+                    Text("圆体").tag(VesperSubtitleStyle.Face.rounded)
+                    Text("衬线").tag(VesperSubtitleStyle.Face.serif)
+                    Text("等宽").tag(VesperSubtitleStyle.Face.mono)
+                }
+                Toggle("粗体", isOn: setting(\.bold))
+                ColorPicker("字幕颜色", selection: color(\.color), supportsOpacity: false)
+            }
+            SettingsSection("文字效果") {
+                Stepper(value: setting(\.outline), in: 0...10) {
+                    LabeledContent("描边宽度", value: "\(Int(session.subtitleStyle.outline))%")
+                }
+                Toggle("文字阴影", isOn: setting(\.shadow))
+                Stepper(value: setting(\.lineSpacing), in: 0...16) {
+                    LabeledContent("行距", value: String(Int(session.subtitleStyle.lineSpacing)))
+                }
+            }
+            SettingsSection {
+                Toggle("字幕背景", isOn: backgroundEnabled)
+                if backgroundEnabled.wrappedValue {
+                    ColorPicker("背景颜色", selection: color(\.background), supportsOpacity: false)
+                    slider("不透明度", Binding(get: { session.subtitleStyle.opacity * 100 },
+                                           set: { setting(\.opacity).wrappedValue = $0 / 100 }), 1...100, percent: true)
+                }
+            }
+            SettingsSection("底部位置") {
+                Picker("底部位置", selection: $portrait) {
+                    Text("横屏").tag(false)
+                    Text("竖屏").tag(true)
+                }.pickerStyle(.segmented)
+                slider("底部位置", setting(portrait ? \.portrait : \.landscape), 0...50, percent: true)
+            }
+            timing
+            SettingsSection {
+                Button("恢复默认样式") { lastOpacity = 0.6; session.setSubtitleStyle(.init()) }
+            } footer: {
+                Text("样式适用于 Vesper 绘制的文字字幕。系统渲染的字幕不支持自定义延迟。")
+            }
+        }
+    }
+}
+
+private struct SubtitlePreview: UIViewRepresentable {
+    let style: VesperSubtitleStyle
+    let portrait: Bool
+
+    final class Preview: UIView {
+        var style = VesperSubtitleStyle()
+        var portrait = false
+        override func draw(_ rect: CGRect) {
+            let sample = VesperLocalization.string("每一次出发，") + "\n" + VesperLocalization.string("都能遇见新风景。")
+            style.draw(sample, in: bounds, portraitLayout: portrait)
+        }
+    }
+
+    func makeUIView(context: Context) -> Preview {
+        let view = Preview()
+        view.isOpaque = false
+        view.contentMode = .redraw
+        return view
+    }
+
+    func updateUIView(_ view: Preview, context: Context) {
+        guard view.style != style || view.portrait != portrait else { return }
+        view.style = style
+        view.portrait = portrait
+        view.setNeedsDisplay()
     }
 }
 

@@ -620,6 +620,7 @@ struct PlaybackTrackRestoration {
                     return
                 }
                 self.restoreTracks(on: driver, from: self.snapshot)
+                driver.refreshSubtitles(at: self.snapshot.time)
                 if Self.needsStateNotification(from: previous, to: self.snapshot)
                     || previousAudioStatus != self.audioRestoreStatus || previousSubtitleStatus != self.subtitleRestoreStatus
                     || previousAudioTarget != self.restoringAudioID || previousSubtitleTarget != self.restoringSubtitleID {
@@ -647,6 +648,13 @@ struct PlaybackTrackRestoration {
     }
 
     func waitUntilRetired() async { await transition?.value }
+    func updateSubtitles(style: VesperSubtitleStyle, delay: Double) {
+        configuration.subtitleStyle = style
+        configuration.subtitleDelay = delay
+        driver?.updateSubtitles(style: style, delay: delay)
+        driver?.refreshSubtitles(at: snapshot.time)
+    }
+
     func configure(_ value: EngineConfiguration) {
         var updated = value
         // The negotiated stream can change its headers during fallback.

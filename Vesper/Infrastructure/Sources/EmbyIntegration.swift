@@ -1007,9 +1007,11 @@ extension EmbyRepository {
                   let episode = detail["IndexNumber"] as? Int else { return nil }
             let series = MediaItem(id: MediaID(sourceID: source.id, localID: seriesID), title: "", resource: nil)
             let parent = try await fetchDetailItem(series, source: source, client: client)
-            return EmbySkipIdentity(providers: parent["ProviderIds"] as? [String: String] ?? [:], season: season, episode: episode)
+            return EmbySkipIdentity(providers: parent["ProviderIds"] as? [String: String] ?? [:], season: season, episode: episode,
+                                    title: parent["Name"] as? String ?? detail["SeriesName"] as? String)
         }
         guard type == "Movie" || type == "Video" else { return nil }
-        return EmbySkipIdentity(providers: detail["ProviderIds"] as? [String: String] ?? [:], season: nil, episode: nil)
+        return EmbySkipIdentity(providers: detail["ProviderIds"] as? [String: String] ?? [:], season: nil, episode: nil,
+                                title: detail["Name"] as? String)
     }
 }

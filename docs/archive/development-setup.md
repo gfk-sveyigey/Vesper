@@ -1,5 +1,7 @@
 # 开发环境与导航原型
 
+> 历史资料，不代表当前实现。请查阅[替代文档](index.md)或[当前索引](../index.md)。
+
 ## 构建基线
 
 仅 iPhone，当前最低 iOS 26、Swift 6、Xcode 26。`Vesper.xcodeproj` 包含共享 Vesper scheme，无第三方依赖。Bundle Identifier 为 `com.aholic.vesper`，真机签名及分发需配置团队。

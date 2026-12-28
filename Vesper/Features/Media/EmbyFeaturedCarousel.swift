@@ -450,13 +450,17 @@ struct EmbyFeaturedPage: View {
                                    value: images?.poster.map { ObjectIdentifier($0) })
                     }
             } else {
-        MediaThumbnail(source: source, item: item, aspectRatio: EmbyPosterLayout.aspectRatio,
-                       imageOrientation: usesEpisodeArtwork ? .landscape : .portrait,
-                       crossfadesArtwork: crossfadesArtwork, allowsRemotePrimary: false, cornerRadius: 0, fixedHeight: size.height,
-                       preloadedImage: images?.poster,
-                       mirroredEdgeFraction: mirroredEdgeFraction,
-                       showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil)
-            .posterParallax(offset: posterParallaxOffset)
+                let edgeWidth = size.width * mirroredEdgeFraction
+                MediaThumbnail(source: source, item: item, aspectRatio: EmbyPosterLayout.aspectRatio,
+                               imageOrientation: usesEpisodeArtwork ? .landscape : .portrait,
+                               crossfadesArtwork: crossfadesArtwork, allowsRemotePrimary: false, cornerRadius: 0, fixedHeight: size.height,
+                               preloadedImage: images?.poster,
+                               mirroredEdgeFraction: mirroredEdgeFraction,
+                               showsMissingArtwork: featuredArtworkIsPrepared || loadedArtwork != nil)
+                    // Include the reflected edges in the parallax clip without changing page width.
+                    .padding(.horizontal, edgeWidth)
+                    .posterParallax(offset: posterParallaxOffset)
+                    .padding(.horizontal, -edgeWidth)
             }
         }
             .frame(width: size.width, height: size.height)

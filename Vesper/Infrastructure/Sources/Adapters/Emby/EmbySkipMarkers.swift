@@ -49,6 +49,7 @@ struct EmbySkipIdentity: Sendable {
     let providers: [String: String]
     let season: Int?
     let episode: Int?
+    var title: String? = nil
     func provider(_ name: String) -> String? {
         providers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }

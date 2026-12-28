@@ -27,7 +27,7 @@ private struct PlayerTimelinePress: UIGestureRecognizerRepresentable {
 }
 
 private enum PlayerPanel: String, Identifiable {
-    case queue, gestures, danmaku, danmakuSearch, subtitles, synopsis, details, more
+    case queue, gestures, danmaku, danmakuSearch, subtitles, subtitleSearch, synopsis, details, more
     var id: String { rawValue }
 }
 
@@ -86,6 +86,7 @@ private struct PlayerVolumeGlyph: View {
 }
 
 struct PlayerScreen: View {
+    @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
     @ObservedObject var session: PlaybackSession
     @StateObject private var volume = PlayerSystemVolume()
     @StateObject private var airPlayAvailability = PlayerAirPlayAvailability()
@@ -234,6 +235,9 @@ struct PlayerScreen: View {
 
     private var playerWithPlaybackObservers: some View {
         playerWithLifecycleObservers
+            .onChange(of: suppressesInlineControls, initial: true) { _, suppresses in
+                if suppresses { setControlsVisible(false) }
+            }
             .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
@@ -581,7 +585,8 @@ struct PlayerScreen: View {
     }
 
     private func bottomControls(landscape: Bool, availableWidth: CGFloat, bottomInset: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: bottomControlSpacing) {
+        // The timeline owns both gaps so a drag can start just outside the glass.
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     if let subtitle = session.playbackSubtitle, !subtitle.isEmpty {
@@ -614,12 +619,14 @@ struct PlayerScreen: View {
             GeometryReader { geometry in
                 progressRowContent
                     .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
                     .background {
                         Color.clear
                             .glassEffect(controlGlass, in: Capsule())
                             .allowsHitTesting(false)
                     }
+                    .padding(.vertical, bottomControlSpacing)
                     .contentShape(Rectangle())
                     .gesture(PlayerTimelinePress { phase, x in
                         switch phase {
@@ -647,7 +654,7 @@ struct PlayerScreen: View {
                 revealControls()
             }
         }
-        .frame(height: 44)
+        .frame(height: 44 + 2 * bottomControlSpacing)
     }
 
     private var progressRowContent: some View {
@@ -783,7 +790,10 @@ struct PlayerScreen: View {
         case .none:
             if session.subtitleTracks.isEmpty { actions.append(menuAction(VesperLocalization.string("无内嵌字幕"), enabled: false) { }) }
         }
-        actions.append(menuAction(VesperLocalization.string("字幕样式"), symbol: "textformat.size") {
+        actions.append(menuAction(VesperLocalization.string("搜索字幕"), enabled: session.canControl) {
+            requestPanel(.subtitleSearch)
+        })
+        actions.append(menuAction(VesperLocalization.string("字幕样式")) {
             requestPanel(.subtitles)
         })
         return UIMenu(title: VesperLocalization.string("字幕"), image: UIImage(systemName: "captions.bubble"), children: actions)
@@ -878,13 +888,19 @@ struct PlayerScreen: View {
             UIMenu(options: .displayInline, children: [decoding]),
             UIMenu(options: .displayInline, children: [
                 menuAction(VesperLocalization.string("弹幕设置"), symbol: "text.bubble") { requestPanel(.danmaku) },
-                menuAction(VesperLocalization.string("字幕设置"), symbol: "textformat.size") { requestPanel(.subtitles) },
+                menuAction(VesperLocalization.string("字幕样式"), symbol: "textformat.size") { requestPanel(.subtitles) },
                 menuAction(VesperLocalization.string("播放手势"), symbol: "hand.draw") { requestPanel(.gestures) }
             ])
         ])
     }
 
     private func requestPanel(_ selected: PlayerPanel) {
+        // Present both subtitle sheets alongside the menu dismissal.
+        if selected == .subtitles || selected == .subtitleSearch {
+            pendingPanel = nil
+            panel = selected
+            return
+        }
         if selected == .details && !session.canShowMediaDetails { return }
         if selected == .queue {
             PlayerQueueDiagnostic.write("open.request source=\(session.queueSource?.kind.rawValue ?? "none") count=\(session.queue.count)")
@@ -900,7 +916,8 @@ struct PlayerScreen: View {
 
     private func menuVisibilityChanged(_ presented: Bool) {
         menuPresented = presented
-        revealControls()
+        if !controlsVisible { revealControls() }
+        else { autoHideRevision += 1 }
         if !presented { performMenuNavigation() }
     }
 
@@ -970,7 +987,7 @@ struct PlayerScreen: View {
                         }
                         SettingsSection {
                             NavigationLink("弹幕设置") { PlayerDanmakuSettingsView(document: session.danmaku) }
-                            NavigationLink("字幕设置") { PlayerSubtitleSettingsView(session: session) }
+                            NavigationLink("字幕样式") { PlayerSubtitleSettingsView(session: session) }
                             NavigationLink("播放手势") { PlayerGestureSettingsView() }
                         }
                     }.contentMargins(.top, 0, for: .scrollContent).navigationTitle("更多设置")
@@ -981,6 +998,10 @@ struct PlayerScreen: View {
                                          mediaSource: session.queueSource)
                         .id(ObjectIdentifier(session.danmaku))
                 case .subtitles: PlayerSubtitleSettingsView(session: session)
+                case .subtitleSearch:
+                    if let item = session.currentItem {
+                        SubtitleSearchView(session: session, item: item) { panel = nil }.id(item.id)
+                    }
                 case .synopsis: PlayerMediaInfoView(session: session, showsDetails: false)
                 case .details: PlayerMediaInfoView(session: session, showsDetails: true)
                 case .queue:
@@ -1108,8 +1129,12 @@ struct PlayerScreen: View {
         }
     }
 
+    private var suppressesInlineControls: Bool {
+        !miniPlayerEnabled && scenePhase == .active && session.isPictureInPictureActive
+    }
+
     private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
-        guard !menuPresented, panel == nil else { return }
+        guard !suppressesInlineControls, !menuPresented, panel == nil else { return }
         if regionsVisible { regionsVisible = false; return }
         if controlsVisible {
             // The visible overlay keeps playback gestures off the video surface.
@@ -1142,7 +1167,7 @@ struct PlayerScreen: View {
         case .speedUp: return "加快播放速度"
         case .speedDown: return "减慢播放速度"
         case .moreSettings: return "更多设置"
-        case .subtitles: return "字幕设置"
+        case .subtitles: return "字幕样式"
         case .danmaku: return "弹幕设置"
         case .gestures: return "播放手势"
         default: return "播放"
@@ -1342,6 +1367,7 @@ struct PlayerScreen: View {
         }
     }
     private func setControlsVisible(_ visible: Bool) {
+        guard !visible || !suppressesInlineControls else { return }
         autoHideRevision += 1
         volumeResetRevision += 1
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {

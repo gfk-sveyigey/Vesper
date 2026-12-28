@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import UIKit
 import AVKit
 internal import AetherEngine
@@ -206,6 +207,10 @@ internal import AetherEngine
     }
 
     private func load(url: URL, configuration: EngineConfiguration, on engine: AetherEngine) async throws {
+        clearDownloadedSubtitles()
+        cueSubscription = engine.$subtitleCues.sink { [weak self] cues in
+            self?.timeline = SubtitleTimeline(cues)
+        }
         await localPreview?.shutdown()
         try Task.checkCancellation()
         localPreview = url.isFileURL ? FrameExtractor(url: url) : nil
@@ -219,7 +224,7 @@ internal import AetherEngine
         options.audioShaping = AudioShaping(binaural: configuration.headphoneSpatialAudio)
         options.preferredDecodePath = configuration.decoder == .software ? .software : .automatic
         options.httpHeaders = configuration.requestHeaders
-        // Prepare engine-owned subtitle rendering for inline and PiP playback.
+        // Prepare native renditions for PiP and external playback, not inline overlays.
         options.prepareNativeSubtitles = true
         if let limit = configuration.preloadCacheLimitBytes {
             options.sessionCacheByteBudget = limit
@@ -232,6 +237,7 @@ internal import AetherEngine
         _ = try await engine.load(url: url, startPosition: configuration.position, options: options)
         try Task.checkCancellation()
         engine.clearSubtitle()
+        syncSubtitleOutput(engine)
         configure(configuration)
     }
     public func configure(_ configuration: EngineConfiguration) {
@@ -242,7 +248,7 @@ internal import AetherEngine
             manualPiPRequested = false
             discardPiPController()
         }
-        engine?.setNativeSubtitleRendering(true)
+        updateSubtitles(style: configuration.subtitleStyle, delay: configuration.subtitleDelay)
         if spatialAudioChanged {
             engine?.setAudioShaping(AudioShaping(binaural: configuration.headphoneSpatialAudio))
         }
@@ -250,14 +256,33 @@ internal import AetherEngine
         engine?.volume = configuration.muted ? 0 : 1
         engine?.setRate(configuration.rate)
         engine?.currentAVPlayer?.allowsExternalPlayback = true
-        if let item = engine?.currentAVPlayer?.currentItem,
-           let rule = AVTextStyleRule(textMarkupAttributes: [
-               kCMTextMarkupAttribute_RelativeFontSize as String: configuration.subtitleFontSize / 22 * 100
-           ]) {
-            item.textStyleRules = [rule]
-        }
         engine?.videoGravity = configuration.fillsScreen && pip?.isPictureInPictureActive != true ? .resizeAspectFill : .resizeAspect
         pip?.canStartPictureInPictureAutomaticallyFromInline = configuration.automaticPiP
+    }
+
+    func updateSubtitles(style: VesperSubtitleStyle, delay: Double) {
+        configuration.subtitleStyle = style
+        configuration.subtitleDelay = delay
+        engine?.setSoftwareSubtitleDelay(delay)
+        engine?.invalidateSubtitleFrameOverlay()
+        if let engine { syncNativeSubtitleSize(engine) }
+    }
+
+    private weak var styledSubtitleItem: AVPlayerItem?
+    private var appliedSubtitleSize = 0.0
+
+    private func syncNativeSubtitleSize(_ engine: AetherEngine) {
+        guard let player = engine.currentAVPlayer, let item = player.currentItem else { return }
+        let style = configuration.subtitleStyle
+        let inline = !engine.pictureInPictureActive && !player.isExternalPlaybackActive && !surface.bounds.isEmpty
+        let size = inline ? style.fitted(to: subtitleVideoSize, portraitLayout: surface.bounds.height > surface.bounds.width).size : style.size
+        guard styledSubtitleItem !== item || appliedSubtitleSize != size,
+              let rule = AVTextStyleRule(textMarkupAttributes: [
+                  kCMTextMarkupAttribute_RelativeFontSize as String: size / 22 * 100
+              ]) else { return }
+        item.textStyleRules = [rule]
+        styledSubtitleItem = item
+        appliedSubtitleSize = size
     }
     public func play() { engine?.play() }
     public func pause() { engine?.pause() }
@@ -283,9 +308,116 @@ internal import AetherEngine
                                                    isCancelled: { Task.isCancelled })
         return frame.map { UIImage(cgImage: $0.image) }
     }
+    private var downloadedSubtitles: [String: (id: Int, url: URL)] = [:]
+    private var subtitleCanvas: SubtitleCanvas?
+    private var timeline = SubtitleTimeline()
+    private var cueSubscription: AnyCancellable?
+    private var pipFrames: SubtitlePiPFrames?
+    private var nativeSubtitlesRequested = false
+
+    private func syncSubtitleOutput(_ engine: AetherEngine) {
+        syncNativeSubtitleSize(engine)
+        let pipActive = engine.pictureInPictureActive
+        let external = engine.currentAVPlayer?.isExternalPlaybackActive == true
+        let native = external || (pipActive && engine.videoRoute == .loopback)
+        if native != nativeSubtitlesRequested {
+            nativeSubtitlesRequested = native
+            engine.setNativeSubtitleRendering(native)
+        }
+        if pipActive && engine.videoRoute == .software {
+            if pipFrames == nil {
+                let frames = SubtitlePiPFrames()
+                pipFrames = frames
+                engine.subtitleFrameOverlayProvider = { pts, size, cached in
+                    frames.render(pts: pts, size: size, cached: cached)
+                }
+            }
+        } else if pipFrames != nil {
+            engine.subtitleFrameOverlayProvider = nil
+            pipFrames = nil
+        }
+    }
+
+    var subtitleVideoSize: CGSize {
+        guard let engine else { return .zero }
+        if let display = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize,
+           display.width > 0, display.height > 0 { return display }
+        return CGSize(width: CGFloat(engine.sourceVideoWidth), height: CGFloat(engine.sourceVideoHeight))
+    }
+
+    func refreshSubtitles(at mediaTime: Double) {
+        guard let engine else { return }
+        syncSubtitleOutput(engine)
+        guard engine.isSubtitleActive, let id = engine.activeSubtitleTrackIndex,
+              !engine.needsForegroundVideoRestore, !nativeSubtitlesRequested else {
+            subtitleCanvas?.isHidden = true
+            pipFrames?.update(.init())
+            return
+        }
+        // Remote HLS renditions are drawn by AVPlayer. Downloaded files still supply cues.
+        let downloaded = downloadedSubtitles.values.contains(where: { $0.id == id })
+        let time = downloaded ? mediaTime : engine.sourceTime
+        guard time.isFinite, engine.subtitleTracks.first(where: { $0.id == id })?.isNativelyRenderedSubtitle != true else {
+            subtitleCanvas?.isHidden = true
+            pipFrames?.update(.init())
+            return
+        }
+        let style = configuration.subtitleStyle
+        let delay = configuration.subtitleDelay
+        if let pipFrames {
+            subtitleCanvas?.isHidden = true
+            let shift = downloaded && engine.sourceTime.isFinite ? mediaTime - engine.sourceTime : 0
+            pipFrames.update(.init(timeline: timeline, style: style, timeShift: shift - delay))
+            return
+        }
+        if subtitleCanvas == nil {
+            let canvas = SubtitleCanvas(frame: surface.bounds)
+            surface.addSubview(canvas)
+            subtitleCanvas = canvas
+        }
+        let coded = CGSize(width: CGFloat(engine.sourceVideoWidth), height: CGFloat(engine.sourceVideoHeight))
+        subtitleCanvas?.update(timeline.frame(at: time - delay), style: style,
+                               coded: coded, display: subtitleVideoSize, fills: configuration.fillsScreen)
+    }
+
+    func installSubtitle(_ data: Data, key: String, name: String, language: String, format: String) async throws -> String {
+        guard let engine else { throw CancellationError() }
+        if let existing = downloadedSubtitles[key] {
+            let candidate = try await engine.prepareExternalSubtitle(id: existing.id)
+            return String(try engine.commitExternalSubtitle(candidate).id)
+        }
+        let ext = ["vtt", "ass", "ssa"].contains(format.lowercased()) ? format.lowercased() : "srt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Vesper-\(UUID()).\(ext)")
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            let track = ExternalSubtitleTrack(url: url, name: name, language: language, httpHeaders: [:])
+            let candidate = try await engine.prepareExternalSubtitle(track)
+            guard self.engine === engine else { throw CancellationError() }
+            let info = try engine.commitExternalSubtitle(candidate)
+            downloadedSubtitles[key] = (info.id, url)
+            return String(info.id)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
+
+    private func clearDownloadedSubtitles() {
+        cueSubscription = nil
+        timeline = SubtitleTimeline()
+        subtitleCanvas?.removeFromSuperview()
+        subtitleCanvas = nil
+        engine?.subtitleFrameOverlayProvider = nil
+        pipFrames = nil
+        nativeSubtitlesRequested = false
+        for file in downloadedSubtitles.values { try? FileManager.default.removeItem(at: file.url) }
+        downloadedSubtitles.removeAll()
+    }
+
     public func shutdown() async {
         pip?.delegate = nil; pip?.stopPictureInPicture(); pip = nil; pipLayer = nil; pipSampleLayer = nil
         engine?.stop(finalTeardown: true)
+        clearDownloadedSubtitles()
         await engine?.releaseScrubPreviewDecoders()
         await localPreview?.shutdown()
         localPreview = nil
@@ -293,12 +425,17 @@ internal import AetherEngine
         manualPiPRequested = false
     }
     public func selectAudio(_ id: String) { if let index = Int(id) { engine?.selectAudioTrack(index: index) } }
-    public func selectSubtitle(_ id: String?) { if let id, let index = Int(id) { engine?.selectSubtitleTrack(index: index) } else { engine?.clearSubtitle() } }
+    public func selectSubtitle(_ id: String?) {
+        subtitleCanvas?.isHidden = true
+        pipFrames?.update(.init())
+        engine?.invalidateSubtitleFrameOverlay()
+        if let id, let index = Int(id) { engine?.selectSubtitleTrack(index: index) }
+        else { engine?.clearSubtitle() }
+    }
     public func setPiPActive(_ active: Bool) {
         if !active { manualPiPRequested = false }
         engine?.pictureInPictureActive = active
-        // Keep subtitles engine-rendered when returning from PiP too.
-        engine?.setNativeSubtitleRendering(true)
+        if let engine { syncSubtitleOutput(engine) }
         engine?.videoGravity = active || !configuration.fillsScreen ? .resizeAspect : .resizeAspectFill
     }
     public func preparePiP() { manualPiPRequested = true }

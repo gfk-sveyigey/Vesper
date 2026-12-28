@@ -98,7 +98,7 @@ enum PlayerGestureAction: String, CaseIterable, Identifiable {
         case .synopsis: "视频简介"; case .details: "详细信息"; case .debugInfo: "显隐调试信息"; case .rotate: "切换屏幕方向"; case .fill: "切换填充方式"
         case .fillScreen: "填满屏幕"; case .fitScreen: "完整显示"; case .landscape: "横屏"; case .portrait: "竖屏"
         case .pictureInPicture: "画中画"; case .close: "退出播放"; case .speedUp: "加快播放速度"; case .speedDown: "减慢播放速度"
-        case .moreSettings: "更多设置"; case .subtitles: "字幕设置"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
+        case .moreSettings: "更多设置"; case .subtitles: "字幕样式"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
         }
     }
     static func choices(for kind: PlayerGestureKind) -> [Self] { allCases }
@@ -523,37 +523,45 @@ struct PlayerMenuButton: UIViewRepresentable {
         button.showsMenuAsPrimaryAction = true
         button.preferredMenuElementOrder = .fixed
         button.accessibilityLabel = accessibilityTitle
+        button.menu = UIMenu(title: accessibilityTitle, children: [
+            UIDeferredMenuElement.uncached { [weak button] completion in
+                completion(button?.makeMenu?().children ?? [])
+            }
+        ])
         return button
     }
     func updateUIView(_ button: MenuButton, context: Context) {
         button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)), for: .normal)
         button.visibilityChanged = visibilityChanged
-        if !button.isMenuShowing { button.menu = makeMenu() }
+        button.makeMenu = makeMenu
     }
     static func dismantleUIView(_ button: MenuButton, coordinator: ()) {
         button.visibilityChanged = nil
+        button.makeMenu = nil
         button.menu = nil
     }
 
     final class MenuButton: UIButton {
-        var isMenuShowing = false
+        var presentationID = UUID()
+        var makeMenu: (() -> UIMenu)?
         var visibilityChanged: ((Bool) -> Void)?
 
         override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                              willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                              animator: (any UIContextMenuInteractionAnimating)?) {
             super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
-            isMenuShowing = true
+            presentationID = UUID()
             visibilityChanged?(true)
         }
         override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                              willEndFor configuration: UIContextMenuConfiguration,
                                              animator: (any UIContextMenuInteractionAnimating)?) {
             super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
-            // Notify at dismissal start so sheet actions don't wait for the
-            // full menu animation; freeze its contents until completion.
-            visibilityChanged?(false)
-            let finished: () -> Void = { [weak self] in self?.isMenuShowing = false }
+            let id = presentationID
+            let finished: () -> Void = { [weak self] in
+                guard let self, self.presentationID == id else { return }
+                self.visibilityChanged?(false)
+            }
             if let animator { animator.addCompletion(finished) }
             else { finished() }
         }
