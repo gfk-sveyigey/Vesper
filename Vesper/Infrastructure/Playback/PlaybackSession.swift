@@ -84,6 +84,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var videoSize: CGSize?
     @Published var isPresented = false
     @Published private(set) var playbackRate: Float = 1
+    @Published private(set) var temporaryRate: Float?
+    var effectiveRate: Float { temporaryRate ?? playbackRate }
     @Published private(set) var fillsScreen = false
     private(set) var bufferedTime: TimeInterval {
         get { timeline.bufferedTime }
@@ -155,6 +157,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var appliedBackgroundPolicy = ""
     private var restorePiPCompletion: ((Bool) -> Void)?
     private var restoringPiP = false
+    private var returnFromBackgroundPiP = false
     // AVKit can ask before the app scene necessarily becomes active.
     var requiresSourceAuthenticationForPiPRestoration: ((UUID) -> Bool)?
     @Published private(set) var awaitingSourceAuthentication = false
@@ -162,6 +165,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var replacingPictureInPictureItem = false
     private var pendingSeek: (time: TimeInterval, resume: Bool, fast: Bool)?
     private var seekResumeIntent: Bool?
+    // Seek completion can precede the first playing snapshot, including for fast seeks.
+    private var seekResumeDeadline: ContinuousClock.Instant?
+    private var awaitingSeekPlayback: Bool {
+        guard let seekResumeDeadline else { return false }
+        return core.requestedAutoplay && ContinuousClock.now < seekResumeDeadline
+    }
     private var seekInFlight = false
     private var seekLanding: (time: Double, deadline: Date)?
     private var appIsInBackground = false
@@ -242,6 +251,13 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
               index + 1 < queue.count else { return nil }
         return queue[index + 1]
     }
+    private var previousQueueItem: MediaItem? {
+        guard !awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration,
+              let currentItem, let index = queue.firstIndex(where: { $0.id == currentItem.id }),
+              index > 0 else { return nil }
+        return queue[index - 1]
+    }
+    var hasPrevious: Bool { previousQueueItem != nil }
     var hasNext: Bool { nextQueueItem != nil }
     var canControl: Bool {
         core.driver != nil && !core.isTransitioning && !core.snapshot.requiresForegroundReload && errorMessage == nil
@@ -527,8 +543,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if let resume {
             seekResumeIntent = resume
         } else if !seekInFlight && pendingSeek == nil {
-            seekResumeIntent = isPlaying
+            seekResumeIntent = isPlaying || awaitingSeekPlayback
         }
+        seekResumeDeadline = nil
         pendingSeek = (target, resume ?? seekResumeIntent ?? isPlaying, fast)
         seekLanding = (target, Date().addingTimeInterval(3))
         currentTime = target
@@ -549,6 +566,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 self.seekInFlight = false
                 if self.pendingSeek != nil { self.performPendingSeek() }
                 else {
+                    self.seekResumeDeadline = next.resume && self.core.requestedAutoplay
+                        ? ContinuousClock.now.advanced(by: .seconds(2)) : nil
                     self.seekResumeIntent = nil
                     self.currentTime = finished ? next.time : max(0, self.core.snapshot.time)
                     self.seekLanding = finished && !next.fast ? (next.time, Date().addingTimeInterval(2)) : nil
@@ -585,6 +604,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func startPictureInPicture() {
         guard pipStartTask == nil else { return }
+        if !appIsInBackground { returnFromBackgroundPiP = false }
         // Audio mode has no pre-mounted Aether PiP source. Manual opening
         // creates one now; AVKit may need a moment to publish its readiness.
         core.preparePiP()
@@ -681,8 +701,11 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             if !PlaybackPreferences.backgroundEnabled { pause() }
             return
         }
+        setTemporaryRate(nil)
         isPictureInPictureActive = true
         core.setPiPActive(true)
+        // AVKit can finish starting after the scene has already become active again.
+        if restoreInlinePlaybackAfterBackground() { return }
         // An automatic background start must leave the presented player in
         // place. Minimize only after returning to the foreground. Manual PiP
         // started while already in the foreground can minimize immediately.
@@ -696,7 +719,22 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         finishPictureInPicture()
     }
 
+    @discardableResult
+    private func restoreInlinePlaybackAfterBackground() -> Bool {
+        guard returnFromBackgroundPiP, !appIsInBackground, !appIsInactive,
+              !awaitingSourceAuthentication, !miniPlayerEnabled, isPictureInPictureActive else { return false }
+        returnFromBackgroundPiP = false
+        if isPresented {
+            core.stopPiP()
+        } else {
+            // playerDidAppear stops PiP once the restored player is on screen.
+            restorePictureInPictureInterface { _ in }
+        }
+        return true
+    }
+
     private func finishPictureInPicture() {
+        returnFromBackgroundPiP = false
         isPictureInPictureActive = false
         core.setPiPActive(false)
         defer { restoringPiP = false }
@@ -748,6 +786,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         hasDeferredProtectedPlayerRestoration = false
         awaitingSourceAuthentication = false
         if openPlayer, currentItem != nil { isPresented = true }
+        restoreInlinePlaybackAfterBackground()
         updateNowPlaying()
     }
 
@@ -782,6 +821,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func handleScenePhase(_ phase: ScenePhase) {
         defer { updateNowPlaying() }
+        if phase != .active { setTemporaryRate(nil) }
         core.setAppBackgrounded(phase == .background)
         switch phase {
         case .inactive:
@@ -789,6 +829,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             refreshPlaybackPreferences()
         case .background:
             appIsInBackground = true
+            returnFromBackgroundPiP = true
             saveProgress()
             recordPlaybackHistory()
             if !PlaybackPreferences.backgroundEnabled || PlaybackPreferences.backgroundMode != "pip" { core.stopPiP() }
@@ -807,6 +848,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             if restoreReleasedAetherSession(resume: false) { return }
             if isPictureInPictureActive {
                 if miniPlayerEnabled { isPresented = false }
+                else { restoreInlinePlaybackAfterBackground() }
             } else if core.driver != nil {
                 // Reattach the native rendering layer even when playback was
                 // paused before backgrounding. Never resume audio implicitly.
@@ -1415,6 +1457,21 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         return .init(duration: duration.isFinite ? duration : 0, dimensions: dimensions, byteCount: bytes)
     }
 
+    func setTemporaryRate(_ rate: Float?) {
+        if let rate {
+            guard isPlaying, !isLoading, !isSeeking, canControl, !isPictureInPictureActive,
+                  rate.isFinite, let driver = core.driver else { return }
+            let limited = min(driver.maximumPlaybackRate, max(0.5, rate))
+            guard limited != temporaryRate else { return }
+            temporaryRate = limited
+        } else {
+            guard temporaryRate != nil else { return }
+            temporaryRate = nil
+        }
+        core.driver?.setTemporaryRate(temporaryRate)
+        updateNowPlaying(force: true)
+    }
+
     func setPlaybackRate(_ rate: Float) {
         guard [Float(0.5), 0.75, 1, 1.25, 1.5, 2].contains(rate) else { return }
         playbackRate = rate
@@ -1697,6 +1754,11 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
     }
 
+    func previous() {
+        guard let source, let previousQueueItem else { return }
+        playNext(previousQueueItem, source: source)
+    }
+
     func next() {
         guard let source, let nextQueueItem else { return }
         playNext(nextQueueItem, source: source)
@@ -1805,6 +1867,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func tearDownPlayer(reportStop: Bool = true, keepingPictureInPicture: Bool = false) {
+        if temporaryRate != nil {
+            temporaryRate = nil
+            core.driver?.setTemporaryRate(nil)
+        }
         downloadSpeedSampler = DownloadSpeedSampler()
         downloadBytesPerSecond = nil
         pipStartTask?.cancel(); pipStartTask = nil
@@ -1821,6 +1887,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             restorePiPCompletion?(false)
             restorePiPCompletion = nil
             restoringPiP = false
+            returnFromBackgroundPiP = appIsInBackground
             let retirement = core.shutdown()
             let retiringEmbySession = embySession
             let retiringResource = resource
@@ -1834,6 +1901,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         pendingSeek = nil
         seekResumeIntent = nil
+        seekResumeDeadline = nil
         seekInFlight = false
         seekLanding = nil
         embySession = nil
@@ -1963,7 +2031,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         updateNowPlayingCommands(available: available, canStartPlayback: canStartPlayback, seekable: seekable)
 
         let now = Date()
-        let rate: Float = isPlaying && !isLoading && !isSeeking ? playbackRate : 0
+        // Aether reports seeking as loading. Publish the intended transport state instead.
+        let playingForSystem = seekResumeIntent ?? (awaitingSeekPlayback || (isPlaying && !isLoading))
+        let rate: Float = playingForSystem ? effectiveRate : 0
         let position = currentTime.isFinite ? max(0, currentTime) : 0
         let total = duration.isFinite ? max(0, duration) : 0
         let route = nowPlayingSession == nil ? "shared" : "AVPlayer"
@@ -2149,6 +2219,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         if isLoading != loading { isLoading = loading }
         let playing = state.phase == .playing
+        if playing || state.phase == .ended || !awaitingSeekPlayback { seekResumeDeadline = nil }
         if isPlaying != playing { isPlaying = playing }
         if appIsInBackground && !PlaybackPreferences.backgroundEnabled && isPlaying { core.pause() }
         if !state.requiresForegroundReload && !isSeeking && !core.isTransitioning {
@@ -2171,7 +2242,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if state.phase == .ended {
             currentTime = duration; saveProgress(); recordPlaybackHistory()
         }
-        embySession?.update(position: currentTime, paused: !isPlaying, rate: playbackRate,
+        embySession?.update(position: currentTime, paused: !isPlaying, rate: effectiveRate,
                             remembersProgress: PlaybackPreferences.remembersProgress,
                             ready: !isLoading && (state.phase == .playing || state.phase == .paused || state.phase == .ended))
         traktReporter.update(item: currentItem, source: source, position: currentTime, duration: duration,

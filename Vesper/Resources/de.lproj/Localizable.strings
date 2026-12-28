@@ -1232,3 +1232,9 @@
 "停止搜索" = "Suche stoppen";
 "字幕源搜索失败" = "Fehlgeschlagene Quellen";
 "没有符合筛选条件的字幕" = "Keine passenden Untertitel.";
+"上一集" = "Vorherige Folge";
+"下一集" = "Nächste Folge";
+"剧集切换" = "Folge wechseln";
+"长按倍速" = "Tempo durch Gedrückthalten ändern";
+"长按默认倍速" = "Starttempo beim Gedrückthalten";
+"开启后，单指长按可临时变速，上滑加速，下滑减速，松手恢复。原单指长按动作暂不生效。最高倍速取决于播放方式。" = "Mit einem Finger gedrückt halten und nach oben oder unten streichen, um das Tempo zu erhöhen oder zu verringern. Loslassen stellt das ursprüngliche Tempo wieder her. Die bisherige Geste wird vorübergehend ersetzt. Das Höchsttempo hängt von der Wiedergabeart ab.";

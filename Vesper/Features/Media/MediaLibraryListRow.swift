@@ -39,7 +39,8 @@ struct MediaLibraryListRow: View {
         let yearAndRating = [year, rating.map { "★ \($0)" }].compactMap { $0 }.joined(separator: " · ")
 
         return MediaLibraryListRowLayout(layout: layout) { imageSize in
-            MediaThumbnail(source: source, item: item, playback: playback, imageOrientation: .portrait,
+            MediaThumbnail(source: source, item: item, playback: playback,
+                           progressBackdropHeight: 20, imageOrientation: .portrait,
                            fixedHeight: imageSize.height, usesMediaCardBackdrop: source.kind == .emby)
                 .frame(width: imageSize.width, height: imageSize.height)
                 .mediaArtworkBorder()

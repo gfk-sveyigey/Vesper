@@ -240,6 +240,14 @@ internal import AetherEngine
         syncSubtitleOutput(engine)
         configure(configuration)
     }
+    var maximumPlaybackRate: Float { engine?.maxSupportedRate ?? 2 }
+    private var temporaryRate: Float?
+
+    func setTemporaryRate(_ rate: Float?) {
+        temporaryRate = rate
+        engine?.setRate(rate ?? configuration.rate)
+    }
+
     public func configure(_ configuration: EngineConfiguration) {
         let disablingAutomaticPiP = self.configuration.automaticPiP && !configuration.automaticPiP
         let spatialAudioChanged = self.configuration.headphoneSpatialAudio != configuration.headphoneSpatialAudio
@@ -254,7 +262,7 @@ internal import AetherEngine
         }
         engine?.backgroundPlaybackEnabled = configuration.backgroundEnabled
         engine?.volume = configuration.muted ? 0 : 1
-        engine?.setRate(configuration.rate)
+        engine?.setRate(temporaryRate ?? configuration.rate)
         engine?.currentAVPlayer?.allowsExternalPlayback = true
         engine?.videoGravity = configuration.fillsScreen && pip?.isPictureInPictureActive != true ? .resizeAspectFill : .resizeAspect
         pip?.canStartPictureInPictureAutomaticallyFromInline = configuration.automaticPiP

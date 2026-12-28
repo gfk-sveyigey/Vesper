@@ -4,6 +4,13 @@
 
 [PlayerScreen](../../Vesper/Features/Player/PlayerScreen.swift) 负责可见性、菜单、手势反馈与跳转；[PlayerInteraction](../../Vesper/Features/Player/PlayerInteraction.swift) 负责手势识别、区域、动作映射及部分 UIKit 控件。手势偏好在[播放手势设置](../../Vesper/Features/Settings/PlayerGestureSettingsView.swift)中编辑。
 
+## 长按倍速与剧集切换
+
+- 默认开启长按倍速。控制层隐藏时，单指长按 0.5 秒进入临时倍速，纵向每移动 28 pt 调整 0.25×，按 Aether 当前 `maxSupportedRate` 限制上限。仅在档位实际变化时给出触觉反馈。暂停时不启动，关闭功能后恢复用户保存的单指长按映射。
+- `PlaybackSession.temporaryRate` 不覆盖常规 `playbackRate` 或偏好值；驱动临时覆盖引擎速率，系统播放状态、弹幕及 Emby 采用 `effectiveRate`。松手、取消、离开播放界面、进入画中画、失活或换片时清理覆盖。
+- 「剧集切换」沿用组合方向定义：正方向下一集，反方向上一集。按当前队列顺序切换，不循环，不绕过来源认证；默认不绑定。
+- 真机回归：以 1.25× 开始，长按、上下滑动、横向移动、松手和切后台，确认不误触音量、亮度或进度，恢复 1.25×；分别测试双指长按、关闭后原映射、原生和软件上限、首尾集边界。
+
 ## 两种拖动不是同一种操作
 
 | | 进度条拖动 | 视频画面水平滑动 |

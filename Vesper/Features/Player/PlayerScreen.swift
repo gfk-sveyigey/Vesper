@@ -87,6 +87,9 @@ private struct PlayerVolumeGlyph: View {
 
 struct PlayerScreen: View {
     @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
+    @AppStorage(PlayerGesturePreferences.holdEnabledKey) private var holdEnabled = true
+    @AppStorage(PlayerGesturePreferences.holdRateKey) private var holdRate = 2.0
+    @State private var holdAnchorY: CGFloat = 0
     @ObservedObject var session: PlaybackSession
     @StateObject private var volume = PlayerSystemVolume()
     @StateObject private var airPlayAvailability = PlayerAirPlayAvailability()
@@ -238,7 +241,10 @@ struct PlayerScreen: View {
             .onChange(of: suppressesInlineControls, initial: true) { _, suppresses in
                 if suppresses { setControlsVisible(false) }
             }
-            .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
+            .onChange(of: session.isPlaying) { _, playing in
+                if !playing { session.setTemporaryRate(nil) }
+                autoHideRevision += 1
+            }
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.errorMessage) { _, message in if message != nil { revealControls() } }
@@ -266,6 +272,7 @@ struct PlayerScreen: View {
             setControlsVisible(voiceOver || session.errorMessage != nil)
         }
         .onDisappear {
+            session.setTemporaryRate(nil)
             airPlayAvailability.stop()
             finishScrubbing(commit: false)
             clearScrubPreview()
@@ -324,10 +331,7 @@ struct PlayerScreen: View {
                         .accessibilityElement(children: .contain)
                         .zIndex(10)
                 }
-                PlayerGestureSurface(tapped: handleTap, held: { region, fingers in
-                    guard !regionsVisible, !controlsVisible, !menuPresented, panel == nil else { return }
-                    performGestureAction(PlayerGesturePreferences.action(.longPress, region, fingers))
-                }, panned: handlePan)
+                PlayerGestureSurface(tapped: handleTap, held: handleHold, panned: handlePan)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
                 Color.black.opacity(controlScrimOpacity)
@@ -355,13 +359,18 @@ struct PlayerScreen: View {
                     }
                     .allowsHitTesting(false)
                 }
-                if !hudText.isEmpty && scrubSource != .timeline {
+                if (session.temporaryRate != nil || !hudText.isEmpty) && scrubSource != .timeline {
                     VStack {
                         HStack(spacing: 8) {
-                            Image(systemName: hudSymbol)
-                            Text(verbatim: hudText).fontWeight(.semibold).lineLimit(2)
-                            if !hudDetail.isEmpty {
-                                Text(verbatim: hudDetail).foregroundStyle(.secondary)
+                            if let rate = session.temporaryRate {
+                                Image(systemName: "speedometer")
+                                Text(verbatim: String(format: "%g×", Double(rate))).fontWeight(.semibold)
+                            } else {
+                                Image(systemName: hudSymbol)
+                                Text(verbatim: hudText).fontWeight(.semibold).lineLimit(2)
+                                if !hudDetail.isEmpty {
+                                    Text(verbatim: hudDetail).foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .font(.caption.monospacedDigit())
@@ -1133,6 +1142,37 @@ struct PlayerScreen: View {
         !miniPlayerEnabled && scenePhase == .active && session.isPictureInPictureActive
     }
 
+    private func handleHold(_ region: PlayerGestureRegion, _ fingers: Int, _ y: CGFloat,
+                            _ phase: UIGestureRecognizer.State) {
+        switch phase {
+        case .began:
+            guard !suppressesInlineControls, !regionsVisible, !controlsVisible, !menuPresented,
+                  panel == nil, !isScrubbing, scenePhase == .active else { return }
+            guard fingers == 1 && holdEnabled else {
+                performGestureAction(PlayerGesturePreferences.action(.longPress, region, fingers))
+                return
+            }
+            holdAnchorY = y
+            session.setTemporaryRate(Float(holdRate))
+        case .changed:
+            guard fingers == 1, let rate = session.temporaryRate else { return }
+            // Consume whole steps only. At a limit, reverse without retracing excess travel.
+            let step: CGFloat = 28
+            let steps = Int((holdAnchorY - y) / step)
+            guard steps != 0 else { return }
+            session.setTemporaryRate(rate + Float(steps) * 0.25)
+            if session.temporaryRate != rate {
+                holdAnchorY -= CGFloat(steps) * step
+                UISelectionFeedbackGenerator().selectionChanged()
+            } else {
+                holdAnchorY = y
+            }
+        case .ended, .cancelled, .failed:
+            if fingers == 1 { session.setTemporaryRate(nil) }
+        default: break
+        }
+    }
+
     private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
         guard !suppressesInlineControls, !menuPresented, panel == nil else { return }
         if regionsVisible { regionsVisible = false; return }
@@ -1152,6 +1192,8 @@ struct PlayerScreen: View {
         case .play: return "播放"
         case .pause: return "暂停"
         case .showRegions: return "显示区域划分"
+        case .previousEpisode: return "上一集"
+        case .nextEpisode: return "下一集"
         case .playlist: return "播放列表"
         case .synopsis: return "视频简介"
         case .details: return "详细信息"
@@ -1175,6 +1217,8 @@ struct PlayerScreen: View {
     }
 
     private func performGestureAction(_ action: PlayerGestureAction) {
+        if action == .previousEpisode && !session.hasPrevious { return }
+        if action == .nextEpisode && !session.hasNext { return }
         if action != .none && action != .controls && ![.backward, .forward, .brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .speedUp, .speedDown].contains(action) {
             switch action {
             case .playback, .play, .pause:
@@ -1208,6 +1252,8 @@ struct PlayerScreen: View {
             showHUD(String(format: VesperLocalization.string("音量 %d%%"), Int(volume.value * 100)), symbol: "speaker.wave.2.fill")
         case .mute: toggleAudioMute()
         case .showRegions: regionsVisible = true; regionRevision += 1
+        case .previousEpisode: session.previous()
+        case .nextEpisode: session.next()
         case .playlist: requestPanel(.queue)
         case .synopsis: requestPanel(.synopsis)
         case .details: requestPanel(.details)
@@ -1298,6 +1344,7 @@ struct PlayerScreen: View {
         let counts = (1...2).flatMap { fingers in
             PlayerGestureKind.allCases.compactMap { kind -> Int? in
                 guard !kind.needsTwoFingers || fingers == 2 else { return nil }
+                if holdEnabled && fingers == 1 && kind == .longPress { return nil }
                 let count = PlayerGesturePreferences.count(for: kind, fingers: fingers)
                 let active = PlayerGesturePreferences.regions(for: count).contains {
                     PlayerGesturePreferences.action(kind, $0, fingers) != .none

@@ -8,6 +8,7 @@ struct MediaThumbnail: View {
     let source: MediaSource
     let item: MediaItem
     var playback: PlaybackSession? = nil
+    var progressBackdropHeight: CGFloat = 32
     var historyEntry: PlaybackHistoryEntry? = nil
     var aspectRatio: CGFloat = 2.0 / 3.0
     var imageOrientation: EmbyImageOrientation = .portrait
@@ -54,7 +55,8 @@ struct MediaThumbnail: View {
                             }
                     }
             } else if let playback {
-                ThumbnailPlaybackProgress(session: playback, source: source, item: item)
+                ThumbnailPlaybackProgress(session: playback, source: source, item: item,
+                                          backdropHeight: progressBackdropHeight)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))

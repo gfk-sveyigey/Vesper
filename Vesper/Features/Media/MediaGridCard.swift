@@ -202,6 +202,23 @@ enum MediaCardStatusMaterialLevel: String, CaseIterable, Identifiable {
     }
 }
 
+struct MediaCardStatusBackground: View {
+    @AppStorage(MediaCardStatusMaterialLevel.storageKey) private var statusMaterialRawValue = MediaCardStatusMaterialLevel.defaultValue.rawValue
+
+    private var configuredStatusMaterial: Material {
+        MediaCardStatusMaterialLevel(rawValue: statusMaterialRawValue)?.material
+            ?? MediaCardStatusMaterialLevel.defaultValue.material
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(configuredStatusMaterial)
+            .mask {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+            }
+    }
+}
+
 struct MediaGridCardActionMenu<Items: View>: View {
     @ViewBuilder let items: () -> Items
     let style: MediaGridCardStyle
@@ -331,7 +348,6 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
     @ViewBuilder let title: () -> Title
     @ViewBuilder let metadata: () -> Metadata
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(MediaCardStatusMaterialLevel.storageKey) private var statusMaterialRawValue = MediaCardStatusMaterialLevel.defaultValue.rawValue
     @State private var resolvedArtwork: ResolvedArtwork?
     @State private var retryGeneration = 0
 
@@ -494,11 +510,7 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
                 }
                 .background {
                     if style.showsStatusBackground {
-                        Rectangle()
-                            .fill(configuredStatusMaterial)
-                            .mask {
-                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                            }
+                        MediaCardStatusBackground()
                     }
                 }
             }
@@ -509,11 +521,6 @@ struct MediaGridCard<Placeholder: View, Overlay: View, Preview: View, MenuItems:
     private var artworkBorderColor: Color {
         if isSelected { return style.selectedBorderColor }
         return style.borderColor ?? MediaArtworkBorder.color
-    }
-
-    private var configuredStatusMaterial: Material {
-        MediaCardStatusMaterialLevel(rawValue: statusMaterialRawValue)?.material
-            ?? MediaCardStatusMaterialLevel.defaultValue.material
     }
 
     private var imageState: MediaGridCardImageState {

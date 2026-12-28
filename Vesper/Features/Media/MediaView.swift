@@ -940,7 +940,8 @@ struct MediaView: View {
                         showsStatusInfo: playback.resumePosition(for: item) > 0,
                         style: MediaGridCardStyle(imageAspectRatio: aspectRatio,
                                                   fixedImageHeight: layout.thumbnailHeight,
-                                                  imageCornerRadius: 12),
+                                                  imageCornerRadius: 12,
+                                                  showsStatusBackground: false),
                         placeholder: { _ in MediaCardBackdrop() },
                         statusInfo: {
                             ThumbnailPlaybackProgress(session: playback, source: source, item: item)

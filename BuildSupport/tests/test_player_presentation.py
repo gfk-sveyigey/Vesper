@@ -318,6 +318,50 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn("if miniPlayerEnabled, !appIsInBackground, !appIsInactive", did_start)
         self.assertIn("if isPictureInPictureActive {\n                if miniPlayerEnabled { isPresented = false }", active)
 
+        self.assertIn("else { restoreInlinePlaybackAfterBackground() }", active)
+        self.assertIn("returnFromBackgroundPiP = true", active.split("case .background:", 1)[1])
+        self.assertIn("if restoreInlinePlaybackAfterBackground() { return }", did_start)
+        restore = session.split("private func restoreInlinePlaybackAfterBackground()", 1)[1].split(
+            "private func finishPictureInPicture()", 1
+        )[0]
+        self.assertIn("guard returnFromBackgroundPiP, !appIsInBackground, !appIsInactive", restore)
+        self.assertIn("!awaitingSourceAuthentication, !miniPlayerEnabled, isPictureInPictureActive", restore)
+        self.assertIn("core.stopPiP()", restore)
+
+    def test_long_press_speed_is_an_override_not_a_saved_playback_rate(self):
+        screen = (ROOT / "Vesper/Features/Player/PlayerScreen.swift").read_text()
+        driver = (ROOT / "Vesper/Infrastructure/Playback/AetherDriver.swift").read_text()
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        settings = (ROOT / "Vesper/Features/Settings/PlayerGestureSettingsView.swift").read_text()
+        hold = screen.split("private func handleHold(", 1)[1].split("private func handleTap(", 1)[0]
+        self.assertIn("guard fingers == 1 && holdEnabled else", hold)
+        self.assertIn("PlayerGesturePreferences.action(.longPress, region, fingers)", hold)
+        self.assertIn("case .ended, .cancelled, .failed:", hold)
+        self.assertIn("session.setTemporaryRate(nil)", hold)
+        self.assertNotIn("session.setPlaybackRate(", hold)
+        self.assertIn("holdEnabled && entry.fingers == 1 && entry.kind == .longPress", settings)
+        self.assertIn("min(driver.maximumPlaybackRate, max(0.5, rate))", session)
+        self.assertIn("if phase != .active { setTemporaryRate(nil) }", session)
+        self.assertIn("engine?.setRate(temporaryRate ?? configuration.rate)", driver)
+        self.assertIn("engine?.setRate(rate ?? configuration.rate)", driver)
+
+    def test_episode_gestures_follow_the_queue_without_wrapping(self):
+        interaction = (ROOT / "Vesper/Features/Player/PlayerInteraction.swift").read_text()
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        self.assertIn("case .episodes: positive ? .nextEpisode : .previousEpisode", interaction)
+        previous = session.split("private var previousQueueItem", 1)[1].split("var hasPrevious", 1)[0]
+        self.assertIn("!awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration", previous)
+        self.assertIn("index > 0 else { return nil }", previous)
+        self.assertIn("return queue[index - 1]", previous)
+
+    def test_now_playing_preserves_seek_intent_until_playback_resumes(self):
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        publication = session.split("private func updateNowPlaying(force:", 1)[1].split("var info:", 1)[0]
+        self.assertIn("playingForSystem = seekResumeIntent ?? (awaitingSeekPlayback ||", publication)
+        self.assertIn("playingForSystem ? effectiveRate : 0", publication)
+        self.assertIn("seekResumeDeadline = next.resume && self.core.requestedAutoplay", session)
+        self.assertIn("seekResumeIntent = isPlaying || awaitingSeekPlayback", session)
+
     def test_landscape_player_resets_orientation_after_cover_dismissal_only_once(self):
         navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
         interaction = (ROOT / "Vesper/Features/Player/PlayerInteraction.swift").read_text()

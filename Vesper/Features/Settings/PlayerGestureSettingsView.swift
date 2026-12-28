@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 struct PlayerGestureSettingsView: View {
+    @AppStorage(PlayerGesturePreferences.holdEnabledKey) private var holdEnabled = true
+    @AppStorage(PlayerGesturePreferences.holdRateKey) private var holdRate = 2.0
     @State private var revision = 0
     @State private var confirmingReset = false
     @State private var showingRegions = false
@@ -12,11 +14,23 @@ struct PlayerGestureSettingsView: View {
         SettingsPage {
             SettingsIntroCard(title: "播放手势", symbol: "hand.draw", description: "为单指和双指手势分配操作，自定义触发区域与成对手势。")
             SettingsSection {
+                Toggle("长按倍速", isOn: $holdEnabled)
+                SettingsPicker("长按默认倍速", selection: $holdRate) {
+                    ForEach(PlayerGesturePreferences.holdRates, id: \.self) { rate in
+                        Text(verbatim: String(format: "%g×", rate)).tag(rate)
+                    }
+                }
+                .disabled(!holdEnabled)
+            } footer: {
+                Text("开启后，单指长按可临时变速，上滑加速，下滑减速，松手恢复。原单指长按动作暂不生效。最高倍速取决于播放方式。")
+            }
+            SettingsSection {
                 settingsEntry("区域范围设置", symbol: "rectangle.split.3x1", destination: .regions)
                 settingsEntry("组合手势设置", symbol: "arrow.up.arrow.down", destination: .pairs)
             }
             ForEach(gestureEntries) { entry in
                 gestureSection(entry.kind, fingers: entry.fingers, pair: entry.pair)
+                    .disabled(holdEnabled && entry.fingers == 1 && entry.kind == .longPress)
             }
         }
         .contentMargins(.top, 0, for: .scrollContent)

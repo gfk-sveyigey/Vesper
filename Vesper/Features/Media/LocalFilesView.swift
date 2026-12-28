@@ -220,6 +220,7 @@ struct LocalFilesView<SourceMenu: View>: View {
                 fixedImageHeight: layout.thumbnailHeight,
                 imageCornerRadius: 12,
                 artworkBackground: VesperTheme.mediaCardBackground,
+                showsStatusBackground: false,
                 showsTitle: showsFilename,
                 showsMetadata: false
             ),

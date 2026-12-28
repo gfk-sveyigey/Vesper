@@ -1232,3 +1232,9 @@
 "停止搜索" = "Detener búsqueda";
 "字幕源搜索失败" = "Fuentes con errores";
 "没有符合筛选条件的字幕" = "No hay subtítulos que coincidan con los filtros.";
+"上一集" = "Episodio anterior";
+"下一集" = "Episodio siguiente";
+"剧集切换" = "Cambiar de episodio";
+"长按倍速" = "Mantener pulsado para cambiar la velocidad";
+"长按默认倍速" = "Velocidad al mantener pulsado";
+"开启后，单指长按可临时变速，上滑加速，下滑减速，松手恢复。原单指长按动作暂不生效。最高倍速取决于播放方式。" = "Mantén pulsado con un dedo y desliza hacia arriba para acelerar o hacia abajo para ralentizar. Suelta para volver a la velocidad original. Este gesto sustituye la pulsación larga con un dedo. La velocidad máxima depende del modo de reproducción.";
