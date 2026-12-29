@@ -13,20 +13,21 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.frame(minHeight: stacked ? 56 : 42)', editor)
         identity = editor.split('private var identityFields:', 1)[1].split('private var settingsForm:', 1)[0]
         self.assertIn('EmbyInputRow("名称", showsSeparator: true)', identity)
-        self.assertIn('Divider().padding(.leading, stacked ? 0 : labelWidth + 12)', editor)
+        self.assertIn('Divider()', editor)
+        self.assertNotIn('Divider().padding(.leading', editor)
 
     def test_keyboard_dismiss_is_scoped_to_non_search_forms(self):
         root = ROOT / 'Vesper/Features'
         shared = (root / 'Settings/SettingsComponents.swift').read_text()
-        self.assertIn('ToolbarItemGroup(placement: .keyboard)', shared)
         self.assertIn('keyboard.chevron.compact.down', shared)
         self.assertIn('UIResponder.resignFirstResponder', shared)
-        toolbar = shared.split('func keyboardDismissToolbar()', 1)[1].split('/// Alert fields', 1)[0]
-        self.assertLess(toolbar.index('Spacer()'), toolbar.index('Button {'))
-        self.assertNotIn('HStack(spacing: 0)', toolbar)
-        self.assertIn('.accessibilityLabel(Text("收起键盘"))', toolbar)
-        self.assertIn('.background(Color(uiColor: .tertiarySystemFill), in: Circle())', toolbar)
-        self.assertIn('.padding(.bottom, 8)', toolbar)
+        modifier = shared.split('private struct KeyboardDismissBarModifier', 1)[1].split('extension View', 1)[0]
+        self.assertIn('.safeAreaInset(edge: .bottom, spacing: 8)', modifier)
+        self.assertIn('.buttonStyle(.bordered)', modifier)
+        self.assertIn('.buttonBorderShape(.circle)', modifier)
+        self.assertIn('keyboardWillShowNotification', modifier)
+        self.assertIn('keyboardWillHideNotification', modifier)
+        self.assertNotIn('ToolbarItemGroup(placement: .keyboard)', modifier)
         for path, count in [('Settings/PlaybackSettingsView', 2), ('Settings/DebugSettingsView', 1),
                             ('Settings/SettingsView', 1), ('Settings/EmbySkipDatabasesView', 1),
                             ('Sources/EmbySourceEditor', 2), ('Sources/EmbyIconLibraryViews', 1),

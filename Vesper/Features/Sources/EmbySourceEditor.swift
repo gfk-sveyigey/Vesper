@@ -34,7 +34,7 @@ private struct EmbyInputRow<Field: View>: View {
         .frame(minHeight: stacked ? 56 : 42)
         .overlay(alignment: .bottom) {
             if showsSeparator {
-                Divider().padding(.leading, stacked ? 0 : labelWidth + 12)
+                Divider()
             }
         }
     }

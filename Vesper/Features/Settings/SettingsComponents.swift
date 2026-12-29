@@ -179,26 +179,45 @@ extension SettingsPicker where Label == Text {
     }
 }
 
-extension View {
-    /// Attach once per non-search form, not once per field.
-    func keyboardDismissToolbar() -> some View {
-        toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                                    to: nil, from: nil, for: nil)
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .frame(width: 44, height: 44)
-                        .background(Color(uiColor: .tertiarySystemFill), in: Circle())
-                        .contentShape(Circle())
+private struct KeyboardDismissBarModifier: ViewModifier {
+    @State private var keyboardVisible = false
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 8) {
+                if keyboardVisible {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                            to: nil, from: nil, for: nil)
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.large)
+                        .accessibilityLabel(Text("收起键盘"))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
                 }
-                .labelStyle(.iconOnly)
-                .accessibilityLabel(Text("收起键盘"))
-                .padding(.bottom, 8)
             }
-        }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardVisible = false
+            }
+    }
+}
+
+extension View {
+    /// Attach once per non-search form. The button lives in a safe-area bar so
+    /// its distance from the keyboard is stable across keyboard types.
+    func keyboardDismissToolbar() -> some View {
+        modifier(KeyboardDismissBarModifier())
     }
 
     /// Alert fields are hosted outside the presenting view's SwiftUI toolbar.
