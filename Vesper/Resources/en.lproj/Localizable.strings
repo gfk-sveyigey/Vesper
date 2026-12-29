@@ -66,6 +66,13 @@
 "获取 API Key" = "Get API Key";
 "选择字幕语言" = "Choose Subtitle Language";
 "字幕源搜索顺序" = "Subtitle Search Order";
+"收起键盘" = "Hide Keyboard";
+"未设置 API Key" = "No API key";
+"已保存 API Key" = "API key saved";
+"更改未保存" = "Unsaved changes";
+"展开" = "Expand";
+"收起" = "Collapse";
+"按顺序搜索已启用且已保存 API Key 的字幕源。点按网站名称设置密钥，点按「编辑」调整顺序。" = "Enabled sources with a saved API key are searched in order. Tap a site to set its key or Edit to reorder sources.";
 "在线字幕源" = "Online Sources";
 "请在字幕设置中启用字幕源并保存 API Key。" = "Enable a source and save its API key in Subtitle Settings.";
 "已达到请求或下载上限" = "Request or download limit reached.";
@@ -813,6 +820,7 @@
 "端口" = "Port";
 "路径" = "Path";
 "账户" = "Account";
+"用户" = "User";
 "用户名" = "Username";
 "密码" = "Password";
 "隐藏密码" = "Hide password";
@@ -1026,6 +1034,8 @@
 "减慢至 %g×" = "Slowed down to %g×";
 
 "主线路" = "Primary connection";
+"可选" = "Optional";
+"必填" = "Required";
 "线路名称" = "Connection name";
 "备用线路 %lld" = "Alternate connection %lld";
 
@@ -1236,6 +1246,7 @@
 "下一集" = "Next Episode";
 "剧集切换" = "Switch Episodes";
 "长按倍速" = "Hold to Change Speed";
+"此手势已被长按倍速占用" = "This gesture is used by Hold to Change Speed.";
 "长按默认倍速" = "Default Hold Speed";
 "长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Touch and hold the video to change speed. Slide up to speed up or down to slow down. Release to return to the original speed.";
 "睡眠定时器" = "Sleep Timer";

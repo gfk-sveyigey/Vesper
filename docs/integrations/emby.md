@@ -2,6 +2,10 @@
 
 [文档索引](../index.md) · [媒体版本](emby-details.md) · [片头片尾](skip-markers.md) · [观看记录](trakt.md)
 
+## 来源与线路表单
+
+添加和编辑来源的页面标题均为「Emby」，共用 `EmbyInputRow`。中文标签列默认宽 40 pt，名称、备注分组上下各留 2 pt。检查名称、备注、用户、密码与线路各字段输入起点对齐，空白时显示完整提示；名称、备注行保持紧凑且垂直居中，中间保留贯穿整行的分割线；字号达到 XX Large 时改为上下排列。回归时检查多行备注、保留登录凭据的提示、端口数字键盘右上角收起按钮。
+
 ## 连接和浏览
 
 1. [来源编辑器](../../Vesper/Features/Sources/EmbySourceEditor.swift) 收集地址、账号和连接选项。[EmbyAccountStore](../../Vesper/Infrastructure/Sources/EmbyAccountStore.swift) 负责认证、保存账号和按来源取得客户端。

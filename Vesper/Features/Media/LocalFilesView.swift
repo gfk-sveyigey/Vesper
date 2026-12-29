@@ -83,6 +83,7 @@ struct LocalFilesView<SourceMenu: View>: View {
         .onChange(of: library.content) { _, content in
             if case .loaded = content { Task { await reload() } }
         }
+        .alertKeyboardDismissToolbar(isPresented: isNaming)
         .alert(renameEntry == nil ? "新建文件夹" : "重命名", isPresented: $isNaming) {
             TextField("名称", text: $name)
             Button("取消", role: .cancel) { renameEntry = nil }

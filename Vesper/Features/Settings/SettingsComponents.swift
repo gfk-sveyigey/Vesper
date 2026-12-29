@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -175,5 +176,67 @@ struct SettingsPicker<Selection: Hashable, Options: View, Label: View>: View {
 extension SettingsPicker where Label == Text {
     init(_ title: LocalizedStringKey, selection: Binding<Selection>, @ViewBuilder content: () -> Options) {
         self.init(selection: selection, content: content, label: { Text(title) })
+    }
+}
+
+private struct KeyboardDismissBarModifier: ViewModifier {
+    @State private var keyboardVisible = false
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 8) {
+                if keyboardVisible {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                            to: nil, from: nil, for: nil)
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                        }
+                        .frame(width: 44, height: 44)
+                        .buttonStyle(.plain)
+                        .tint(.primary)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityLabel(Text("收起键盘"))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardVisible = false
+            }
+    }
+}
+
+extension View {
+    /// Attach once per non-search form. The button lives in a safe-area bar so
+    /// its distance from the keyboard is stable across keyboard types.
+    func keyboardDismissToolbar() -> some View {
+        modifier(KeyboardDismissBarModifier())
+    }
+
+    /// Alert fields are hosted outside the presenting view's SwiftUI toolbar.
+    func alertKeyboardDismissToolbar(isPresented: Bool) -> some View {
+        onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { event in
+            guard isPresented, let field = event.object as? UITextField,
+                  field.isFirstResponder, field.inputAccessoryView == nil else { return }
+            var responder: UIResponder? = field
+            while let current = responder, !(current is UIAlertController) { responder = current.next }
+            guard responder is UIAlertController else { return }
+            let bar = UIToolbar()
+            let dismiss = UIBarButtonItem(image: UIImage(systemName: "keyboard.chevron.compact.down"),
+                                          style: .plain, target: field, action: #selector(UIResponder.resignFirstResponder))
+            dismiss.accessibilityLabel = VesperLocalization.string("收起键盘")
+            bar.items = [.flexibleSpace(), dismiss]
+            bar.sizeToFit()
+            field.inputAccessoryView = bar
+            field.reloadInputViews()
+        }
     }
 }

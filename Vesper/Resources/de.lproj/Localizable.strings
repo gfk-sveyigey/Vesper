@@ -66,6 +66,13 @@
 "获取 API Key" = "API-Schlüssel anfordern";
 "选择字幕语言" = "Untertitelsprache wählen";
 "字幕源搜索顺序" = "Suchreihenfolge der Untertitelquellen";
+"收起键盘" = "Tastatur ausblenden";
+"未设置 API Key" = "Kein API-Schlüssel";
+"已保存 API Key" = "API-Schlüssel gespeichert";
+"更改未保存" = "Ungespeicherte Änderungen";
+"展开" = "Einblenden";
+"收起" = "Ausblenden";
+"按顺序搜索已启用且已保存 API Key 的字幕源。点按网站名称设置密钥，点按「编辑」调整顺序。" = "Aktive Quellen mit gespeichertem API-Schlüssel werden der Reihe nach durchsucht. Tippe zum Einrichten auf den Namen oder zum Sortieren auf „Bearbeiten“.";
 "在线字幕源" = "Online-Quellen";
 "请在字幕设置中启用字幕源并保存 API Key。" = "Aktiviere eine Quelle in den Untertiteleinstellungen und speichere ihren API-Schlüssel.";
 "已达到请求或下载上限" = "Anfrage- oder Downloadlimit erreicht.";
@@ -813,6 +820,7 @@
 "端口" = "Port";
 "路径" = "Pfad";
 "账户" = "Konto";
+"用户" = "Benutzer";
 "用户名" = "Benutzername";
 "密码" = "Passwort";
 "隐藏密码" = "Passwort ausblenden";
@@ -1026,6 +1034,8 @@
 "减慢至 %g×" = "Auf %g× verlangsamt";
 
 "主线路" = "Hauptverbindung";
+"可选" = "Optional";
+"必填" = "Erforderlich";
 "线路名称" = "Verbindungsname";
 "备用线路 %lld" = "Alternative Verbindung %lld";
 
@@ -1236,6 +1246,7 @@
 "下一集" = "Nächste Folge";
 "剧集切换" = "Folge wechseln";
 "长按倍速" = "Tempo durch Gedrückthalten ändern";
+"此手势已被长按倍速占用" = "Diese Geste ist für die Tempoänderung durch Gedrückthalten reserviert.";
 "长按默认倍速" = "Starttempo beim Gedrückthalten";
 "长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Halte das Video gedrückt. Streiche nach oben, um es schneller abzuspielen, oder nach unten, um es langsamer abzuspielen. Lass los, um zum ursprünglichen Tempo zurückzukehren.";
 "睡眠定时器" = "Schlaftimer";

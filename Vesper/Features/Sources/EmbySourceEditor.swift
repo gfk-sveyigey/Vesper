@@ -2,6 +2,47 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
+private struct EmbyInputRow<Field: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .body) private var compactWidth: CGFloat = 40
+    @ScaledMetric(relativeTo: .body) private var standardWidth: CGFloat = 88
+    private var labelWidth: CGFloat { locale.language.languageCode?.identifier == "zh" ? compactWidth : standardWidth }
+    let title: LocalizedStringKey
+    let field: Field
+    var showsSeparator = false
+
+    init(_ title: LocalizedStringKey, showsSeparator: Bool = false, @ViewBuilder field: () -> Field) {
+        self.title = title
+        self.field = field()
+        self.showsSeparator = showsSeparator
+    }
+
+    var body: some View {
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
+            Text(title)
+                .frame(width: stacked ? nil : labelWidth, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+            field
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(Text(title))
+        }
+        .padding(.vertical, stacked ? 8 : 3)
+        .frame(minHeight: stacked ? 56 : 42)
+        .overlay(alignment: .bottom) {
+            if showsSeparator {
+                Divider()
+            }
+        }
+    }
+}
+
 struct EmbySourceEditor: View {
     let source: MediaSource?
     enum Entry { case general, icon, routes }
@@ -44,7 +85,8 @@ struct EmbySourceEditor: View {
                         if entry == .icon { showingIconOptions = true }
                     }
             }
-            .navigationTitle(source == nil ? "添加 Emby 来源" : "编辑 Emby 来源")
+            .keyboardDismissToolbar()
+            .navigationTitle(Text(verbatim: "Emby"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -116,10 +158,10 @@ struct EmbySourceEditor: View {
     private var identityFields: some View {
         HStack(spacing: 16) {
             VStack(spacing: 0) {
-                TextField("名称（可选）", text: $title).padding(.vertical, 11)
-                Divider()
-                TextField("备注（可选）", text: $note, axis: .vertical)
-                    .lineLimit(1...3).padding(.vertical, 11)
+                EmbyInputRow("名称", showsSeparator: true) { TextField("名称（可选）", text: $title) }
+                EmbyInputRow("备注") {
+                    TextField("备注（可选）", text: $note, axis: .vertical).lineLimit(1...3)
+                }
             }
             Menu {
                 iconActions
@@ -132,7 +174,7 @@ struct EmbySourceEditor: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 2)
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -145,14 +187,16 @@ struct EmbySourceEditor: View {
                     .listRowBackground(Color.clear)
             }
             Section("账户") {
-                LabeledContent("用户名") {
-                    TextField("", text: $username)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Group {
+                    EmbyInputRow("用户") {
+                        TextField("用户", text: $username)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    EmbyInputRow("密码") {
+                        SecureField("密码", text: $password, prompt: source?.emby?.userID == nil ? Text("密码") : Text("已保留登录凭据"))
+                    }
                 }
-                LabeledContent("密码") {
-                    SecureField(LocalizedStringKey(source?.emby?.userID == nil ? "密码" : "已保留登录凭据"),
-                                text: $password)
-                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
             Section("线路") {
                 ForEach(routes) { route in
@@ -282,14 +326,22 @@ struct EmbyRouteEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("线路名称（可选）", text: $draft.name)
-                TextField("域名（必填）", text: $host)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                TextField("端口（可选）", text: $port).keyboardType(.numberPad)
-                TextField("路径（可选）", text: $path)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Group {
+                    EmbyInputRow("名称") { TextField("线路名称（可选）", text: $draft.name) }
+                    EmbyInputRow("域名") {
+                        TextField("域名（必填）", text: $host)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    }
+                    EmbyInputRow("端口") { TextField("端口（可选）", text: $port).keyboardType(.numberPad) }
+                    EmbyInputRow("路径") {
+                        TextField("路径（可选）", text: $path)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 Toggle("HTTPS", isOn: $https)
             }
+            .keyboardDismissToolbar()
             .navigationTitle(draft.address.isEmpty ? "添加线路" : "编辑线路")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

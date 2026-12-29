@@ -3,6 +3,47 @@ from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 class PlayerPresentationTests(unittest.TestCase):
+    def test_emby_input_columns_share_layout(self):
+        editor = (ROOT / 'Vesper/Features/Sources/EmbySourceEditor.swift').read_text()
+        self.assertIn('.navigationTitle(Text(verbatim: "Emby"))', editor)
+        for title in ('名称', '备注', '用户', '密码', '域名', '端口', '路径'):
+            self.assertRegex(editor, rf'EmbyInputRow\("{title}"(?:, showsSeparator: true)?\)')
+        self.assertIn('width: stacked ? nil : labelWidth', editor)
+        self.assertIn('.multilineTextAlignment(.leading)', editor)
+        self.assertIn('HStackLayout(alignment: .center, spacing: 12)', editor)
+        self.assertIn('.frame(minHeight: stacked ? 56 : 42)', editor)
+        identity = editor.split('private var identityFields:', 1)[1].split('private var settingsForm:', 1)[0]
+        self.assertIn('EmbyInputRow("名称", showsSeparator: true)', identity)
+        self.assertIn('.padding(.vertical, 2)', identity)
+        self.assertIn('compactWidth: CGFloat = 40', editor)
+        for prompt in ('名称（可选）', '备注（可选）', '用户', '线路名称（可选）', '域名（必填）', '端口（可选）', '路径（可选）'):
+            self.assertIn(f'TextField("{prompt}"', editor)
+        self.assertIn('SecureField("密码"', editor)
+        self.assertIn('Divider()', editor)
+        self.assertNotIn('Divider().padding(.leading', editor)
+
+    def test_keyboard_dismiss_is_scoped_to_non_search_forms(self):
+        root = ROOT / 'Vesper/Features'
+        shared = (root / 'Settings/SettingsComponents.swift').read_text()
+        self.assertIn('keyboard.chevron.compact.down', shared)
+        self.assertIn('UIResponder.resignFirstResponder', shared)
+        modifier = shared.split('private struct KeyboardDismissBarModifier', 1)[1].split('extension View', 1)[0]
+        self.assertIn('.safeAreaInset(edge: .bottom, spacing: 8)', modifier)
+        self.assertIn('.glassEffect(.regular.interactive(), in: .circle)', modifier)
+        self.assertIn('.tint(.primary)', modifier)
+        self.assertNotIn('.buttonStyle(.bordered)', modifier)
+        self.assertIn('keyboardWillShowNotification', modifier)
+        self.assertIn('keyboardWillHideNotification', modifier)
+        self.assertNotIn('ToolbarItemGroup(placement: .keyboard)', modifier)
+        for path, count in [('Settings/PlaybackSettingsView', 2), ('Settings/DebugSettingsView', 1),
+                            ('Settings/SettingsView', 1), ('Settings/EmbySkipDatabasesView', 1),
+                            ('Sources/EmbySourceEditor', 2), ('Sources/EmbyIconLibraryViews', 1),
+                            ('Player/DanmakuOverlay', 1), ('Player/DanmakuAPISettingsView', 1),
+                            ('Player/SubtitleSearch', 0)]:
+            self.assertEqual((root / (path + '.swift')).read_text().count('.keyboardDismissToolbar()'), count, path)
+        for path in ('Media/LocalFilesView.swift', 'Settings/PlaybackSettingsView.swift'):
+            self.assertIn('.alertKeyboardDismissToolbar(isPresented:', (root / path).read_text())
+
     def test_playback_lock_defaults_and_escape_path(self):
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         interaction = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
@@ -11,7 +52,12 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('return kind == .doubleTap ? .close : .none', mapping)
         self.assertIn('lockedOrientation ?? .allButUpsideDown', interaction)
         menu = player.split('playbackOptionButton("屏幕控制"', 1)[1].split('bottomAction(', 1)[0]
+        self.assertIn('symbol: "lock.rotation"', menu)
         self.assertIn('requestRotation(!landscape)', menu)
+        rotation = player.split('private func requestRotation(', 1)[1].split('private func menuVisibilityChanged', 1)[0]
+        self.assertIn('scene.requestGeometryUpdate', rotation)
+        self.assertNotIn('menuPresented', rotation)
+        self.assertNotIn('pendingRotation', player)
         self.assertIn('setPlaybackLock(true)', menu)
         self.assertIn('if !double && fingers == 1 { unlockVisible.toggle() }', player)
         self.assertIn('glassButton("解除播放锁定"', player)
@@ -395,6 +441,8 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('Toggle("长按倍速"'))
         self.assertLess(settings.index('Toggle("长按倍速"'), settings.index('ForEach(gestureEntries)'))
         self.assertIn("holdEnabled && entry.fingers == 1 && entry.kind == .longPress", settings)
+        self.assertIn('if occupied { Text("此手势已被长按倍速占用") }', settings)
+        self.assertIn('.disabled(occupied)', settings)
         self.assertIn("min(driver.maximumPlaybackRate, max(0.5, rate))", session)
         self.assertIn("if phase != .active { setTemporaryRate(nil) }", session)
         self.assertIn("engine?.setRate(temporaryRate ?? configuration.rate)", driver)

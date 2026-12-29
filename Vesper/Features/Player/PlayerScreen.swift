@@ -132,7 +132,6 @@ struct PlayerScreen: View {
     @State private var loadingIndicatorVisible = false
     @State private var panel: PlayerPanel?
     @State private var pendingPanel: PlayerPanel?
-    @State private var pendingRotation: Bool?
     private enum FileImport {
         case danmaku(PlayerDanmaku)
         case subtitle(MediaID)
@@ -996,7 +995,7 @@ struct PlayerScreen: View {
             Spacer(minLength: spacing)
             HStack(spacing: spacing) {
                 HStack(spacing: spacing) {
-                    playbackOptionButton("屏幕控制", symbol: "rotate.right") {
+                    playbackOptionButton("屏幕控制", symbol: "lock.rotation") {
                         UIMenu(children: [
                             menuAction(VesperLocalization.string(landscape ? "竖屏" : "横屏"), symbol: "rotate.right") {
                                 requestRotation(!landscape)
@@ -1061,8 +1060,10 @@ struct PlayerScreen: View {
     }
 
     private func requestRotation(_ landscape: Bool) {
-        pendingRotation = landscape
-        if !menuPresented { performMenuNavigation() }
+        guard let scene = session.videoView?.window?.windowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscape : .portrait)) { error in
+            Task { @MainActor in rotationError = error.localizedDescription; showingNotice = true; revealControls() }
+        }
     }
 
     private func menuVisibilityChanged(_ presented: Bool) {
@@ -1073,8 +1074,7 @@ struct PlayerScreen: View {
     }
 
     private func performMenuNavigation() {
-        // Let UIKit commit the menu dismissal, without waiting for its entire
-        // animation. Both callback orders (action/end) are supported.
+        // Panels and imports wait for menu dismissal; rotation does not.
         Task { @MainActor in
             await Task.yield()
             guard !menuPresented else { return }
@@ -1086,10 +1086,6 @@ struct PlayerScreen: View {
                 self.pendingImport = nil
                 activeImport = pendingImport
                 showingFileImporter = true
-            }
-            if let landscape = pendingRotation {
-                pendingRotation = nil
-                rotate(landscape: landscape)
             }
         }
     }
@@ -1611,12 +1607,6 @@ struct PlayerScreen: View {
         if !visible {
             volumeDragStart = nil
             isMoreControlsSwipe = false
-        }
-    }
-    private func rotate(landscape: Bool) {
-        guard let scene = session.videoView?.window?.windowScene else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscape : .portrait)) { error in
-            Task { @MainActor in rotationError = error.localizedDescription; showingNotice = true; revealControls() }
         }
     }
     private func timeLabel(_ seconds: TimeInterval) -> String {
