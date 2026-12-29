@@ -157,6 +157,7 @@ private struct EmbySkipDatabaseEditor: View {
                 Text("IntroDB 填写 /segments 之前的地址；TheIntroDB 可填写服务根地址或含 /v4 的地址。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            .keyboardDismissToolbar()
             .navigationTitle("数据库设置")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

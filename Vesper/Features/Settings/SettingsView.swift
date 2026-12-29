@@ -155,6 +155,7 @@ struct AppLockScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { Rectangle().fill(.regularMaterial).ignoresSafeArea() }
         .contentShape(Rectangle())
+        .keyboardDismissToolbar()
         .task(id: appLock.authenticationRequestID) {
             pin = ""
             errorMessage = nil

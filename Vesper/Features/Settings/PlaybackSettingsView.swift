@@ -107,6 +107,7 @@ struct PlaybackSettingsView: View {
 
 struct SubtitleSettingsView: View {
     @AppStorage(SubtitleProvider.orderKey) private var providerOrder = ""
+    @FocusState private var focusedProvider: SubtitleProvider?
     @State private var expanded: SubtitleProvider?
     @State private var editMode: EditMode = .inactive
     private var providers: [SubtitleProvider] { SubtitleProvider.ordered(providerOrder) }
@@ -116,7 +117,8 @@ struct SubtitleSettingsView: View {
             SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "管理在线字幕源。字幕样式与同步可在播放界面调整。")
             SettingsSection("字幕源搜索顺序") {
                 ForEach(providers, id: \.self) { provider in
-                    SubtitleProviderSettings(provider: provider, expanded: $expanded, sorting: editMode.isEditing)
+                    SubtitleProviderSettings(provider: provider, expanded: $expanded, focusedProvider: $focusedProvider,
+                                             sorting: editMode.isEditing)
                 }
                 .onMove { offsets, destination in
                     var updated = providers
@@ -127,6 +129,7 @@ struct SubtitleSettingsView: View {
                 Text("按顺序搜索已启用且已保存 API Key 的字幕源。点按网站名称设置密钥，点按「编辑」调整顺序。")
             }
         }
+        .keyboardDismissToolbar()
         .navigationTitle("字幕设置")
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
@@ -141,6 +144,26 @@ struct SubtitleSettingsView: View {
     }
 }
 
+/// Keep the provider name at full opacity; only the disclosure indicator responds to a press.
+private struct SubtitleDisclosureStyle: ButtonStyle {
+    let expanded: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(expanded ? 180 : 0))
+                .opacity(configuration.isPressed ? 0.5 : 1)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
 private struct SubtitleProviderSettings: View {
     let provider: SubtitleProvider
     @Binding var expanded: SubtitleProvider?
@@ -150,12 +173,15 @@ private struct SubtitleProviderSettings: View {
     @State private var saved = ""
     @State private var loaded = false
     @State private var failed = false
-    @FocusState private var focused: Bool
+    let focusedProvider: FocusState<SubtitleProvider?>.Binding
+    private var focused: Bool { focusedProvider.wrappedValue == provider }
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(provider: SubtitleProvider, expanded: Binding<SubtitleProvider?>, sorting: Bool) {
+    init(provider: SubtitleProvider, expanded: Binding<SubtitleProvider?>,
+         focusedProvider: FocusState<SubtitleProvider?>.Binding, sorting: Bool) {
         self.provider = provider
         _expanded = expanded
+        self.focusedProvider = focusedProvider
         self.sorting = sorting
         _enabled = AppStorage(wrappedValue: provider == .open, provider.preference)
     }
@@ -177,18 +203,11 @@ private struct SubtitleProviderSettings: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: provider.rawValue).font(.body)
-                            HStack(spacing: 5) {
-                                Text(status).font(.subheadline)
-                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.caption.weight(.semibold)).accessibilityHidden(true)
-                            }
-                            .foregroundStyle(.secondary)
+                            Text(status).font(.subheadline).foregroundStyle(.secondary)
                         }
                         .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SubtitleDisclosureStyle(expanded: isExpanded))
                     .accessibilityHint(isExpanded ? Text("收起") : Text("展开"))
                     Toggle(isOn: $enabled) { Text(verbatim: provider.rawValue) }
                         .toggleStyle(.switch).labelsHidden().fixedSize()
@@ -197,15 +216,32 @@ private struct SubtitleProviderSettings: View {
                         }
                 }
                 if isExpanded {
-                    Divider()
-                    SecureField("API Key", text: $key)
-                        .accessibilityLabel(Text(verbatim: "API Key"))
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($focused)
-                        .submitLabel(.done)
-                        .onChange(of: key) { _, _ in failed = false }
-                        .onSubmit { save() }
+                    HStack(spacing: 10) {
+                        Image(systemName: "key.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(focused ? Color.accentColor : Color.secondary)
+                            .accessibilityHidden(true)
+                        SecureField("API Key", text: $key)
+                            .accessibilityLabel(Text(verbatim: "API Key"))
+                            .textFieldStyle(.plain)
+                            .font(.body)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused(focusedProvider, equals: provider)
+                            .submitLabel(.done)
+                            .onChange(of: key) { _, _ in failed = false }
+                            .onSubmit { save() }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(failed ? Color.red : focused ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { focusedProvider.wrappedValue = provider }
                     if failed { Label("请检查 API Key", systemImage: "exclamationmark.circle").foregroundStyle(.red) }
                     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                     layout {
@@ -239,7 +275,7 @@ private struct SubtitleProviderSettings: View {
             saved = value
             key = value
             failed = false
-            focused = false
+            focusedProvider.wrappedValue = nil
             expanded = nil
         } catch { failed = true }
     }
@@ -350,6 +386,7 @@ struct PlayerSubtitleSettingsView: View {
             let image = await session.scrubPreview(at: session.currentTime)
             if !Task.isCancelled { previewImage = image }
         }
+        .alertKeyboardDismissToolbar(isPresented: editingDelay)
         .alert("字幕延迟", isPresented: $editingDelay) {
             TextField("字幕延迟", text: $delayText).keyboardType(.numbersAndPunctuation)
             Button("取消", role: .cancel) {}
@@ -444,6 +481,7 @@ struct DanmakuSettingsView: View {
                               description: "调整弹幕字号、速度、透明度和显示区域，管理屏蔽规则与在线 API。")
             DanmakuPreferenceSections(showsSourceManagement: true)
         }
+        .keyboardDismissToolbar()
         .navigationTitle("弹幕设置")
         .toolbarTitleDisplayMode(.inline)
     }

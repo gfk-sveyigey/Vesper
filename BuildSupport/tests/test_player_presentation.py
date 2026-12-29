@@ -3,6 +3,21 @@ from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 class PlayerPresentationTests(unittest.TestCase):
+    def test_keyboard_dismiss_is_scoped_to_non_search_forms(self):
+        root = ROOT / 'Vesper/Features'
+        shared = (root / 'Settings/SettingsComponents.swift').read_text()
+        self.assertIn('ToolbarItemGroup(placement: .keyboard)', shared)
+        self.assertIn('keyboard.chevron.compact.down', shared)
+        self.assertIn('UIResponder.resignFirstResponder', shared)
+        for path, count in [('Settings/PlaybackSettingsView', 2), ('Settings/DebugSettingsView', 1),
+                            ('Settings/SettingsView', 1), ('Settings/EmbySkipDatabasesView', 1),
+                            ('Sources/EmbySourceEditor', 2), ('Sources/EmbyIconLibraryViews', 1),
+                            ('Player/DanmakuOverlay', 1), ('Player/DanmakuAPISettingsView', 1),
+                            ('Player/SubtitleSearch', 0)]:
+            self.assertEqual((root / (path + '.swift')).read_text().count('.keyboardDismissToolbar()'), count, path)
+        for path in ('Media/LocalFilesView.swift', 'Settings/PlaybackSettingsView.swift'):
+            self.assertIn('.alertKeyboardDismissToolbar(isPresented:', (root / path).read_text())
+
     def test_playback_lock_defaults_and_escape_path(self):
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         interaction = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()

@@ -346,6 +346,7 @@ private struct DanmakuAPIEditor: View {
                 }
             }
         }
+        .keyboardDismissToolbar()
         .navigationTitle(isNew ? "添加弹幕 API" : "编辑弹幕 API")
         .toolbarTitleDisplayMode(.inline)
         .toolbar {

@@ -35,3 +35,9 @@
 默认两个阈值都是 70%，冲突时方向优先，吸附时长 300 ms。例如预测进度为 40% 时两个条件同时成立，向上浏览与向下返回可以得到不同结果。调试时要同时记录预测偏移和方向。
 
 回归入口：[几何测试](../../BuildSupport/tests/test_media_header_geometry.py)、[标签导航](../../BuildSupport/tests/test_tab_header_navigation.py)、[轮播底部模糊](../../BuildSupport/tests/test_carousel_shared_bottom_blur.py)。真机另测快速反向拖动、吸附中再次触摸、大字号和不同顶部安全区。
+
+## 收起键盘
+
+非搜索表单在页面级使用一次 `keyboardDismissToolbar()`，不在每个输入框或全局导航栈重复添加。本地文件命名和字幕延迟的系统弹窗改用 `alertKeyboardDismissToolbar`，仅在对应弹窗显示时为其输入框提供附件按钮。搜索页保留系统搜索键和取消行为。
+
+真机回归：检查数字密码、Emby 线路端口、弹幕屏蔽词、API Key、文件重命名和字幕延迟。工具栏右侧只出现一个收起按钮；点击后输入保留，不触发提交、关闭弹窗或解锁。重新聚焦、切换输入框并返回搜索页，确认按钮没有重复或残留。

@@ -66,6 +66,7 @@
 "获取 API Key" = "Get API Key";
 "选择字幕语言" = "Choose Subtitle Language";
 "字幕源搜索顺序" = "Subtitle Search Order";
+"收起键盘" = "Hide Keyboard";
 "未设置 API Key" = "No API key";
 "已保存 API Key" = "API key saved";
 "更改未保存" = "Unsaved changes";

@@ -44,6 +44,7 @@ struct EmbySourceEditor: View {
                         if entry == .icon { showingIconOptions = true }
                     }
             }
+            .keyboardDismissToolbar()
             .navigationTitle(source == nil ? "添加 Emby 来源" : "编辑 Emby 来源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -290,6 +291,7 @@ struct EmbyRouteEditor: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("HTTPS", isOn: $https)
             }
+            .keyboardDismissToolbar()
             .navigationTitle(draft.address.isEmpty ? "添加线路" : "编辑线路")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

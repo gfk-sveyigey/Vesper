@@ -175,6 +175,7 @@ struct DebugSettingsView: View {
                 }
             }
         }
+        .keyboardDismissToolbar()
     }
 
     private static let headerMetrics: [MediaLayoutSettings.Metric] = [

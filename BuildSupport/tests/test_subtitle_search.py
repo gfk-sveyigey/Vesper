@@ -85,8 +85,13 @@ precondition(SubtitleTimeline().frame(at: 0).text.isEmpty)
         page = settings.split('struct SubtitleSettingsView:', 1)[1].split('struct PlayerSubtitleSettingsView:', 1)[0]
         self.assertEqual(page.count('ForEach(providers'), 1)
         self.assertIn('EditButton()', page)
+        self.assertEqual(page.count('.keyboardDismissToolbar()'), 1)
+        self.assertIn('.focused(focusedProvider, equals: provider)', page)
         self.assertIn('if on && saved.isEmpty { expanded = provider }', page)
         self.assertIn('if isExpanded {', page)
+        self.assertIn('.buttonStyle(SubtitleDisclosureStyle(expanded: isExpanded))', page)
+        self.assertIn('.textFieldStyle(.plain)', page)
+        self.assertNotIn('.textFieldStyle(.roundedBorder)', page)
         self.assertIn('guard !loaded else { return }', page)
         self.assertIn('if key != saved { return "更改未保存" }', page)
         self.assertIn('.onMove', settings)
@@ -111,7 +116,7 @@ precondition(SubtitleTimeline().frame(at: 0).text.isEmpty)
             text = strings.read_text()
             for key in ('停止搜索', '清除搜索', '清除筛选', '筛选', '全部', '字幕源搜索失败', '字幕格式', '字幕来源', '没有符合筛选条件的字幕',
                         '选择字幕语言', '字幕源搜索顺序', '搜索字幕', '片名或番号', '全部语言', '返回搜索结果', '请检查 API Key', '获取 API Key',
-                        '未设置 API Key', '已保存 API Key', '更改未保存', '展开', '收起', '按顺序搜索已启用且已保存 API Key 的字幕源。点按网站名称设置密钥，点按「编辑」调整顺序。',
+                        '收起键盘', '未设置 API Key', '已保存 API Key', '更改未保存', '展开', '收起', '按顺序搜索已启用且已保存 API Key 的字幕源。点按网站名称设置密钥，点按「编辑」调整顺序。',
                         '在线字幕源', '管理在线字幕源。字幕样式与同步可在播放界面调整。', '请在字幕设置中启用字幕源并保存 API Key。',
                         '已达到请求或下载上限', '无法获取字幕，请重试。', '未找到可用字幕'):
                 self.assertEqual(text.count(f'"{key}" ='), 1, strings)

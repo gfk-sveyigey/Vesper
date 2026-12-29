@@ -118,6 +118,7 @@ struct PlayerDanmakuSettingsView: View {
             }
             DanmakuPreferenceSections()
         }
+        .keyboardDismissToolbar()
         .navigationTitle("弹幕设置")
         .toolbarTitleDisplayMode(.inline)
     }

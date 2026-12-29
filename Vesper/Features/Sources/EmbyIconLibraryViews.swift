@@ -82,6 +82,7 @@ private struct EmbyIconLibraryEditor: View {
                 if saving { ProgressView().frame(maxWidth: .infinity) }
                 if let error { Text(verbatim: error).foregroundStyle(.red) }
             }
+            .keyboardDismissToolbar()
             .navigationTitle(isNew ? "添加图标库" : "编辑图标库").toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
