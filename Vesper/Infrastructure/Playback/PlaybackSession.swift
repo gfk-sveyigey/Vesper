@@ -543,9 +543,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 }
                 let startPosition: Double
                 if let position { startPosition = position }
-                else if self.effectivePlayed(for: item) || automaticAdvance {
+                else if automaticAdvance || !PlaybackPreferences.remembersProgress {
                     startPosition = 0
-                } else if !PlaybackPreferences.remembersProgress {
+                } else if source?.kind == .local {
+                    // A watched local file can have a newer, unfinished viewing.
+                    startPosition = self.savedProgress(for: item)
+                } else if self.effectivePlayed(for: item) {
                     startPosition = 0
                 } else if let source, source.kind == .emby {
                     if let warmed, warmed.progressPriority == EmbyProgressPriority.sources {

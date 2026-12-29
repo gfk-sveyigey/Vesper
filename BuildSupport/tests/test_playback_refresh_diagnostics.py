@@ -82,8 +82,7 @@ class PlaybackRefreshDiagnosticsTests(unittest.TestCase):
     def test_automatic_episode_advance_starts_at_zero_and_skips_intro_afterward(self):
         session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
         load = session.split('private func load(_ item:', 1)[1].split('func togglePlayback()', 1)[0]
-        self.assertIn('self.effectivePlayed(for: item) || automaticAdvance', load)
-        self.assertIn('startPosition = 0', load)
+        self.assertRegex(load, r'else if automaticAdvance \|\| !PlaybackPreferences.remembersProgress \{\s*startPosition = 0')
         skip = session.split('private func applySkipMarkers()', 1)[1].split('private func prepareNextEpisodeIfNeeded()', 1)[0]
         self.assertIn('playNext(nextQueueItem, source: source, automaticAdvance: true)', skip)
 

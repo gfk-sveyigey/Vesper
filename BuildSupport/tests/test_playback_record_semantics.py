@@ -6,6 +6,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PlaybackRecordSemanticsTests(unittest.TestCase):
+    def test_local_resume_precedes_watched_flag_even_for_protected_sources(self):
+        source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        start = source.split("let startPosition: Double", 1)[1].split("configuration.position = startPosition", 1)[0]
+        local = start.index("else if source?.kind == .local")
+        watched = start.index("else if self.effectivePlayed(for: item)")
+        self.assertLess(start.index("if let position"), local)
+        self.assertLess(start.index("automaticAdvance || !PlaybackPreferences.remembersProgress"), local)
+        self.assertIn("startPosition = self.savedProgress(for: item)", start[local:watched])
+        self.assertNotIn("protected", start.lower())
+
     def test_mark_unplayed_does_not_clear_resume_progress(self):
         source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         change = source.split("func setPlayed(_ played:", 1)[1].split("private func submitPlayed", 1)[0]
