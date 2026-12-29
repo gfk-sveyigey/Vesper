@@ -194,9 +194,10 @@ private struct KeyboardDismissBarModifier: ViewModifier {
                         } label: {
                             Image(systemName: "keyboard.chevron.compact.down")
                         }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.circle)
-                        .controlSize(.large)
+                        .frame(width: 44, height: 44)
+                        .buttonStyle(.plain)
+                        .tint(.primary)
+                        .glassEffect(.regular.interactive(), in: .circle)
                         .accessibilityLabel(Text("收起键盘"))
                     }
                     .padding(.horizontal, 16)

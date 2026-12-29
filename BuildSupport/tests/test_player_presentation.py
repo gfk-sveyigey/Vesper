@@ -23,8 +23,9 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('UIResponder.resignFirstResponder', shared)
         modifier = shared.split('private struct KeyboardDismissBarModifier', 1)[1].split('extension View', 1)[0]
         self.assertIn('.safeAreaInset(edge: .bottom, spacing: 8)', modifier)
-        self.assertIn('.buttonStyle(.bordered)', modifier)
-        self.assertIn('.buttonBorderShape(.circle)', modifier)
+        self.assertIn('.glassEffect(.regular.interactive(), in: .circle)', modifier)
+        self.assertIn('.tint(.primary)', modifier)
+        self.assertNotIn('.buttonStyle(.bordered)', modifier)
         self.assertIn('keyboardWillShowNotification', modifier)
         self.assertIn('keyboardWillHideNotification', modifier)
         self.assertNotIn('ToolbarItemGroup(placement: .keyboard)', modifier)
