@@ -29,8 +29,8 @@ struct PlayerGestureSettingsView: View {
                 Text("长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。")
             }
             ForEach(gestureEntries) { entry in
-                gestureSection(entry.kind, fingers: entry.fingers, pair: entry.pair)
-                    .disabled(holdEnabled && entry.fingers == 1 && entry.kind == .longPress)
+                let occupied = holdEnabled && entry.fingers == 1 && entry.kind == .longPress
+                gestureSection(entry.kind, fingers: entry.fingers, pair: entry.pair, occupied: occupied)
             }
         }
         .contentMargins(.top, 0, for: .scrollContent)
@@ -113,7 +113,7 @@ struct PlayerGestureSettingsView: View {
         return PlayerGesturePreferences.pairEnabled(pair, fingers)
     }
 
-    private func gestureSection(_ kind: PlayerGestureKind, fingers: Int, pair: PlayerGesturePair?) -> some View {
+    private func gestureSection(_ kind: PlayerGestureKind, fingers: Int, pair: PlayerGesturePair?, occupied: Bool) -> some View {
         let count = PlayerGesturePreferences.count(for: kind, fingers: fingers)
         return SettingsSection {
             (Text(fingers == 1 ? "单指" : "双指") + Text(" ") + Text(pair?.title ?? kind.title))
@@ -137,7 +137,10 @@ struct PlayerGestureSettingsView: View {
                     .pickerStyle(.menu)
                 }
             }
+        } footer: {
+            if occupied { Text("此手势已被长按倍速占用") }
         }
+        .disabled(occupied)
     }
 
     private func layoutBinding(_ kind: PlayerGestureKind, _ fingers: Int) -> Binding<Int> {

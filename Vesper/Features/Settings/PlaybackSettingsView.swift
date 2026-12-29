@@ -107,6 +107,8 @@ struct PlaybackSettingsView: View {
 
 struct SubtitleSettingsView: View {
     @AppStorage(SubtitleProvider.orderKey) private var providerOrder = ""
+    @State private var expanded: SubtitleProvider?
+    @State private var editMode: EditMode = .inactive
     private var providers: [SubtitleProvider] { SubtitleProvider.ordered(providerOrder) }
 
     var body: some View {
@@ -114,65 +116,131 @@ struct SubtitleSettingsView: View {
             SettingsIntroCard(title: "字幕设置", symbol: "captions.bubble", description: "管理在线字幕源。字幕样式与同步可在播放界面调整。")
             SettingsSection("字幕源搜索顺序") {
                 ForEach(providers, id: \.self) { provider in
-                    Text(verbatim: provider.rawValue)
+                    SubtitleProviderSettings(provider: provider, expanded: $expanded, sorting: editMode.isEditing)
                 }
                 .onMove { offsets, destination in
                     var updated = providers
                     updated.move(fromOffsets: offsets, toOffset: destination)
                     providerOrder = updated.map(\.rawValue).joined(separator: "|")
                 }
-            }
-            .environment(\.editMode, .constant(.active))
-            ForEach(providers, id: \.self) { provider in
-                SubtitleProviderSettings(provider: provider)
+            } footer: {
+                Text("按顺序搜索已启用且已保存 API Key 的字幕源。点按网站名称设置密钥，点按「编辑」调整顺序。")
             }
         }
         .navigationTitle("字幕设置")
         .toolbarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                EditButton().environment(\.editMode, $editMode)
+            }
+        }
+        .environment(\.editMode, $editMode)
+        .onChange(of: editMode) { _, mode in
+            if mode.isEditing { expanded = nil }
+        }
     }
 }
 
 private struct SubtitleProviderSettings: View {
     let provider: SubtitleProvider
+    @Binding var expanded: SubtitleProvider?
+    let sorting: Bool
     @AppStorage private var enabled: Bool
     @State private var key = ""
     @State private var saved = ""
+    @State private var loaded = false
     @State private var failed = false
+    @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(provider: SubtitleProvider) {
+    init(provider: SubtitleProvider, expanded: Binding<SubtitleProvider?>, sorting: Bool) {
         self.provider = provider
+        _expanded = expanded
+        self.sorting = sorting
         _enabled = AppStorage(wrappedValue: provider == .open, provider.preference)
     }
 
+    private var isExpanded: Bool { expanded == provider }
+    private var status: LocalizedStringKey {
+        if key != saved { return "更改未保存" }
+        return saved.isEmpty ? "未设置 API Key" : "已保存 API Key"
+    }
+
     var body: some View {
-        SettingsSection {
-            Toggle(isOn: $enabled) { Text(verbatim: provider.rawValue) }
-            if enabled {
-                SecureField("API Key", text: $key)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .onChange(of: key) { _, _ in failed = false }
-                    .onSubmit { save() }
-                HStack {
-                    Link("获取 API Key", destination: provider.registration)
-                    Spacer()
-                    Button("保存") { save() }.disabled(key == saved)
-                }.buttonStyle(.borderless)
-                if failed { Text("请检查 API Key").foregroundStyle(.red) }
+        VStack(alignment: .leading, spacing: 12) {
+            if sorting {
+                Text(verbatim: provider.rawValue).font(.body)
+            } else {
+                HStack(spacing: 12) {
+                    Button {
+                        expanded = isExpanded ? nil : provider
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: provider.rawValue).font(.body)
+                            HStack(spacing: 5) {
+                                Text(status).font(.subheadline)
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption.weight(.semibold)).accessibilityHidden(true)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(isExpanded ? Text("收起") : Text("展开"))
+                    Toggle(isOn: $enabled) { Text(verbatim: provider.rawValue) }
+                        .toggleStyle(.switch).labelsHidden().fixedSize()
+                        .onChange(of: enabled) { _, on in
+                            if on && saved.isEmpty { expanded = provider }
+                        }
+                }
+                if isExpanded {
+                    Divider()
+                    SecureField("API Key", text: $key)
+                        .accessibilityLabel(Text(verbatim: "API Key"))
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onChange(of: key) { _, _ in failed = false }
+                        .onSubmit { save() }
+                    if failed { Label("请检查 API Key", systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                    layout {
+                        Link(destination: provider.registration) {
+                            Label("获取 API Key", systemImage: "arrow.up.right.square")
+                                .frame(minHeight: 44)
+                        }
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                        Button(action: save) {
+                            Text("保存").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .disabled(key == saved)
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
         }
         .onAppear {
+            guard !loaded else { return }
             saved = SubtitleKey(provider: provider).read()
             key = saved
+            loaded = true
         }
     }
 
     private func save() {
+        guard key != saved else { return }
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try SubtitleKey(provider: provider).save(value)
             saved = value
             key = value
             failed = false
+            focused = false
+            expanded = nil
         } catch { failed = true }
     }
 }

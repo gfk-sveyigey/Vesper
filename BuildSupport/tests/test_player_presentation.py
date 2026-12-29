@@ -11,7 +11,12 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('return kind == .doubleTap ? .close : .none', mapping)
         self.assertIn('lockedOrientation ?? .allButUpsideDown', interaction)
         menu = player.split('playbackOptionButton("屏幕控制"', 1)[1].split('bottomAction(', 1)[0]
+        self.assertIn('symbol: "lock.rotation"', menu)
         self.assertIn('requestRotation(!landscape)', menu)
+        rotation = player.split('private func requestRotation(', 1)[1].split('private func menuVisibilityChanged', 1)[0]
+        self.assertIn('scene.requestGeometryUpdate', rotation)
+        self.assertNotIn('menuPresented', rotation)
+        self.assertNotIn('pendingRotation', player)
         self.assertIn('setPlaybackLock(true)', menu)
         self.assertIn('if !double && fingers == 1 { unlockVisible.toggle() }', player)
         self.assertIn('glassButton("解除播放锁定"', player)
@@ -395,6 +400,8 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('Toggle("长按倍速"'))
         self.assertLess(settings.index('Toggle("长按倍速"'), settings.index('ForEach(gestureEntries)'))
         self.assertIn("holdEnabled && entry.fingers == 1 && entry.kind == .longPress", settings)
+        self.assertIn('if occupied { Text("此手势已被长按倍速占用") }', settings)
+        self.assertIn('.disabled(occupied)', settings)
         self.assertIn("min(driver.maximumPlaybackRate, max(0.5, rate))", session)
         self.assertIn("if phase != .active { setTemporaryRate(nil) }", session)
         self.assertIn("engine?.setRate(temporaryRate ?? configuration.rate)", driver)
