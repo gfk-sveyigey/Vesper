@@ -1033,6 +1033,8 @@
 "减慢至 %g×" = "Lecture ralentie à %g×";
 
 "主线路" = "Connexion principale";
+"可选" = "Facultatif";
+"必填" = "Obligatoire";
 "线路名称" = "Nom de la connexion";
 "备用线路 %lld" = "Connexion secondaire %lld";
 

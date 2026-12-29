@@ -1033,6 +1033,8 @@
 "减慢至 %g×" = "Auf %g× verlangsamt";
 
 "主线路" = "Hauptverbindung";
+"可选" = "Optional";
+"必填" = "Erforderlich";
 "线路名称" = "Verbindungsname";
 "备用线路 %lld" = "Alternative Verbindung %lld";
 

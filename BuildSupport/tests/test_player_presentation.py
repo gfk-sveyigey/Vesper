@@ -3,6 +3,13 @@ from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 class PlayerPresentationTests(unittest.TestCase):
+    def test_emby_input_columns_share_layout(self):
+        editor = (ROOT / 'Vesper/Features/Sources/EmbySourceEditor.swift').read_text()
+        for title in ('名称', '备注', '用户名', '密码', '线路名称', '域名', '端口', '路径'):
+            self.assertIn(f'EmbyInputRow("{title}")', editor)
+        self.assertIn('width: stacked ? nil : labelWidth', editor)
+        self.assertIn('.multilineTextAlignment(.leading)', editor)
+
     def test_keyboard_dismiss_is_scoped_to_non_search_forms(self):
         root = ROOT / 'Vesper/Features'
         shared = (root / 'Settings/SettingsComponents.swift').read_text()

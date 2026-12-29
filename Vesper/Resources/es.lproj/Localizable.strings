@@ -1033,6 +1033,8 @@
 "减慢至 %g×" = "Velocidad reducida a %g×";
 
 "主线路" = "Conexión principal";
+"可选" = "Opcional";
+"必填" = "Obligatorio";
 "线路名称" = "Nombre de la conexión";
 "备用线路 %lld" = "Conexión alternativa %lld";
 

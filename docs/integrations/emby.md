@@ -2,6 +2,10 @@
 
 [文档索引](../index.md) · [媒体版本](emby-details.md) · [片头片尾](skip-markers.md) · [观看记录](trakt.md)
 
+## 来源与线路表单
+
+添加和编辑共用 `EmbyInputRow`。检查名称、备注、用户名、密码与线路各字段的标签等宽、输入起点对齐；字号达到 XX Large 时改为上下排列。回归时检查多行备注、保留登录凭据的提示、端口数字键盘右上角收起按钮。
+
 ## 连接和浏览
 
 1. [来源编辑器](../../Vesper/Features/Sources/EmbySourceEditor.swift) 收集地址、账号和连接选项。[EmbyAccountStore](../../Vesper/Infrastructure/Sources/EmbyAccountStore.swift) 负责认证、保存账号和按来源取得客户端。

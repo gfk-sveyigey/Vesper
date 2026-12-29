@@ -1033,6 +1033,8 @@
 "减慢至 %g×" = "Slowed down to %g×";
 
 "主线路" = "Primary connection";
+"可选" = "Optional";
+"必填" = "Required";
 "线路名称" = "Connection name";
 "备用线路 %lld" = "Alternate connection %lld";
 
