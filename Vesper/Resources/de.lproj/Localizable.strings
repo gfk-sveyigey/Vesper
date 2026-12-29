@@ -820,6 +820,7 @@
 "端口" = "Port";
 "路径" = "Pfad";
 "账户" = "Konto";
+"用户" = "Benutzer";
 "用户名" = "Benutzername";
 "密码" = "Passwort";
 "隐藏密码" = "Passwort ausblenden";

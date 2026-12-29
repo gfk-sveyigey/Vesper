@@ -5,7 +5,8 @@ ROOT = Path(__file__).resolve().parents[2]
 class PlayerPresentationTests(unittest.TestCase):
     def test_emby_input_columns_share_layout(self):
         editor = (ROOT / 'Vesper/Features/Sources/EmbySourceEditor.swift').read_text()
-        for title in ('名称', '备注', '用户名', '密码', '线路名称', '域名', '端口', '路径'):
+        self.assertIn('.navigationTitle(Text(verbatim: "Emby"))', editor)
+        for title in ('名称', '备注', '用户', '密码', '域名', '端口', '路径'):
             self.assertRegex(editor, rf'EmbyInputRow\("{title}"(?:, showsSeparator: true)?\)')
         self.assertIn('width: stacked ? nil : labelWidth', editor)
         self.assertIn('.multilineTextAlignment(.leading)', editor)
@@ -13,6 +14,11 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.frame(minHeight: stacked ? 56 : 42)', editor)
         identity = editor.split('private var identityFields:', 1)[1].split('private var settingsForm:', 1)[0]
         self.assertIn('EmbyInputRow("名称", showsSeparator: true)', identity)
+        self.assertIn('.padding(.vertical, 2)', identity)
+        self.assertIn('compactWidth: CGFloat = 40', editor)
+        for prompt in ('名称（可选）', '备注（可选）', '用户', '线路名称（可选）', '域名（必填）', '端口（可选）', '路径（可选）'):
+            self.assertIn(f'TextField("{prompt}"', editor)
+        self.assertIn('SecureField("密码"', editor)
         self.assertIn('Divider()', editor)
         self.assertNotIn('Divider().padding(.leading', editor)
 

@@ -820,6 +820,7 @@
 "端口" = "Puerto";
 "路径" = "Ruta";
 "账户" = "Cuenta";
+"用户" = "Usuario";
 "用户名" = "Nombre de usuario";
 "密码" = "Contraseña";
 "隐藏密码" = "Ocultar contraseña";

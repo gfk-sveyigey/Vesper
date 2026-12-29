@@ -4,7 +4,10 @@ import UIKit
 
 private struct EmbyInputRow<Field: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 88
+    @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .body) private var compactWidth: CGFloat = 40
+    @ScaledMetric(relativeTo: .body) private var standardWidth: CGFloat = 88
+    private var labelWidth: CGFloat { locale.language.languageCode?.identifier == "zh" ? compactWidth : standardWidth }
     let title: LocalizedStringKey
     let field: Field
     var showsSeparator = false
@@ -83,7 +86,7 @@ struct EmbySourceEditor: View {
                     }
             }
             .keyboardDismissToolbar()
-            .navigationTitle(source == nil ? "添加 Emby 来源" : "编辑 Emby 来源")
+            .navigationTitle(Text(verbatim: "Emby"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -155,9 +158,9 @@ struct EmbySourceEditor: View {
     private var identityFields: some View {
         HStack(spacing: 16) {
             VStack(spacing: 0) {
-                EmbyInputRow("名称", showsSeparator: true) { TextField("可选", text: $title) }
+                EmbyInputRow("名称", showsSeparator: true) { TextField("名称（可选）", text: $title) }
                 EmbyInputRow("备注") {
-                    TextField("可选", text: $note, axis: .vertical).lineLimit(1...3)
+                    TextField("备注（可选）", text: $note, axis: .vertical).lineLimit(1...3)
                 }
             }
             Menu {
@@ -171,7 +174,7 @@ struct EmbySourceEditor: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 2)
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -185,12 +188,12 @@ struct EmbySourceEditor: View {
             }
             Section("账户") {
                 Group {
-                    EmbyInputRow("用户名") {
-                        TextField("", text: $username)
+                    EmbyInputRow("用户") {
+                        TextField("用户", text: $username)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                     EmbyInputRow("密码") {
-                        SecureField("", text: $password, prompt: source?.emby?.userID == nil ? nil : Text("已保留登录凭据"))
+                        SecureField("密码", text: $password, prompt: source?.emby?.userID == nil ? Text("密码") : Text("已保留登录凭据"))
                     }
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
@@ -324,14 +327,14 @@ struct EmbyRouteEditor: View {
         NavigationStack {
             Form {
                 Group {
-                    EmbyInputRow("线路名称") { TextField("可选", text: $draft.name) }
+                    EmbyInputRow("名称") { TextField("线路名称（可选）", text: $draft.name) }
                     EmbyInputRow("域名") {
-                        TextField("必填", text: $host)
+                        TextField("域名（必填）", text: $host)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                     }
-                    EmbyInputRow("端口") { TextField("可选", text: $port).keyboardType(.numberPad) }
+                    EmbyInputRow("端口") { TextField("端口（可选）", text: $port).keyboardType(.numberPad) }
                     EmbyInputRow("路径") {
-                        TextField("可选", text: $path)
+                        TextField("路径（可选）", text: $path)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                 }
