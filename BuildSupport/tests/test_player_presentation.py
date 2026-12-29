@@ -9,6 +9,10 @@ class PlayerPresentationTests(unittest.TestCase):
             self.assertIn(f'EmbyInputRow("{title}")', editor)
         self.assertIn('width: stacked ? nil : labelWidth', editor)
         self.assertIn('.multilineTextAlignment(.leading)', editor)
+        self.assertIn('HStackLayout(alignment: .center, spacing: 12)', editor)
+        self.assertIn('.frame(minHeight: stacked ? 56 : 42)', editor)
+        identity = editor.split('private var identityFields:', 1)[1].split('private var settingsForm:', 1)[0]
+        self.assertNotIn('Divider()', identity)
 
     def test_keyboard_dismiss_is_scoped_to_non_search_forms(self):
         root = ROOT / 'Vesper/Features'
@@ -16,6 +20,10 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('ToolbarItemGroup(placement: .keyboard)', shared)
         self.assertIn('keyboard.chevron.compact.down', shared)
         self.assertIn('UIResponder.resignFirstResponder', shared)
+        toolbar = shared.split('func keyboardDismissToolbar()', 1)[1].split('/// Alert fields', 1)[0]
+        self.assertLess(toolbar.index('Spacer()'), toolbar.index('Button {'))
+        self.assertNotIn('HStack(spacing: 0)', toolbar)
+        self.assertIn('.accessibilityLabel(Text("收起键盘"))', toolbar)
         for path, count in [('Settings/PlaybackSettingsView', 2), ('Settings/DebugSettingsView', 1),
                             ('Settings/SettingsView', 1), ('Settings/EmbySkipDatabasesView', 1),
                             ('Sources/EmbySourceEditor', 2), ('Sources/EmbyIconLibraryViews', 1),

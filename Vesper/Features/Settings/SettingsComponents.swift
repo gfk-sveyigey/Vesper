@@ -184,19 +184,17 @@ extension View {
     func keyboardDismissToolbar() -> some View {
         toolbar {
             ToolbarItemGroup(placement: .keyboard) {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    Button {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                                        to: nil, from: nil, for: nil)
-                    } label: {
-                        Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
+                Spacer()
+                Button {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                    to: nil, from: nil, for: nil)
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .labelStyle(.iconOnly)
+                .accessibilityLabel(Text("收起键盘"))
             }
         }
     }

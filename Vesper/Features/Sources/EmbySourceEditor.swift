@@ -16,7 +16,7 @@ private struct EmbyInputRow<Field: View>: View {
     var body: some View {
         let stacked = typeSize >= .xxLarge
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         layout {
             Text(title)
                 .frame(width: stacked ? nil : labelWidth, alignment: .leading)
@@ -28,8 +28,8 @@ private struct EmbyInputRow<Field: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(Text(title))
         }
-        .padding(.vertical, 10)
-        .frame(minHeight: 44)
+        .padding(.vertical, stacked ? 8 : 3)
+        .frame(minHeight: stacked ? 56 : 42)
     }
 }
 
@@ -149,7 +149,6 @@ struct EmbySourceEditor: View {
         HStack(spacing: 16) {
             VStack(spacing: 0) {
                 EmbyInputRow("名称") { TextField("可选", text: $title) }
-                Divider()
                 EmbyInputRow("备注") {
                     TextField("可选", text: $note, axis: .vertical).lineLimit(1...3)
                 }
