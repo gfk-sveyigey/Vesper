@@ -123,6 +123,7 @@ struct EmbyRepositoryChecks {
         precondition(Set(metadata.links.map(\.name)) == ["IMDb", "豆瓣"])
         let seriesEpisodes = try await repository.seriesEpisodes(for: series, source: source)
         precondition(seriesEpisodes.map(\.season) == [1, 2] && seriesEpisodes.map(\.played) == [false, true])
+        precondition(seriesEpisodes.allSatisfy { $0.item.embySeriesID == series.id.localID })
         let episode = seriesEpisodes[0]
         precondition(episode.number == 2 && episode.item.resumePosition == 30)
         precondition(episode.item.embyPresentation?.overview == "Episode synopsis")
@@ -184,6 +185,29 @@ struct EmbyRepositoryChecks {
         precondition(audio.codec == "eac3" && audio.channels == 6 && audio.sampleRate == 48_000 && audio.isDefault)
         let subtitle = selectedVersion.streams.first { $0.type == "Subtitle" }!
         precondition(subtitle.isHearingImpaired && subtitle.isExternal && subtitle.deliveryMethod == "External")
+        #if canImport(CryptoKit)
+        let memory = SeriesPlaybackPreferences(source: source, episode: episode.item)!
+        memory.update {
+            $0.rate = 1.5
+            $0.audio = SeriesPlaybackPreferences.Track(EngineTrack(id: "old", name: "English", language: "en"))
+            $0.subtitle = SeriesPlaybackPreferences.Track(subtitle)
+            $0.format = EmbyVersionMatcher.format(selectedVersion)
+        }
+        let next = SeriesPlaybackPreferences(source: source, episode: seriesEpisodes[1].item)!
+        precondition(next.choices.rate == 1.5)
+        precondition(next.choices.audio?.match([subtitle], type: "Audio") == nil)
+        precondition(next.choices.audio?.match([audio], type: "Audio") == audio.id)
+        precondition(next.choices.subtitle?.match([subtitle], type: "Subtitle") == subtitle.id)
+        precondition(next.choices.version(in: details.mediaVersions)?.id == selectedVersion.id)
+        next.update { $0.subtitlesOff = true; $0.subtitle = nil }
+        precondition(memory.choices.selection([subtitle], type: "Subtitle") == nil)
+        precondition(memory.choices.rate == 1.5)
+        var otherAccount = source
+        otherAccount.emby?.userID = "other"
+        precondition(SeriesPlaybackPreferences(source: otherAccount, episode: episode.item)?.choices.rate == nil)
+        precondition(SeriesPlaybackPreferences(source: source, seriesID: "other")?.choices.rate == nil)
+        precondition(SeriesPlaybackPreferences(source: source, episode: item) == nil)
+        #endif
         item.embyMediaSourceID = "v2"
         let resource = try await repository.playbackResource(item: item, source: source, position: 30)
         precondition(resource.mediaSourceID == "v2" && resource.resumePosition == 30)

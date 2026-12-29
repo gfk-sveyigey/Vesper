@@ -25,7 +25,7 @@ ITEM = {'Id': 'movie', 'Name': 'Movie', 'Type': 'Movie', 'RunTimeTicks': 6000000
         'UserData': {'PlaybackPositionTicks': 300000000}, 'Overview': 'A movie',
         'ImageTags': {'Primary': 'movie-primary-tag'},
         'SeriesId': 'series', 'SeriesPrimaryImageTag': 'series-tag',
-        'MediaSources': [dict(MEDIA, Id='v1', Name='Version 1'), MEDIA]}
+        'MediaSources': [dict(MEDIA, Id='v1', Name='Version 1', Container='mp4'), MEDIA]}
 SERIES = {'Id': 'series', 'Name': 'Series', 'Type': 'Series', 'IsFolder': True,
           'DateCreated': '2026-11-18T01:58:30Z', 'PremiereDate': '2024-03-01',
           'Genres': ['Drama', 'Mystery'], 'Status': 'Continuing', 'OfficialRating': 'TV-14',
@@ -201,6 +201,7 @@ class Handler(BaseHTTPRequestHandler):
             next_season = dict(EPISODE, Id='next-season', ParentIndexNumber=2, IndexNumber=1,
                                UserData={'Played': True})
             next_season.pop('Name')
+            next_season.pop('SeriesId')
             first_season = dict(EPISODE, ParentIndexNumber=1, IndexNumber=2, Overview='Episode synopsis',
                                 ImageTags={'Thumb': 'episode-thumb'}, UserData={'Played': False, 'PlaybackPositionTicks': 300000000},
                                 MediaStreams=[{'Type': 'Video', 'Width': 3840, 'Height': 2160, 'VideoRangeType': 'DOVI'},
@@ -291,13 +292,20 @@ enum AppCacheStore {
         start = source.index('struct TraktMediaIdentity:')
         models += source[start:source.index('\n}', start) + 2] + '\n'
         source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
+        models += source[source.index('public struct EngineTrack'):source.index('public struct EngineDiagnosticMetric')]
         models += source[source.index('public struct EngineExternalSubtitle'):source.index('/// Value-only state')]
         source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
         models += source[source.index('struct TranscodedPlaybackResource'):source.index('/// The UI talks')]
         models += "\n@MainActor final class EmbyAccountStore { static let shared = EmbyAccountStore(); func client(for source: MediaSource) throws -> EmbyAPIClient { fatalError(\"Test must inject client\") } }\n"
+        models += '\n@MainActor enum PlaybackCore {\n'
+        models += source[source.index('    private static func trackLabel('):source.index('    private func poll(')]
+        models += '}\n'
         contracts = Path(temp) / 'Models.swift'; contracts.write_text('import Foundation\n' + models)
         units = [str(ROOT / 'Vesper/Infrastructure/Theme/VesperLocalization.swift'),
                         str(ROOT / 'Vesper/Infrastructure/Sources/EmbyAPIClient.swift'), str(contracts)]
+        preferences = ROOT / 'Vesper/Infrastructure/Playback/SeriesPlaybackPreferences.swift'
+        (Path(temp) / 'Preferences.swift').write_text('#if canImport(CryptoKit)\n' + preferences.read_text() + '\n#endif\n')
+        units.append(str(Path(temp) / 'Preferences.swift'))
         for name in [
             'Sources/Models/MediaModels.swift',
             'Sources/Contracts/MediaSourceContracts.swift',

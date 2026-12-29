@@ -9,6 +9,27 @@ import UIKit
 @MainActor
 enum PlayerOrientationPolicy {
     static var allowsLandscape = false
+    private static var lockedOrientation: UIInterfaceOrientationMask?
+    static var supportedOrientations: UIInterfaceOrientationMask {
+        allowsLandscape ? (lockedOrientation ?? .allButUpsideDown) : .portrait
+    }
+
+    static func setPlaybackLocked(_ locked: Bool, scene: UIWindowScene?) {
+        let scene = scene ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        if locked, allowsLandscape, let scene {
+            switch scene.effectiveGeometry.interfaceOrientation {
+            case .landscapeLeft: lockedOrientation = .landscapeLeft
+            case .landscapeRight: lockedOrientation = .landscapeRight
+            case .portrait: lockedOrientation = .portrait
+            default: lockedOrientation = nil
+            }
+        } else {
+            lockedOrientation = nil
+        }
+        update(allowsLandscape, scene: scene)
+    }
+
     static var isLandscape: Bool {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }?.effectiveGeometry.interfaceOrientation.isLandscape == true
     }
@@ -16,6 +37,7 @@ enum PlayerOrientationPolicy {
     static func update(_ enabled: Bool, scene: UIWindowScene? = nil) {
         let policyChanged = allowsLandscape != enabled
         allowsLandscape = enabled
+        if !enabled { lockedOrientation = nil }
         guard let scene = scene ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) else { return }
         scene.windows.forEach { window in
             if let controller = window.rootViewController { refresh(controller) }
@@ -53,7 +75,7 @@ final class VesperAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        PlayerOrientationPolicy.allowsLandscape ? .allButUpsideDown : .portrait
+        PlayerOrientationPolicy.supportedOrientations
     }
 }
 
@@ -87,14 +109,17 @@ enum PlayerGestureKind: String, CaseIterable, Identifiable {
 
 enum PlayerGestureAction: String, CaseIterable, Identifiable {
     case none, controls, playback, play, pause, backward, forward, brightnessUp, brightnessDown, volumeUp, volumeDown
-    case mute, showRegions, playlist, synopsis, details, debugInfo, rotate, fill, fillScreen, fitScreen, landscape, portrait, pictureInPicture, close, speedUp, speedDown, moreSettings, subtitles, danmaku, gestures
+    case previousEpisode, nextEpisode
+    case mute, showRegions, playlist, synopsis, details, debugInfo, rotate, playbackLock, fill, fillScreen, fitScreen, landscape, portrait, pictureInPicture, close, speedUp, speedDown, moreSettings, subtitles, danmaku, gestures
     var id: Self { self }
     var title: LocalizedStringKey {
         switch self {
         case .none: "无操作"; case .controls: "显隐控制层"; case .playback: "暂停或继续播放"
         case .play: "播放"; case .pause: "暂停"; case .backward: "快退"; case .forward: "快进"
         case .brightnessUp: "增大亮度"; case .brightnessDown: "减小亮度"; case .volumeUp: "增大音量"; case .volumeDown: "减小音量"
+        case .previousEpisode: "上一集"; case .nextEpisode: "下一集"
         case .mute: "静音或取消静音"; case .showRegions: "显示区域划分"; case .playlist: "播放列表"
+        case .playbackLock: "播放锁定"
         case .synopsis: "视频简介"; case .details: "详细信息"; case .debugInfo: "显隐调试信息"; case .rotate: "切换屏幕方向"; case .fill: "切换填充方式"
         case .fillScreen: "填满屏幕"; case .fitScreen: "完整显示"; case .landscape: "横屏"; case .portrait: "竖屏"
         case .pictureInPicture: "画中画"; case .close: "退出播放"; case .speedUp: "加快播放速度"; case .speedDown: "减慢播放速度"
@@ -121,12 +146,13 @@ enum PlayerGesturePair: String, CaseIterable, Identifiable {
 }
 
 enum PlayerGesturePairAction: String, CaseIterable, Identifiable {
-    case none, seek, volume, brightness, speed, playback, fill, orientation
+    case none, seek, volume, brightness, speed, playback, fill, orientation, episodes
     var id: Self { self }
     var title: LocalizedStringKey {
         switch self {
         case .none: "无操作"; case .seek: "调整播放进度"; case .volume: "调整音量"
         case .brightness: "调整亮度"; case .speed: "调整播放速度"; case .playback: "控制播放状态"
+        case .episodes: "剧集切换"
         case .fill: "调整填充方式"; case .orientation: "调整屏幕方向"
         }
     }
@@ -135,12 +161,17 @@ enum PlayerGesturePairAction: String, CaseIterable, Identifiable {
         case .none: .none; case .seek: positive ? .forward : .backward
         case .volume: positive ? .volumeUp : .volumeDown; case .brightness: positive ? .brightnessUp : .brightnessDown
         case .speed: positive ? .speedUp : .speedDown; case .playback: positive ? .play : .pause
+        case .episodes: positive ? .nextEpisode : .previousEpisode
         case .fill: positive ? .fillScreen : .fitScreen; case .orientation: positive ? .landscape : .portrait
         }
     }
 }
 
 enum PlayerGesturePreferences {
+    static let holdEnabledKey = "player.gesture.holdEnabled"
+    static let holdRateKey = "player.gesture.holdRate"
+    static let holdRates = (2...12).map { Double($0) / 4 }
+
     static func boundaries(for count: Int) -> [CGFloat] {
         if count == 1 { return [] }
         let defaults = UserDefaults.standard
@@ -193,7 +224,10 @@ enum PlayerGesturePreferences {
         if let pair = PlayerGesturePair.containing(kind), pairEnabled(pair, fingers) { return pairAction(pair, region, fingers).action(positive: kind == pair.positive) }
         if let saved = UserDefaults.standard.string(forKey: key(kind, region, fingers)), let action = PlayerGestureAction(rawValue: saved) { return action }
         if kind == .longPress { return .none }
-        if fingers == 2 { return kind == .doubleTap ? .close : .none }
+        if fingers == 2 {
+            if kind == .tap { return .playbackLock }
+            return kind == .doubleTap ? .close : .none
+        }
         switch kind {
         case .tap: return .controls
         case .doubleTap: return region == .left ? .backward : (region == .right ? .forward : .playback)
@@ -220,14 +254,14 @@ private extension CGFloat {
 /// Only the unobstructed video receives playback gestures; native controls own their touches.
 struct PlayerGestureSurface: UIViewRepresentable {
     var tapped: (PlayerGestureRegion, Int, Bool) -> Void
-    var held: (PlayerGestureRegion, Int) -> Void
+    var held: (PlayerGestureRegion, Int, CGFloat, UIGestureRecognizer.State) -> Void
     var panned: (PlayerGestureRegion, Int, PlayerGestureKind, CGFloat, UIGestureRecognizer.State) -> Void
     func makeUIView(context: Context) -> GestureView { GestureView() }
     func updateUIView(_ view: GestureView, context: Context) { view.tapped = tapped; view.panned = panned; view.held = held }
 
     final class GestureView: UIView, UIGestureRecognizerDelegate {
         var tapped: ((PlayerGestureRegion, Int, Bool) -> Void)?
-        var held: ((PlayerGestureRegion, Int) -> Void)?
+        var held: ((PlayerGestureRegion, Int, CGFloat, UIGestureRecognizer.State) -> Void)?
         var panned: ((PlayerGestureRegion, Int, PlayerGestureKind, CGFloat, UIGestureRecognizer.State) -> Void)?
         private var region = PlayerGestureRegion.center
         private var fingers = 1
@@ -268,9 +302,11 @@ struct PlayerGestureSurface: UIViewRepresentable {
             tapped?(PlayerGesturePreferences.region(at: sender.location(in: self), width: bounds.width, kind: kind, fingers: sender.numberOfTouchesRequired), sender.numberOfTouchesRequired, sender.numberOfTapsRequired == 2)
         }
         @objc private func hold(_ sender: UILongPressGestureRecognizer) {
-            guard sender.state == .began else { return }
             let fingers = sender.numberOfTouchesRequired
-            held?(PlayerGesturePreferences.region(at: sender.location(in: self), width: bounds.width, kind: .longPress, fingers: fingers), fingers)
+            let point = sender.location(in: self)
+            let startRegion = PlayerGesturePreferences.region(at: point, width: bounds.width, kind: .longPress, fingers: fingers)
+            let phase: UIGestureRecognizer.State = sender.numberOfTouches > fingers ? .cancelled : sender.state
+            held?(startRegion, fingers, point.y, phase)
         }
         @objc private func pan(_ sender: UIPanGestureRecognizer) {
             let delta = sender.translation(in: self)

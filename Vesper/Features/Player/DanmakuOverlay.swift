@@ -45,7 +45,7 @@ struct DanmakuOverlay: View {
                         Canvas { context, bounds in
                             guard preferences.enabled, !session.isPictureInPictureActive else { return }
                             let elapsed = session.isPlaying && !session.isSeeking && !session.isLoading
-                                ? min(0.5, max(0, timeline.date.timeIntervalSince(anchor))) * Double(session.playbackRate) : 0
+                                ? min(0.5, max(0, timeline.date.timeIntervalSince(anchor))) * Double(session.effectiveRate) : 0
                             let time = session.currentTime + elapsed - document.offset
                             // Binary search bounds the work to the short active window, not the entire file.
                             var low = 0, high = positions.count

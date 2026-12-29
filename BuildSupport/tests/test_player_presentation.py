@@ -3,6 +3,22 @@ from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 class PlayerPresentationTests(unittest.TestCase):
+    def test_playback_lock_defaults_and_escape_path(self):
+        player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        interaction = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
+        mapping = interaction.split('static func action(_ kind:', 1)[1].split('static var skipInterval', 1)[0]
+        self.assertLess(mapping.index('if let saved'), mapping.index('if kind == .tap { return .playbackLock }'))
+        self.assertIn('return kind == .doubleTap ? .close : .none', mapping)
+        self.assertIn('lockedOrientation ?? .allButUpsideDown', interaction)
+        menu = player.split('playbackOptionButton("屏幕控制"', 1)[1].split('bottomAction(', 1)[0]
+        self.assertIn('requestRotation(!landscape)', menu)
+        self.assertIn('setPlaybackLock(true)', menu)
+        self.assertIn('if !double && fingers == 1 { unlockVisible.toggle() }', player)
+        self.assertIn('glassButton("解除播放锁定"', player)
+        self.assertIn('guard !playbackLocked || action == .playbackLock', player)
+        self.assertIn('if playbackLocked && gestureAction != .playbackLock', player)
+        self.assertIn('if active { setPlaybackLock(false) }', player)
+
     def test_subtitle_menu_exposes_engine_specific_style_panel(self):
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         settings = (ROOT / 'Vesper/Features/Settings/PlaybackSettingsView.swift').read_text()
@@ -13,7 +29,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.navigationTitle("字幕样式")', style)
         self.assertIn('.navigationTitle("字幕设置")', settings.split('struct PlayerSubtitleSettingsView:', 1)[0])
         request = player.split('private func requestPanel(', 1)[1].split('private func requestRotation', 1)[0]
-        self.assertIn('if selected == .subtitles || selected == .subtitleSearch {', request)
+        self.assertIn('if selected == .subtitles || selected == .subtitleSearch || selected == .customSleepTimer {', request)
         self.assertIn('settings(pinPreview: pinPreview).clipped()', style)
         self.assertNotIn('.safeAreaInset(edge: .top', style)
         self.assertLess(request.index('panel = selected'), request.index('pendingPanel = selected'))
@@ -117,12 +133,49 @@ class PlayerPresentationTests(unittest.TestCase):
         source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         self.assertIn('playbackOptions(expanded: landscape && !showsMoreControls)', source)
         options = source.split('private func playbackOptions(', 1)[1].split('private func danmakuMenu(', 1)[0]
+        self.assertIn('UIMenu(title: VesperLocalization.string(session.playbackMode.title)', options)
         self.assertIn('GlassEffectContainer', options)
         self.assertIn('.glassEffectID("player-options-origin", in: playbackOptionsGlass)', options)
         self.assertIn('.glassEffectID(expanded ? "player-options-menu" : "player-options-origin", in: playbackOptionsGlass)', options)
         self.assertEqual(options.count('.glassEffectTransition(.matchedGeometry)'), 2)
-        self.assertIn('if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu()]) }', options)
-        self.assertIn('return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu()])', options)
+        self.assertIn('if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()]) }', options)
+        self.assertIn('return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()])', options)
+
+    def test_sleep_timer_menu_only_presents_custom_duration(self):
+        screen = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        menu = screen.split('private func sleepTimerMenu()', 1)[1].split('private func danmakuMenu()', 1)[0]
+        self.assertIn('let presets = [15, 30, 45, 60]', menu)
+        self.assertIn('timer.remainingSeconds', menu)
+        self.assertIn('selected: selectedMinutes == minutes', menu)
+        self.assertIn('session.stopAtEndOfVideo()', menu)
+        self.assertIn('session.cancelSleepTimer()', menu)
+        self.assertIn('session.startSleepTimer(minutes: minutes)', menu)
+        self.assertEqual(menu.count('requestPanel('), 1)
+        self.assertIn('requestPanel(.customSleepTimer)', menu)
+        self.assertIn('selected == .customSleepTimer ? [.height(300)]', screen)
+        self.assertIn('session.startSleepTimer(minutes: customMinutes)', screen)
+
+    def test_sleep_timer_is_session_owned_and_cancelled_on_stop(self):
+        source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        timer = source.split('func startSleepTimer(', 1)[1].split('func togglePlayback()', 1)[0]
+        self.assertLess(timer.index('cancelSleepTimer()'), timer.index('sleepTimerTask = Task'))
+        self.assertIn('sleepTimerTask?.cancel()', timer)
+        self.assertIn('guard !Task.isCancelled', timer)
+        self.assertIn('ContinuousClock.now >= deadline', timer)
+        stop = source.split('private func stop(savePlaybackRecord:', 1)[1].split('private func tearDownPlayer', 1)[0]
+        self.assertIn('cancelSleepTimer()', stop)
+        active = source.split('func handleScenePhase(', 1)[1].split('case .active:', 1)[1].split('@unknown default', 1)[0]
+        self.assertLess(active.index('stopIfSleepTimerExpired()'), active.index('restoreReleasedAetherSession('))
+
+    def test_end_of_video_timer_prevents_credits_skip_preload_and_autoplay(self):
+        source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        self.assertIn('if sleepTimer == .endOfVideo, currentItem?.id != item.id { cancelSleepTimer() }', source)
+        self.assertIn('EmbySkipSettings.outroEnabled, !skippedCredits, sleepTimer != .endOfVideo', source)
+        preload = source.split('private func prepareNextEpisodeIfNeeded()', 1)[1].split('nextPreparation = Task', 1)[0]
+        self.assertIn('guard sleepTimer != .endOfVideo else { return }', preload)
+        advance = source.split('private func advanceAfterPlaybackEnd()', 1)[1].split('private func endEpisodeHandoff', 1)[0]
+        self.assertLess(advance.index('if sleepTimer == .endOfVideo'), advance.index('stop()'))
+        self.assertLess(advance.index('stop()'), advance.index('playNext('))
 
     def test_playback_gesture_hud_uses_the_requested_action_symbol(self):
         source = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
@@ -317,6 +370,53 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('UserDefaults.standard.object(forKey: "miniPlayer.enabled")', session)
         self.assertIn("if miniPlayerEnabled, !appIsInBackground, !appIsInactive", did_start)
         self.assertIn("if isPictureInPictureActive {\n                if miniPlayerEnabled { isPresented = false }", active)
+
+        self.assertIn("else { restoreInlinePlaybackAfterBackground() }", active)
+        self.assertIn("returnFromBackgroundPiP = true", active.split("case .background:", 1)[1])
+        self.assertIn("if restoreInlinePlaybackAfterBackground() { return }", did_start)
+        restore = session.split("private func restoreInlinePlaybackAfterBackground()", 1)[1].split(
+            "private func finishPictureInPicture()", 1
+        )[0]
+        self.assertIn("guard returnFromBackgroundPiP, !appIsInBackground, !appIsInactive", restore)
+        self.assertIn("!awaitingSourceAuthentication, !miniPlayerEnabled, isPictureInPictureActive", restore)
+        self.assertIn("core.stopPiP()", restore)
+
+    def test_long_press_speed_is_an_override_not_a_saved_playback_rate(self):
+        screen = (ROOT / "Vesper/Features/Player/PlayerScreen.swift").read_text()
+        driver = (ROOT / "Vesper/Infrastructure/Playback/AetherDriver.swift").read_text()
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        settings = (ROOT / "Vesper/Features/Settings/PlayerGestureSettingsView.swift").read_text()
+        hold = screen.split("private func handleHold(", 1)[1].split("private func handleTap(", 1)[0]
+        self.assertIn("guard fingers == 1 && holdEnabled else", hold)
+        self.assertIn("PlayerGesturePreferences.action(.longPress, region, fingers)", hold)
+        self.assertIn("case .ended, .cancelled, .failed:", hold)
+        self.assertIn("session.setTemporaryRate(nil)", hold)
+        self.assertNotIn("session.setPlaybackRate(", hold)
+        self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('Toggle("长按倍速"'))
+        self.assertLess(settings.index('Toggle("长按倍速"'), settings.index('ForEach(gestureEntries)'))
+        self.assertIn("holdEnabled && entry.fingers == 1 && entry.kind == .longPress", settings)
+        self.assertIn("min(driver.maximumPlaybackRate, max(0.5, rate))", session)
+        self.assertIn("if phase != .active { setTemporaryRate(nil) }", session)
+        self.assertIn("engine?.setRate(temporaryRate ?? configuration.rate)", driver)
+        self.assertIn("engine?.setRate(rate ?? configuration.rate)", driver)
+
+    def test_episode_gestures_follow_the_selected_queue_order(self):
+        interaction = (ROOT / "Vesper/Features/Player/PlayerInteraction.swift").read_text()
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        self.assertIn("case .episodes: positive ? .nextEpisode : .previousEpisode", interaction)
+        previous = session.split("private var previousQueueItem", 1)[1].split("var hasPrevious", 1)[0]
+        self.assertIn("!awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration", previous)
+        self.assertIn("adjacentItem(forward: false)", previous)
+        self.assertIn("playbackMode.adjacentIndex(to: index, count: queue.count, forward: forward)", previous)
+        self.assertIn("return queue[target]", previous)
+
+    def test_now_playing_preserves_seek_intent_until_playback_resumes(self):
+        session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
+        publication = session.split("private func updateNowPlaying(force:", 1)[1].split("var info:", 1)[0]
+        self.assertIn("playingForSystem = seekResumeIntent ?? (awaitingSeekPlayback ||", publication)
+        self.assertIn("playingForSystem ? effectiveRate : 0", publication)
+        self.assertIn("seekResumeDeadline = next.resume && self.core.requestedAutoplay", session)
+        self.assertIn("seekResumeIntent = isPlaying || awaitingSeekPlayback", session)
 
     def test_landscape_player_resets_orientation_after_cover_dismissal_only_once(self):
         navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()

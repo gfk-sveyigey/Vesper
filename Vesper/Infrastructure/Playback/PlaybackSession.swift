@@ -26,6 +26,22 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private let mediaCatalogService: any SeriesMediaCatalogService
     private let mediaIdentityService: any MediaSourceIdentityService
     private let mediaReadRecordService: any MediaSourcePlaybackRecordReadService
+
+    enum SleepTimer: Equatable {
+        static let minuteRange = 1...180
+        case off
+        case countdown(minutes: Int, deadline: ContinuousClock.Instant)
+        case endOfVideo
+
+        var remainingSeconds: TimeInterval? {
+            guard case let .countdown(_, deadline) = self else { return nil }
+            let remaining = ContinuousClock.now.duration(to: deadline).components
+            return max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+        }
+    }
+
+    @Published private(set) var sleepTimer: SleepTimer = .off
+    private var sleepTimerTask: Task<Void, Never>?
     let timeline = PlaybackTimelineState()
     var diagnosticMetrics: [EngineDiagnosticMetric] {
         [.init("下载速度", downloadSpeedText)] + (core.driver?.diagnosticMetrics ?? [])
@@ -55,6 +71,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
     @Published private(set) var currentDecoder = PlaybackPreferences.preferredDecoder
     @Published private(set) var playbackSubtitle: String?
+    private var episodeMetadataTask: Task<EmbyDetailMetadata?, Never>?
     private var playbackSubtitleTask: Task<Void, Never>?
     @Published private(set) var history: [PlaybackHistoryEntry] = []
     private var recordStoreObservation: AnyCancellable?
@@ -84,6 +101,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var videoSize: CGSize?
     @Published var isPresented = false
     @Published private(set) var playbackRate: Float = 1
+    @Published private(set) var temporaryRate: Float?
+    var effectiveRate: Float { temporaryRate ?? playbackRate }
     @Published private(set) var fillsScreen = false
     private(set) var bufferedTime: TimeInterval {
         get { timeline.bufferedTime }
@@ -97,6 +116,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var audioTracks: [PlaybackTrack] = []
     @Published private(set) var subtitleTracks: [PlaybackTrack] = []
     @Published private(set) var selectedSubtitleID: Int32?
+    @Published private(set) var importingSubtitle = false
     @Published private(set) var isMuted = false
     @Published private(set) var isPictureInPicturePossible = false
     @Published private(set) var isPictureInPictureActive = false
@@ -155,6 +175,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var appliedBackgroundPolicy = ""
     private var restorePiPCompletion: ((Bool) -> Void)?
     private var restoringPiP = false
+    private var returnFromBackgroundPiP = false
     // AVKit can ask before the app scene necessarily becomes active.
     var requiresSourceAuthenticationForPiPRestoration: ((UUID) -> Bool)?
     @Published private(set) var awaitingSourceAuthentication = false
@@ -162,6 +183,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var replacingPictureInPictureItem = false
     private var pendingSeek: (time: TimeInterval, resume: Bool, fast: Bool)?
     private var seekResumeIntent: Bool?
+    // Seek completion can precede the first playing snapshot, including for fast seeks.
+    private var seekResumeDeadline: ContinuousClock.Instant?
+    private var awaitingSeekPlayback: Bool {
+        guard let seekResumeDeadline else { return false }
+        return core.requestedAutoplay && ContinuousClock.now < seekResumeDeadline
+    }
     private var seekInFlight = false
     private var seekLanding: (time: Double, deadline: Date)?
     private var appIsInBackground = false
@@ -211,7 +238,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var lastNextPolicyAttempt = Date.distantPast
     private var preparedNext: (item: MediaItem, sourceID: UUID, resource: ResolvedPlaybackResource,
                               progressPriority: [EmbyProgressSource], resumePosition: Double,
-                              skipIdentity: String, skipMarkers: EmbySkipMarkers, driver: AetherDriver?)?
+                              skipIdentity: String, skipMarkers: EmbySkipMarkers, driver: AetherDriver?,
+                              version: EmbyMediaVersionDetails?)?
 
     private var trackIDs: [String: Int32] = [:]
     @Published private(set) var audioRestoreStatus: PlaybackTrackRestoreStatus = .none
@@ -230,18 +258,57 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var skipLookupIdentity: String?
     private var skippedIntroEnds = Set<Double>()
     private var skippedCredits = false
+    @Published private var cancelledEpisodeAdvance = false
     @Published private(set) var queue: [MediaItem] = []
     private var source: MediaSource?
     private var externalFile: IncomingVideo?
 
     var queueSource: MediaSource? { source }
 
-    private var nextQueueItem: MediaItem? {
+    @Published private(set) var playbackMode: PlaybackMode = .sequential
+    private var originalQueue: [MediaItem] = []
+    private var playbackModeKey: String { "player.mode." + (source?.id.uuidString ?? "external") }
+
+    private func startQueue(_ items: [MediaItem], current: MediaItem) {
+        var seen = Set<MediaID>()
+        originalQueue = items.filter {
+            $0.id.sourceID == current.id.sourceID && !$0.isContainer && seen.insert($0.id).inserted
+        }
+        if !seen.contains(current.id) { originalQueue.insert(current, at: 0) }
+        playbackMode = PlaybackMode(rawValue: UserDefaults.standard.string(forKey: playbackModeKey) ?? "") ?? .sequential
+        queue = playbackMode.orderedQueue(originalQueue, startingAt: current.id)
+    }
+
+    func setPlaybackMode(_ mode: PlaybackMode) {
+        guard let currentItem, mode != playbackMode else { return }
+        cancelNextPreparation()
+        attemptedNextForGeneration = nil
+        lastNextPolicyAttempt = .distantPast
+        playbackMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: playbackModeKey)
+        queue = mode.orderedQueue(originalQueue, startingAt: currentItem.id)
+        updateNowPlaying(force: true)
+    }
+
+    private var nextQueueItem: MediaItem? { adjacentItem(forward: true) }
+    private var previousQueueItem: MediaItem? { adjacentItem(forward: false) }
+    private func adjacentItem(forward: Bool) -> MediaItem? {
         guard !awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration,
               let currentItem, let index = queue.firstIndex(where: { $0.id == currentItem.id }),
-              index + 1 < queue.count else { return nil }
-        return queue[index + 1]
+              let target = playbackMode.adjacentIndex(to: index, count: queue.count, forward: forward) else { return nil }
+        return queue[target]
     }
+
+    private var automaticNextItem: MediaItem? {
+        guard playbackMode.advancesToAnotherItem, let source, let currentItem,
+              currentItem.id.sourceID == source.id, let nextQueueItem,
+              nextQueueItem.id.sourceID == source.id else { return nil }
+        if source.kind == .emby, currentItem.embyItemType == "Episode" {
+            guard nextQueueItem.embyItemType == "Episode" else { return nil }
+        }
+        return nextQueueItem
+    }
+    var hasPrevious: Bool { previousQueueItem != nil }
     var hasNext: Bool { nextQueueItem != nil }
     var canControl: Bool {
         core.driver != nil && !core.isTransitioning && !core.snapshot.requiresForegroundReload && errorMessage == nil
@@ -254,12 +321,13 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         saveProgress()
         recordPlaybackHistory(finalizing: true)
         externalFile = nil
-        self.queue = queue
         self.source = source
+        startQueue(queue, current: item)
         isPresented = true
         load(item, source: source, initialAudio: trackPreference(audio, streams: streams),
              initialSubtitle: trackPreference(subtitle, streams: streams),
-             initialSubtitlesOff: subtitle == nil && streams.contains { $0.type == "Subtitle" })
+             initialSubtitlesOff: subtitle == nil && streams.contains { $0.type == "Subtitle" },
+             hasDetailSelection: !streams.isEmpty)
     }
 
     private func trackPreference(_ stream: EmbyMediaStreamDetails?, streams: [EmbyMediaStreamDetails]) -> EngineTrack? {
@@ -271,14 +339,32 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                            language: stream.language, codec: stream.codec, channels: stream.channels)
     }
 
+    private func seriesTrackIntents(_ choices: SeriesPlaybackPreferences.Choices,
+                                    version: EmbyMediaVersionDetails?) -> (audio: PlaybackTrackIntent, subtitle: PlaybackTrackIntent) {
+        let streams = version?.streams ?? []
+        func hint(_ type: String) -> EngineTrack? {
+            let index = choices.selection(streams, type: type)
+            let stream = streams.first { $0.type == type && $0.id == index }
+            return trackPreference(stream, streams: streams)
+        }
+        var audio: PlaybackTrackIntent = .automatic
+        var subtitle: PlaybackTrackIntent = .automatic
+        if choices.audio != nil, let track = hint("Audio") { audio = .track(track) }
+        if choices.subtitlesOff { subtitle = .off }
+        else if choices.subtitle != nil, !streams.isEmpty {
+            subtitle = hint("Subtitle").map(PlaybackTrackIntent.track) ?? .off
+        }
+        return (audio, subtitle)
+    }
+
     func playExternal(_ file: IncomingVideo) {
         saveProgress()
         recordPlaybackHistory(finalizing: true)
         externalFile = file
         source = nil
-        queue = []
         let item = MediaItem(id: MediaID(sourceID: file.id, localID: file.name),
                              title: file.name, resource: nil)
+        startQueue([], current: item)
         isPresented = true
         load(item, source: nil)
     }
@@ -309,12 +395,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private func load(_ item: MediaItem, source: MediaSource?, decoder: PlaybackDecoder? = nil,
                       position: Double? = nil, resume: Bool = true, rate: Float? = nil,
                       initialAudio: EngineTrack? = nil, initialSubtitle: EngineTrack? = nil,
-                      initialSubtitlesOff: Bool = false,
-                      automaticEpisodeAdvance: Bool = false,
+                      initialSubtitlesOff: Bool = false, hasDetailSelection: Bool = false,
+                      automaticAdvance: Bool = false,
                       advancingQueue: Bool = false) {
         endEpisodeHandoff()
         let warmed = preparedNext.flatMap { prepared in
-            prepared.item.id == item.id && (item.embyMediaSourceID == nil || prepared.item.embyMediaSourceID == item.embyMediaSourceID)
+            prepared.item.id == item.id && (!hasDetailSelection || item.embyMediaSourceID == nil || prepared.item.embyMediaSourceID == item.embyMediaSourceID)
                 && prepared.sourceID == source?.id && position == nil ? prepared : nil
         }
         if warmed != nil { preparedNext = nil }
@@ -348,7 +434,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         let previousState = core.snapshot
         let carriesSelection = currentItem?.id == item.id && position != nil
-        if !carriesSelection || previousState.phase == .ended { traktReporter.finish() }
+        if !carriesSelection || previousState.phase == .ended {
+            cancelledEpisodeAdvance = false
+            traktReporter.finish()
+        }
         let carriesTracks = carriesSelection && currentItem?.embyMediaSourceID == item.embyMediaSourceID
         let trackIntents = carriesTracks
             ? core.carriedTrackIntents()
@@ -362,6 +451,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if replacesInPictureInPicture, let unusedDriver = warmed?.driver {
             Task { await unusedDriver.shutdown() }
         }
+        // Transfer ownership before retirement: repeating a Photos item must not export it again.
+        let repeatedPhoto = automaticAdvance && carriesSelection && source?.kind == .photos ? resource : nil
+        if repeatedPhoto != nil { resource = nil }
         let outgoingResource = replacesInPictureInPicture ? resource : nil
         let outgoingEmbySession = replacesInPictureInPicture ? embySession : nil
         if hadPictureInPicture && !replacesInPictureInPicture { isPresented = true }
@@ -375,16 +467,19 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         progressRestored = position != nil
         currentDecoder = decoder ?? PlaybackPreferences.preferredDecoder
         suppressedProgressID = nil
+        if sleepTimer == .endOfVideo, currentItem?.id != item.id { cancelSleepTimer() }
         currentItem = item
         subtitleDelay = UserDefaults.standard.double(forKey: subtitleDelayKey(item.id))
         videoSize = nil
         hasLoadedMedia = false
         refreshPlaybackSubtitle(for: item, source: source, token: token)
+        let metadataTask = episodeMetadataTask
+        let preferences = SeriesPlaybackPreferences(source: source, episode: item)?.choices
         currentTime = 0
         duration = 0
         errorMessage = nil
         isLoading = true
-        let savedRate = UserDefaults.standard.float(forKey: "player.playbackRate")
+        let savedRate = preferences?.rate ?? UserDefaults.standard.float(forKey: "player.playbackRate")
         playbackRate = [Float(0.5), 0.75, 1, 1.25, 1.5, 2].contains(savedRate) ? savedRate : 1
         if let rate { playbackRate = rate }
         let selectedDecoder = currentDecoder
@@ -402,13 +497,43 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 if let self, self.generation == token { self.endEpisodeHandoff() }
             }
             do {
+                var item = item
+                var trackIntents = trackIntents
+                if !carriesTracks, !hasDetailSelection, item.embyItemType == "Episode" {
+                    // Reuse the title request on cold starts. Prepared episodes already have stream metadata.
+                    var choices = preferences
+                    var version = warmed?.version
+                    if warmed == nil, item.embySeriesID == nil || choices?.needsStreamMetadata == true {
+                        let details = await metadataTask?.value
+                        guard let self, !Task.isCancelled, self.generation == token else { return }
+                        if item.embySeriesID == nil {
+                            item.embySeriesID = details?.item.embySeriesID ?? details?.series?.id.localID
+                            choices = SeriesPlaybackPreferences(source: source, episode: item)?.choices
+                            if rate == nil, let saved = choices?.rate { self.playbackRate = saved }
+                        }
+                        let versions = details?.mediaVersions ?? []
+                        version = choices?.version(in: versions)
+                            ?? versions.first(where: { $0.id == item.embyMediaSourceID }) ?? versions.first
+                        if let version {
+                            item.embyMediaSourceID = version.id
+                            item.duration = version.duration ?? item.duration
+                        }
+                        self.currentItem = item
+                    }
+                    if let choices, let self {
+                        trackIntents = self.seriesTrackIntents(choices, version: version)
+                    }
+                }
                 let resolved: ResolvedPlaybackResource
                 if let warmed {
                     resolved = warmed.resource
+                } else if let repeatedPhoto {
+                    resolved = repeatedPhoto
                 } else if let external {
                     resolved = ResolvedPlaybackResource(url: external.url, externalAccess: external.access)
                 } else if let source {
-                    resolved = try await PlaybackResourceResolver().resolve(item, source: source, position: position ?? 0)
+                    resolved = try await PlaybackResourceResolver().resolve(item, source: source, position: position ?? 0,
+                                                                           discoverLocalSubtitles: true)
                 } else {
                     throw PlaybackFailure.missingFile
                 }
@@ -418,9 +543,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 }
                 let startPosition: Double
                 if let position { startPosition = position }
-                else if self.effectivePlayed(for: item) || automaticEpisodeAdvance {
+                else if automaticAdvance || !PlaybackPreferences.remembersProgress {
                     startPosition = 0
-                } else if !PlaybackPreferences.remembersProgress {
+                } else if source?.kind == .local {
+                    // A watched local file can have a newer, unfinished viewing.
+                    startPosition = self.savedProgress(for: item)
+                } else if self.effectivePlayed(for: item) {
                     startPosition = 0
                 } else if let source, source.kind == .emby {
                     if let warmed, warmed.progressPriority == EmbyProgressPriority.sources {
@@ -454,19 +582,31 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 configuration.decoder = selectedDecoder == .software ? .software : .hardware
                 configuration.position = startPosition
                 configuration.autoplay = resume
-                if automaticEpisodeAdvance && self.appIsInBackground && !PlaybackPreferences.backgroundEnabled {
+                if automaticAdvance && self.appIsInBackground && !PlaybackPreferences.backgroundEnabled {
                     configuration.autoplay = false
                 }
                 configuration.requestHeaders = resolved.headers
                 configuration.externalSubtitles = resolved.externalSubtitles
+                var subtitleIntent = trackIntents.subtitle
+                if source?.kind == .local, case .automatic = subtitleIntent {
+                    let files = resolved.externalSubtitles
+                    let stem = resolved.url.deletingPathExtension().lastPathComponent
+                    let exact = files.filter {
+                        $0.url.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(stem) == .orderedSame
+                    }
+                    // Never guess between languages or override an explicit off/track choice.
+                    if let file = exact.count == 1 ? exact.first : (files.count == 1 ? files.first : nil) {
+                        subtitleIntent = .track(EngineTrack(id: "local-sidecar", name: file.name, codec: file.format))
+                    }
+                }
                 if let preparedDriver {
                     try await self.core.adoptPreparedDriver(preparedDriver, url: resolved.url,
                                                            configuration: configuration,
-                                                           audio: trackIntents.audio, subtitle: trackIntents.subtitle,
+                                                           audio: trackIntents.audio, subtitle: subtitleIntent,
                                                            server: self.embySession)
                 } else {
                     try await self.core.load(resolved.url,
-                                             configuration: configuration, audio: trackIntents.audio, subtitle: trackIntents.subtitle,
+                                             configuration: configuration, audio: trackIntents.audio, subtitle: subtitleIntent,
                                              server: self.embySession, replacingInPictureInPicture: replacesInPictureInPicture)
                 }
                 guard !Task.isCancelled, self.generation == token else { return }
@@ -482,6 +622,41 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 self.log("加载失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    // Session-owned: a timed countdown survives sheet dismissal, PiP and queue changes.
+    func startSleepTimer(minutes: Int) {
+        guard currentItem != nil, SleepTimer.minuteRange.contains(minutes) else { return }
+        cancelSleepTimer()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(minutes * 60))
+        sleepTimer = .countdown(minutes: minutes, deadline: deadline)
+        sleepTimerTask = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline, tolerance: nil) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.stopIfSleepTimerExpired()
+        }
+    }
+
+    func stopAtEndOfVideo() {
+        guard currentItem != nil else { return }
+        cancelSleepTimer()
+        sleepTimer = .endOfVideo
+        cancelNextPreparation()
+        attemptedNextForGeneration = nil
+        if core.snapshot.phase == .ended { stop() }
+    }
+
+    func cancelSleepTimer() {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        if sleepTimer != .off { sleepTimer = .off }
+    }
+
+    @discardableResult
+    private func stopIfSleepTimerExpired() -> Bool {
+        guard case let .countdown(_, deadline) = sleepTimer, ContinuousClock.now >= deadline else { return false }
+        stop()
+        return true
     }
 
     func togglePlayback() {
@@ -527,8 +702,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if let resume {
             seekResumeIntent = resume
         } else if !seekInFlight && pendingSeek == nil {
-            seekResumeIntent = isPlaying
+            seekResumeIntent = isPlaying || awaitingSeekPlayback
         }
+        seekResumeDeadline = nil
         pendingSeek = (target, resume ?? seekResumeIntent ?? isPlaying, fast)
         seekLanding = (target, Date().addingTimeInterval(3))
         currentTime = target
@@ -549,6 +725,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 self.seekInFlight = false
                 if self.pendingSeek != nil { self.performPendingSeek() }
                 else {
+                    self.seekResumeDeadline = next.resume && self.core.requestedAutoplay
+                        ? ContinuousClock.now.advanced(by: .seconds(2)) : nil
                     self.seekResumeIntent = nil
                     self.currentTime = finished ? next.time : max(0, self.core.snapshot.time)
                     self.seekLanding = finished && !next.fast ? (next.time, Date().addingTimeInterval(2)) : nil
@@ -556,9 +734,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                     self.updateNowPlaying(force: true)
                     if finished {
                         self.embySession?.didSeek(to: next.time, paused: !next.resume)
-                        if self.didSeekToEpisodeEnd(next.time) {
+                        if self.didSeekToEpisodeEnd(next.time) || (next.resume && self.duration > 0 && next.time >= self.duration) {
                             self.recordPlaybackHistory(finalizing: true)
-                            if self.advanceAfterEpisodeEnd() { return }
+                            if self.advanceAfterPlaybackEnd() { return }
                         }
                     }
                 }
@@ -585,6 +763,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func startPictureInPicture() {
         guard pipStartTask == nil else { return }
+        if !appIsInBackground { returnFromBackgroundPiP = false }
         // Audio mode has no pre-mounted Aether PiP source. Manual opening
         // creates one now; AVKit may need a moment to publish its readiness.
         core.preparePiP()
@@ -681,8 +860,11 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             if !PlaybackPreferences.backgroundEnabled { pause() }
             return
         }
+        setTemporaryRate(nil)
         isPictureInPictureActive = true
         core.setPiPActive(true)
+        // AVKit can finish starting after the scene has already become active again.
+        if restoreInlinePlaybackAfterBackground() { return }
         // An automatic background start must leave the presented player in
         // place. Minimize only after returning to the foreground. Manual PiP
         // started while already in the foreground can minimize immediately.
@@ -696,7 +878,22 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         finishPictureInPicture()
     }
 
+    @discardableResult
+    private func restoreInlinePlaybackAfterBackground() -> Bool {
+        guard returnFromBackgroundPiP, !appIsInBackground, !appIsInactive,
+              !awaitingSourceAuthentication, !miniPlayerEnabled, isPictureInPictureActive else { return false }
+        returnFromBackgroundPiP = false
+        if isPresented {
+            core.stopPiP()
+        } else {
+            // playerDidAppear stops PiP once the restored player is on screen.
+            restorePictureInPictureInterface { _ in }
+        }
+        return true
+    }
+
     private func finishPictureInPicture() {
+        returnFromBackgroundPiP = false
         isPictureInPictureActive = false
         core.setPiPActive(false)
         defer { restoringPiP = false }
@@ -748,6 +945,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         hasDeferredProtectedPlayerRestoration = false
         awaitingSourceAuthentication = false
         if openPlayer, currentItem != nil { isPresented = true }
+        restoreInlinePlaybackAfterBackground()
         updateNowPlaying()
     }
 
@@ -782,6 +980,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func handleScenePhase(_ phase: ScenePhase) {
         defer { updateNowPlaying() }
+        if phase != .active { setTemporaryRate(nil) }
         core.setAppBackgrounded(phase == .background)
         switch phase {
         case .inactive:
@@ -789,6 +988,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             refreshPlaybackPreferences()
         case .background:
             appIsInBackground = true
+            returnFromBackgroundPiP = true
             saveProgress()
             recordPlaybackHistory()
             if !PlaybackPreferences.backgroundEnabled || PlaybackPreferences.backgroundMode != "pip" { core.stopPiP() }
@@ -802,11 +1002,14 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         case .active:
             appIsInBackground = false
             appIsInactive = false
+            // A paused app may have been suspended through the deadline.
+            if stopIfSleepTimerExpired() { return }
             pruneUnavailableHistory()
             guard !awaitingSourceAuthentication else { return }
             if restoreReleasedAetherSession(resume: false) { return }
             if isPictureInPictureActive {
                 if miniPlayerEnabled { isPresented = false }
+                else { restoreInlinePlaybackAfterBackground() }
             } else if core.driver != nil {
                 // Reattach the native rendering layer even when playback was
                 // paused before backgrounding. Never resume audio implicitly.
@@ -1415,9 +1618,29 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         return .init(duration: duration.isFinite ? duration : 0, dimensions: dimensions, byteCount: bytes)
     }
 
+    func setTemporaryRate(_ rate: Float?) {
+        if let rate {
+            guard isPlaying, !isLoading, !isSeeking, canControl, !isPictureInPictureActive,
+                  rate.isFinite, let driver = core.driver else { return }
+            let limited = min(driver.maximumPlaybackRate, max(0.5, rate))
+            guard limited != temporaryRate else { return }
+            temporaryRate = limited
+        } else {
+            guard temporaryRate != nil else { return }
+            temporaryRate = nil
+        }
+        core.driver?.setTemporaryRate(temporaryRate)
+        updateNowPlaying(force: true)
+    }
+
+    private var seriesPreferences: SeriesPlaybackPreferences? {
+        SeriesPlaybackPreferences(source: source, episode: currentItem)
+    }
+
     func setPlaybackRate(_ rate: Float) {
         guard [Float(0.5), 0.75, 1, 1.25, 1.5, 2].contains(rate) else { return }
         playbackRate = rate
+        seriesPreferences?.update { $0.rate = rate }
         core.configure(engineConfiguration)
     }
 
@@ -1427,15 +1650,52 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     func playQueued(_ item: MediaItem) {
-        guard let source, queue.contains(where: { $0.id == item.id }) else { return }
-        load(item, source: source, decoder: currentDecoder)
+        guard !awaitingSourceAuthentication, !hasDeferredProtectedPlayerRestoration,
+              let queued = queue.first(where: { $0.id == item.id }) else { return }
+        if source == nil, externalFile != nil {
+            load(queued, source: nil, decoder: currentDecoder, position: 0, rate: playbackRate)
+        } else if let source {
+            load(queued, source: source, decoder: currentDecoder)
+        }
     }
 
     func selectAudio(_ id: Int32) {
         guard let key = trackIDs.first(where: { $0.value == id })?.key else { return }
+        if let track = core.driver?.snapshot.audio.first(where: { $0.id == key }) {
+            seriesPreferences?.update { $0.audio = SeriesPlaybackPreferences.Track(track) }
+        }
         core.selectAudio(key)
         refreshTracks()
     }
+    func importLocalSubtitle(_ url: URL, for itemID: MediaID) async throws {
+        guard !importingSubtitle, currentItem?.id == itemID, canControl, let driver = core.driver else {
+            throw CancellationError()
+        }
+        importingSubtitle = true
+        defer { importingSubtitle = false }
+        let token = generation
+        let file = try await LocalSubtitle.read(url)
+        try Task.checkCancellation()
+        guard generation == token, core.driver === driver, canControl else { throw CancellationError() }
+        let id = try await driver.installSubtitle(file.data, key: file.key, name: file.name,
+                                                  language: nil, format: file.format)
+        guard generation == token, core.driver === driver else { throw CancellationError() }
+        core.selectSubtitle(id)
+        refreshTracks()
+    }
+
+    var selectedImportedSubtitleKey: String? {
+        guard let selectedSubtitleID, let id = trackIDs.first(where: { $0.value == selectedSubtitleID })?.key else { return nil }
+        return core.driver?.importedSubtitleKey(for: id)
+    }
+
+    func removeImportedSubtitle(key: String) {
+        guard canControl, selectedImportedSubtitleKey == key else { return }
+        core.selectSubtitle(nil)
+        core.driver?.removeImportedSubtitle(key: key)
+        refreshTracks()
+    }
+
     func installSubtitle(_ data: Data, result: OnlineSubtitle, for itemID: MediaID) async throws {
         guard currentItem?.id == itemID, canControl, let driver = core.driver else { throw CancellationError() }
         let name = "[\(result.language)] \(result.title)"
@@ -1453,6 +1713,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             key = mapped
         } else {
             key = nil
+        }
+        if let key, let driver = core.driver, !driver.isDownloadedSubtitle(key),
+           let track = driver.snapshot.subtitles.first(where: { $0.id == key }) {
+            seriesPreferences?.update { $0.subtitle = SeriesPlaybackPreferences.Track(track); $0.subtitlesOff = false }
+        } else if key == nil {
+            seriesPreferences?.update { $0.subtitle = nil; $0.subtitlesOff = true }
         }
         core.selectSubtitle(key)
         refreshTracks()
@@ -1534,6 +1800,47 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                                           introEnabled: EmbySkipSettings.introEnabled, outroEnabled: EmbySkipSettings.outroEnabled)
     }
 
+    struct EpisodePreview {
+        let item: MediaItem
+        let seconds: Int
+
+        // Follow the existing handoff point, not a second timer that could fire after a seek.
+        static func countdown(position: Double, duration: Double, credits: Double?, rate: Double,
+                              timerRemaining: Double? = nil) -> Int? {
+            guard duration.isFinite, duration > 0, position.isFinite, position >= 0,
+                  rate.isFinite, rate > 0 else { return nil }
+            let boundary = credits.flatMap { $0 > 0 && $0 < duration ? $0 : nil } ?? duration
+            let remaining = (boundary - position) / rate
+            guard remaining > 0, remaining <= 5, remaining < (timerRemaining ?? .infinity) else { return nil }
+            return Int(remaining.rounded(.up))
+        }
+    }
+
+    var nextEpisodePreview: EpisodePreview? {
+        guard isPresented, isPlaying, !isSeeking, !isLoading, !isPictureInPictureActive,
+              !cancelledEpisodeAdvance, sleepTimer != .endOfVideo,
+              let source, source.kind == .emby, let currentItem, currentItem.id.sourceID == source.id,
+              currentItem.embyItemType == "Episode" else { return nil }
+        let credits = !skippedCredits && EmbySkipSettings.outroEnabled ? skipMarkers.creditsStart : nil
+        guard let seconds = EpisodePreview.countdown(position: currentTime, duration: duration,
+                                                     credits: credits, rate: Double(effectiveRate),
+                                                     timerRemaining: sleepTimer.remainingSeconds),
+              let item = automaticNextItem, item.id.sourceID == source.id, item.id != currentItem.id,
+              item.embyItemType == "Episode" else { return nil }
+        return EpisodePreview(item: item, seconds: seconds)
+    }
+
+    func cancelEpisodeAdvance(to id: MediaID) {
+        guard nextEpisodePreview?.item.id == id else { return }
+        cancelledEpisodeAdvance = true
+        cancelNextPreparation()
+    }
+
+    func playPreviewedEpisode(_ id: MediaID) {
+        guard let preview = nextEpisodePreview, preview.item.id == id, let source else { return }
+        playNext(preview.item, source: source, automaticAdvance: true)
+    }
+
     /// Automatic actions never run while scrubbing, paused, loading or on a non-Emby source.
     private func applySkipMarkers() -> Bool {
         guard !awaitingSourceAuthentication, source?.kind == .emby, isPlaying, !isLoading,
@@ -1546,16 +1853,15 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             seek(to: interval.end, resume: true)
             automaticSkipNotice = AutomaticSkipNotice(kind: .intro)
         }
-        if EmbySkipSettings.outroEnabled, !skippedCredits,
-           hasNext || canSeek,
-           let start = skipMarkers.creditsStart, start < duration, currentTime >= start {
+        if EmbySkipSettings.outroEnabled, !skippedCredits, sleepTimer != .endOfVideo, !cancelledEpisodeAdvance,
+           playbackMode != .stopAfterCurrent,
+           let start = skipMarkers.creditsStart, start < duration, currentTime >= start,
+           canSeek || automaticNextItem != nil {
             skippedCredits = true
             recordPlaybackHistory(skippingCredits: true)
-            if hasNext {
+            if let source, let nextQueueItem = automaticNextItem {
                 log("[IntroOutro] 自动跳过片尾，当前位置=\(currentTime)，片尾起点=\(start)，切换下一集")
-                if let source, let nextQueueItem {
-                    playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)
-                }
+                playNext(nextQueueItem, source: source, automaticAdvance: true)
             } else {
                 let target = max(0, duration - 1)
                 log("[IntroOutro] 自动跳过片尾，当前位置=\(currentTime)，片尾起点=\(start)，无下一集，目标=\(target)")
@@ -1568,24 +1874,24 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func prepareNextEpisodeIfNeeded() {
+        guard sleepTimer != .endOfVideo else { return }
+        guard !cancelledEpisodeAdvance else { return }
         if UserDefaults.standard.bool(forKey: EmbySkipSettings.bodyPreloadKey), skipLookupTask != nil { return }
         guard !awaitingSourceAuthentication, isPlaying, !isLoading, !isSeeking,
               duration > 0, currentTime >= nextEpisodePreloadPosition,
               let source, source.kind == .emby, let item = currentItem, item.embyItemType == "Episode",
-              let index = queue.firstIndex(where: { $0.id == item.id }), index + 1 < queue.count,
-              queue[index + 1].embyItemType == "Episode",
+              let target = automaticNextItem, target.embyItemType == "Episode",
               attemptedNextForGeneration != generation,
               Date().timeIntervalSince(lastNextPolicyAttempt) >= 5 else { return }
         lastNextPolicyAttempt = Date()
         attemptedNextForGeneration = generation
-        let target = queue[index + 1]
         let token = generation
         nextPreparationID = target.id
         nextPreparation = Task { [weak self] in
             guard let self else { return }
             guard await EmbyPreloadCacheSettings.allowsNextEpisode(), !Task.isCancelled,
                   self.generation == token else {
-                if self.generation == token { self.attemptedNextForGeneration = nil }
+                if !Task.isCancelled, self.generation == token { self.attemptedNextForGeneration = nil }
                 return
             }
             var resolved: ResolvedPlaybackResource?
@@ -1608,8 +1914,12 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 let metadata = try await mediaCatalogService.detailMetadata(for: target, source: source)
                 let currentVersion = current?.mediaVersions.first(where: { $0.id == currentSourceID })
                     ?? current?.mediaVersions.first
-                let best = EmbyVersionMatcher.closest(to: currentVersion, in: metadata.mediaVersions)
                 var selected = target
+                selected.embySeriesID = target.embySeriesID ?? metadata.item.embySeriesID ?? metadata.series?.id.localID
+                let preferences = SeriesPlaybackPreferences(source: source, episode: selected)
+                let best = preferences?.choices.version(in: metadata.mediaVersions)
+                    ?? EmbyVersionMatcher.closest(to: currentVersion, in: metadata.mediaVersions)
+                selected.duration = best?.duration ?? selected.duration
                 selected.embyMediaSourceID = best?.id
                 let resource = try await PlaybackResourceResolver().resolve(selected, source: source)
                 resolved = resource
@@ -1680,7 +1990,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 self.preparedNext = (selected, source.id, resource,
                                      progressPriority: progressPriority, resumePosition: preparedResumePosition,
                                      skipIdentity: markerIdentity, skipMarkers: preparedMarkers,
-                                     driver: preparedDriver)
+                                     driver: preparedDriver, version: best)
                 retained = true
                 // Keep the warm until consumed, stopped, replaced, or disallowed by network policy.
                 while !Task.isCancelled {
@@ -1692,9 +2002,14 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                 }
             } catch {
                 // Preloading is best-effort; playback errors belong only to the active video.
-                if self.generation == token { self.cancelNextPreparation() }
+                if !Task.isCancelled, self.generation == token { self.cancelNextPreparation() }
             }
         }
+    }
+
+    func previous() {
+        guard let source, let previousQueueItem else { return }
+        playNext(previousQueueItem, source: source)
     }
 
     func next() {
@@ -1702,20 +2017,34 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         playNext(nextQueueItem, source: source)
     }
 
-    private func playNext(_ item: MediaItem, source: MediaSource, automaticEpisodeAdvance: Bool = false) {
+    private func playNext(_ item: MediaItem, source: MediaSource, automaticAdvance: Bool = false) {
         load(item, source: source, decoder: currentDecoder,
-             automaticEpisodeAdvance: automaticEpisodeAdvance, advancingQueue: true)
+             automaticAdvance: automaticAdvance, advancingQueue: true)
     }
 
-    private func advanceAfterEpisodeEnd() -> Bool {
-        guard hasLoadedMedia, !isLoading, !isSeeking,
+    private func advanceAfterPlaybackEnd() -> Bool {
+        // Natural completion and seeking to the end use the same playback mode.
+        if sleepTimer == .endOfVideo || cancelledEpisodeAdvance {
+            stop()
+            return true
+        }
+        if stopIfSleepTimerExpired() { return true }
+        guard hasLoadedMedia, !isLoading, !isSeeking, !awaitingSourceAuthentication,
+              !hasDeferredProtectedPlayerRestoration,
               !appIsInBackground || PlaybackPreferences.backgroundEnabled,
-              let source, source.kind == .emby,
-              let currentItem, currentItem.id.sourceID == source.id, currentItem.embyItemType == "Episode",
-              let nextQueueItem, nextQueueItem.id != currentItem.id,
-              nextQueueItem.id.sourceID == source.id, nextQueueItem.embyItemType == "Episode" else { return false }
-        log("单集播放结束，自动切换下一集，background=\(appIsInBackground)")
-        playNext(nextQueueItem, source: source, automaticEpisodeAdvance: true)
+              let currentItem else { return false }
+        if playbackMode == .stopAfterCurrent {
+            stop()
+            return true
+        }
+        if playbackMode.repeatsCurrent(queueCount: queue.count) {
+            load(currentItem, source: source, decoder: currentDecoder, position: 0, rate: playbackRate,
+                 automaticAdvance: true, advancingQueue: true)
+            return true
+        }
+        guard let source, let nextQueueItem = automaticNextItem else { return false }
+        log("播放结束，自动切换下一项，background=\(appIsInBackground)")
+        playNext(nextQueueItem, source: source, automaticAdvance: true)
         return true
     }
 
@@ -1731,15 +2060,18 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func refreshPlaybackSubtitle(for item: MediaItem, source: MediaSource?, token: UUID) {
+        episodeMetadataTask?.cancel()
+        episodeMetadataTask = nil
         playbackSubtitleTask?.cancel()
         playbackSubtitleTask = nil
         // Emby version names are file labels, not the episode's display context.
         playbackSubtitle = item.embyItemType == "Movie" ? item.title : (item.embyItemType == nil ? item.subtitle : nil)
         guard item.embyItemType == "Episode", let source, source.kind == .emby else { return }
         let catalog = mediaCatalogService
+        let details = Task { try? await catalog.detailMetadata(for: item, source: source) }
+        episodeMetadataTask = details
         playbackSubtitleTask = Task { [weak self] in
-            guard let metadata = try? await catalog.detailMetadata(for: item, source: source),
-                  !Task.isCancelled else { return }
+            guard let metadata = await details.value, !Task.isCancelled else { return }
             var parts: [String] = []
             if let series = metadata.series {
                 parts.append(series.title)
@@ -1767,7 +2099,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func stop(savePlaybackRecord: Bool) {
+        cancelSleepTimer()
         hasLoadedMedia = false
+        episodeMetadataTask?.cancel()
+        episodeMetadataTask = nil
         playbackSubtitleTask?.cancel()
         playbackSubtitleTask = nil
         playbackSubtitle = nil
@@ -1790,6 +2125,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         resetNowPlaying(releaseSession: true)
         source = nil
         externalFile = nil
+        originalQueue = []
         queue = []
         currentTime = 0
         duration = 0
@@ -1805,6 +2141,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func tearDownPlayer(reportStop: Bool = true, keepingPictureInPicture: Bool = false) {
+        if temporaryRate != nil {
+            temporaryRate = nil
+            core.driver?.setTemporaryRate(nil)
+        }
         downloadSpeedSampler = DownloadSpeedSampler()
         downloadBytesPerSecond = nil
         pipStartTask?.cancel(); pipStartTask = nil
@@ -1821,6 +2161,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             restorePiPCompletion?(false)
             restorePiPCompletion = nil
             restoringPiP = false
+            returnFromBackgroundPiP = appIsInBackground
             let retirement = core.shutdown()
             let retiringEmbySession = embySession
             let retiringResource = resource
@@ -1834,6 +2175,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         pendingSeek = nil
         seekResumeIntent = nil
+        seekResumeDeadline = nil
         seekInFlight = false
         seekLanding = nil
         embySession = nil
@@ -1963,7 +2305,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         updateNowPlayingCommands(available: available, canStartPlayback: canStartPlayback, seekable: seekable)
 
         let now = Date()
-        let rate: Float = isPlaying && !isLoading && !isSeeking ? playbackRate : 0
+        // Aether reports seeking as loading. Publish the intended transport state instead.
+        let playingForSystem = seekResumeIntent ?? (awaitingSeekPlayback || (isPlaying && !isLoading))
+        let rate: Float = playingForSystem ? effectiveRate : 0
         let position = currentTime.isFinite ? max(0, currentTime) : 0
         let total = duration.isFinite ? max(0, duration) : 0
         let route = nowPlayingSession == nil ? "shared" : "AVPlayer"
@@ -2149,6 +2493,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         if isLoading != loading { isLoading = loading }
         let playing = state.phase == .playing
+        if playing || state.phase == .ended || !awaitingSeekPlayback { seekResumeDeadline = nil }
         if isPlaying != playing { isPlaying = playing }
         if appIsInBackground && !PlaybackPreferences.backgroundEnabled && isPlaying { core.pause() }
         if !state.requiresForegroundReload && !isSeeking && !core.isTransitioning {
@@ -2171,7 +2516,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if state.phase == .ended {
             currentTime = duration; saveProgress(); recordPlaybackHistory()
         }
-        embySession?.update(position: currentTime, paused: !isPlaying, rate: playbackRate,
+        embySession?.update(position: currentTime, paused: !isPlaying, rate: effectiveRate,
                             remembersProgress: PlaybackPreferences.remembersProgress,
                             ready: !isLoading && (state.phase == .playing || state.phase == .paused || state.phase == .ended))
         traktReporter.update(item: currentItem, source: source, position: currentTime, duration: duration,
@@ -2180,8 +2525,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                                 (state.phase == .playing || state.phase == .paused || state.phase == .ended))
         if state.phase == .ended {
             embySession?.finish()
-            if advanceAfterEpisodeEnd() { return }
-            if awaitingSourceAuthentication || (currentItem?.embyItemType == "Episode" && !hasNext) {
+            if advanceAfterPlaybackEnd() { return }
+            if awaitingSourceAuthentication || (!isSeeking && currentItem?.embyItemType == "Episode" && !hasNext) {
                 stop()
                 return
             }

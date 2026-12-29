@@ -27,7 +27,7 @@ private struct PlayerTimelinePress: UIGestureRecognizerRepresentable {
 }
 
 private enum PlayerPanel: String, Identifiable {
-    case queue, gestures, danmaku, danmakuSearch, subtitles, subtitleSearch, synopsis, details, more
+    case queue, customSleepTimer, gestures, danmaku, danmakuSearch, subtitles, subtitleSearch, synopsis, details, more
     var id: String { rawValue }
 }
 
@@ -87,6 +87,9 @@ private struct PlayerVolumeGlyph: View {
 
 struct PlayerScreen: View {
     @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
+    @AppStorage(PlayerGesturePreferences.holdEnabledKey) private var holdEnabled = true
+    @AppStorage(PlayerGesturePreferences.holdRateKey) private var holdRate = 2.0
+    @State private var holdAnchorY: CGFloat = 0
     @ObservedObject var session: PlaybackSession
     @StateObject private var volume = PlayerSystemVolume()
     @StateObject private var airPlayAvailability = PlayerAirPlayAvailability()
@@ -102,6 +105,8 @@ struct PlayerScreen: View {
     @AppStorage(PlaybackDiagnostics.controlScrimOpacityKey) private var storedControlScrimOpacity = PlaybackDiagnostics.defaultControlScrimOpacity
     @AppStorage(PlaybackDiagnostics.controlGlassClearKey) private var controlGlassClear = false
     @State private var controlsVisible = false
+    @State private var playbackLocked = false
+    @State private var unlockVisible = false
     @State private var moreControlsExpanded = false
     @State private var isMoreControlsSwipe = false
     @State private var autoHideRevision = 0
@@ -128,9 +133,23 @@ struct PlayerScreen: View {
     @State private var panel: PlayerPanel?
     @State private var pendingPanel: PlayerPanel?
     @State private var pendingRotation: Bool?
-    @State private var pendingDanmakuImport = false
-    @State private var importingDanmaku = false
-    @State private var importDocument: PlayerDanmaku?
+    private enum FileImport {
+        case danmaku(PlayerDanmaku)
+        case subtitle(MediaID)
+
+        var types: [UTType] {
+            switch self {
+            case .danmaku: return [.xml]
+            case .subtitle:
+                return LocalSubtitle.formats.flatMap {
+                    UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil)
+                }
+            }
+        }
+    }
+    @State private var pendingImport: FileImport?
+    @State private var activeImport: FileImport?
+    @State private var showingFileImporter = false
     @State private var gestureAction = PlayerGestureAction.none
     @State private var gestureStart: Double = 0
     @State private var regionsVisible = false
@@ -172,11 +191,11 @@ struct PlayerScreen: View {
     }
     private var canAutoHide: Bool {
         controlsVisible && session.isPlaying && !session.isLoading && !session.isSeeking
-            && !isScrubbing && !isMoreControlsSwipe && !importingDanmaku && !volumeExpanded && !showsSystemVolume && volumeDragStart == nil && !menuPresented && panel == nil && !voiceOver && session.errorMessage == nil
+            && !isScrubbing && !isMoreControlsSwipe && !showingFileImporter && !volumeExpanded && !showsSystemVolume && volumeDragStart == nil && !menuPresented && panel == nil && !voiceOver && session.errorMessage == nil
     }
     private var screen: UIScreen? { session.videoView?.window?.windowScene?.screen }
     private var canShowSystemVolume: Bool {
-        scenePhase != .background && session.isPresented && panel == nil && !importingDanmaku
+        scenePhase != .background && session.isPresented && panel == nil && !showingFileImporter
     }
     private var needsSystemVolumePolling: Bool {
         // Supplement volume notifications while the visible player may lack audio focus.
@@ -204,7 +223,8 @@ struct PlayerScreen: View {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 if !Task.isCancelled && needsLoadingIndicator { loadingIndicatorVisible = true }
             }
-            .fileImporter(isPresented: $importingDanmaku, allowedContentTypes: [.xml], onCompletion: handleDanmakuImport)
+            .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: activeImport?.types ?? [.data],
+                          onCompletion: handleFileImport)
     }
 
     private var observedPlayer: some View {
@@ -213,7 +233,7 @@ struct PlayerScreen: View {
                 if new > 0.001 && old != new && session.isMuted { session.unmute() }
             }
             .onReceive(volume.externalChanges) { _ in
-                guard canShowSystemVolume else { return }
+                guard canShowSystemVolume, !playbackLocked else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showsSystemVolume = true }
                 systemVolumeRevision += 1
                 autoHideRevision += 1
@@ -238,10 +258,18 @@ struct PlayerScreen: View {
             .onChange(of: suppressesInlineControls, initial: true) { _, suppresses in
                 if suppresses { setControlsVisible(false) }
             }
-            .onChange(of: session.isPlaying) { _, _ in autoHideRevision += 1 }
+            .onChange(of: session.isPlaying) { _, playing in
+                if !playing { session.setTemporaryRate(nil) }
+                autoHideRevision += 1
+            }
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
-            .onChange(of: session.errorMessage) { _, message in if message != nil { revealControls() } }
+            .onChange(of: session.errorMessage) { _, message in
+                if message != nil { setPlaybackLock(false); revealControls() }
+            }
+            .onChange(of: session.isPictureInPictureActive) { _, active in
+                if active { setPlaybackLock(false) }
+            }
             .onChange(of: session.playbackNotice) { _, message in if message != nil { showingNotice = true; revealControls() } }
             .onChange(of: session.playbackTransitionNotice) { _, notice in
                 guard let notice else { return }
@@ -266,6 +294,8 @@ struct PlayerScreen: View {
             setControlsVisible(voiceOver || session.errorMessage != nil)
         }
         .onDisappear {
+            setPlaybackLock(false)
+            session.setTemporaryRate(nil)
             airPlayAvailability.stop()
             finishScrubbing(commit: false)
             clearScrubPreview()
@@ -324,10 +354,7 @@ struct PlayerScreen: View {
                         .accessibilityElement(children: .contain)
                         .zIndex(10)
                 }
-                PlayerGestureSurface(tapped: handleTap, held: { region, fingers in
-                    guard !regionsVisible, !controlsVisible, !menuPresented, panel == nil else { return }
-                    performGestureAction(PlayerGesturePreferences.action(.longPress, region, fingers))
-                }, panned: handlePan)
+                PlayerGestureSurface(tapped: handleTap, held: handleHold, panned: handlePan)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
                 Color.black.opacity(controlScrimOpacity)
@@ -345,6 +372,8 @@ struct PlayerScreen: View {
                                    safeInsets: safeInsets,
                                    topInset: topControlInset,
                                    bottomInset: bottomEdgeSpacing(landscape: landscape))
+                    .allowsHitTesting(!playbackLocked)
+                    .accessibilityHidden(playbackLocked)
                 if needsLoadingIndicator && loadingIndicatorVisible {
                     VStack(spacing: 12) {
                         ProgressView().controlSize(.large).tint(.white)
@@ -355,13 +384,18 @@ struct PlayerScreen: View {
                     }
                     .allowsHitTesting(false)
                 }
-                if !hudText.isEmpty && scrubSource != .timeline {
+                if (session.temporaryRate != nil || !hudText.isEmpty) && scrubSource != .timeline {
                     VStack {
                         HStack(spacing: 8) {
-                            Image(systemName: hudSymbol)
-                            Text(verbatim: hudText).fontWeight(.semibold).lineLimit(2)
-                            if !hudDetail.isEmpty {
-                                Text(verbatim: hudDetail).foregroundStyle(.secondary)
+                            if let rate = session.temporaryRate {
+                                Image(systemName: "speedometer")
+                                Text(verbatim: String(format: "%g×", Double(rate))).fontWeight(.semibold)
+                            } else {
+                                Image(systemName: hudSymbol)
+                                Text(verbatim: hudText).fontWeight(.semibold).lineLimit(2)
+                                if !hudDetail.isEmpty {
+                                    Text(verbatim: hudDetail).foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .font(.caption.monospacedDigit())
@@ -372,6 +406,13 @@ struct PlayerScreen: View {
                         Spacer()
                     }
                     .allowsHitTesting(false)
+                }
+                episodePreview(safeInsets: safeInsets, topInset: topControlInset)
+                    .allowsHitTesting(!playbackLocked)
+                    .accessibilityHidden(playbackLocked)
+                if playbackLocked && (unlockVisible || voiceOver) {
+                    unlockButton.padding(.trailing, safeInsets.trailing + 20)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if regionsVisible && !isScrubbing { regionOverlay.ignoresSafeArea() }
                 if let message = session.errorMessage, !isScrubbing { errorContent(message) }
@@ -410,7 +451,7 @@ struct PlayerScreen: View {
                     .accessibilityHidden(true)
                 }
                 .environment(\.settingsIntroCardsHidden, true)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(selected == .customSleepTimer ? [.height(300)] : [.medium, .large])
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(.dark)
                 .onAppear {
@@ -568,6 +609,26 @@ struct PlayerScreen: View {
         }
     }
 
+    private func episodePreview(safeInsets: EdgeInsets, topInset: CGFloat) -> some View {
+        PlayerTimelineRegion {
+            if scenePhase == .active, !isScrubbing, !regionsVisible, !menuPresented,
+               panel == nil, !showingFileImporter, session.errorMessage == nil,
+               let preview = session.nextEpisodePreview, let source = session.queueSource {
+                PlayerEpisodePreviewCard(source: source, preview: preview, glass: controlGlass) {
+                    session.playPreviewedEpisode(preview.item.id)
+                } cancel: {
+                    session.cancelEpisodeAdvance(to: preview.item.id)
+                }
+                .padding(.horizontal, 12)
+                .padding(.trailing, safeInsets.trailing)
+                .padding(.top, controlsVisible ? topInset + 52 : 0)
+                .padding(.bottom, controlsVisible ? 0 : safeInsets.bottom + 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: controlsVisible ? .topTrailing : .bottomTrailing)
+            }
+        }
+    }
+
     private func transportControls(landscape: Bool) -> some View {
         HStack(spacing: landscape ? 64 : 32) {
             glassButton("快退", symbol: skipSymbol(backward: true), size: 60, iconSize: 27) {
@@ -709,8 +770,8 @@ struct PlayerScreen: View {
                     .glassEffectTransition(.matchedGeometry)
                 }
                 playbackOptionButton("播放选项", symbol: "ellipsis") {
-                    if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu()]) }
-                    return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu()])
+                    if expanded { return UIMenu(children: [danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()]) }
+                    return UIMenu(children: [speedMenu(), audioMenu(), subtitleMenu(), danmakuMenu(), introOutroMenu(), playbackModeMenu(), sleepTimerMenu()])
                 }
                 .transaction { transaction in transaction.animation = nil }
                 .glassEffect(controlGlass.interactive(), in: Circle())
@@ -720,6 +781,59 @@ struct PlayerScreen: View {
         }
         .fixedSize(horizontal: true, vertical: false)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: expanded)
+    }
+
+    private func playbackModeMenu() -> UIMenu {
+        UIMenu(title: VesperLocalization.string(session.playbackMode.title), image: UIImage(systemName: session.playbackMode.symbol),
+               options: .singleSelection, children: PlaybackMode.allCases.map { mode in
+            menuAction(VesperLocalization.string(mode.title), symbol: mode.symbol, selected: session.playbackMode == mode) {
+                session.setPlaybackMode(mode)
+            }
+        })
+    }
+
+    private func sleepTimerMenu() -> UIMenu {
+        let timer = session.sleepTimer
+        let presets = [15, 30, 45, 60]
+        let selectedMinutes: Int?
+        let subtitle: String?
+        switch timer {
+        case .off:
+            selectedMinutes = nil
+            subtitle = nil
+        case .endOfVideo:
+            selectedMinutes = nil
+            subtitle = VesperLocalization.string("当前视频结束后")
+        case let .countdown(minutes, _):
+            selectedMinutes = minutes
+            let remaining = mediaTimeLabel((timer.remainingSeconds ?? 0).rounded(.up))
+            subtitle = String(format: VesperLocalization.string("剩余 %@"), remaining)
+        }
+
+        var actions: [UIMenuElement] = []
+        if timer != .off {
+            actions.append(menuAction(VesperLocalization.string("取消定时"), symbol: "xmark.circle") {
+                session.cancelSleepTimer()
+            })
+        }
+        actions.append(menuAction(VesperLocalization.string("当前视频结束后"), selected: timer == .endOfVideo) {
+            session.stopAtEndOfVideo()
+        })
+        actions.append(UIMenu(options: .displayInline, children: presets.map { minutes in
+            menuAction(sleepTimerMinutesLabel(minutes), selected: selectedMinutes == minutes) {
+                session.startSleepTimer(minutes: minutes)
+            }
+        }))
+        let custom = menuAction(VesperLocalization.string("自定义时长…"),
+                                selected: selectedMinutes.map { !presets.contains($0) } ?? false) {
+            requestPanel(.customSleepTimer)
+        }
+        if let selectedMinutes, !presets.contains(selectedMinutes) {
+            custom.subtitle = sleepTimerMinutesLabel(selectedMinutes)
+        }
+        actions.append(UIMenu(options: .displayInline, children: [custom]))
+        return UIMenu(title: VesperLocalization.string("睡眠定时器"), subtitle: subtitle,
+                      image: UIImage(systemName: "moon.zzz"), identifier: nil, options: [], children: actions)
     }
 
     private func danmakuMenu() -> UIMenu {
@@ -745,15 +859,32 @@ struct PlayerScreen: View {
             },
             menuAction(VesperLocalization.string("导入本地弹幕文件"), symbol: "doc.badge.plus",
                        enabled: !session.danmaku.isImporting) {
-                pendingDanmakuImport = true
+                pendingImport = .danmaku(session.danmaku)
                 if !menuPresented { performMenuNavigation() }
             }
         ]
     }
 
-    private func handleDanmakuImport(_ result: Result<URL, Error>) {
-        guard let document = importDocument else { return }
-        importDocument = nil
+    private func handleFileImport(_ result: Result<URL, Error>) {
+        guard let target = activeImport else { return }
+        activeImport = nil
+        switch target {
+        case .danmaku(let document): handleDanmakuImport(result, document: document)
+        case .subtitle(let itemID):
+            Task { @MainActor in
+                do {
+                    try await session.importLocalSubtitle(result.get(), for: itemID)
+                    showHUD(VesperLocalization.string("字幕已导入"), symbol: "captions.bubble")
+                } catch is CancellationError { return }
+                catch {
+                    guard session.currentItem?.id == itemID, (error as NSError).code != CocoaError.userCancelled.rawValue else { return }
+                    session.playbackNotice = VesperLocalization.string("无法导入字幕。请选择不超过 4 MB 的有效 SRT、ASS、SSA 或 VTT 文件。")
+                }
+            }
+        }
+    }
+
+    private func handleDanmakuImport(_ result: Result<URL, Error>, document: PlayerDanmaku) {
         Task { @MainActor in
             do {
                 try await document.importFile(result.get())
@@ -789,6 +920,17 @@ struct PlayerScreen: View {
         case .unavailable: actions.append(menuAction(VesperLocalization.string("未能恢复原字幕轨"), enabled: false) { })
         case .none:
             if session.subtitleTracks.isEmpty { actions.append(menuAction(VesperLocalization.string("无内嵌字幕"), enabled: false) { }) }
+        }
+        if let key = session.selectedImportedSubtitleKey {
+            actions.append(menuAction(VesperLocalization.string("移除当前外挂字幕"), enabled: session.canControl) {
+                session.removeImportedSubtitle(key: key)
+            })
+        }
+        if let itemID = session.currentItem?.id {
+            actions.append(menuAction(VesperLocalization.string("导入本地字幕"), enabled: session.canControl && !session.importingSubtitle) {
+                pendingImport = .subtitle(itemID)
+                if !menuPresented { performMenuNavigation() }
+            })
         }
         actions.append(menuAction(VesperLocalization.string("搜索字幕"), enabled: session.canControl) {
             requestPanel(.subtitleSearch)
@@ -854,7 +996,16 @@ struct PlayerScreen: View {
             Spacer(minLength: spacing)
             HStack(spacing: spacing) {
                 HStack(spacing: spacing) {
-                    bottomAction(landscape ? "竖屏" : "横屏", symbol: "rotate.right") { requestRotation(!landscape) }
+                    playbackOptionButton("屏幕控制", symbol: "rotate.right") {
+                        UIMenu(children: [
+                            menuAction(VesperLocalization.string(landscape ? "竖屏" : "横屏"), symbol: "rotate.right") {
+                                requestRotation(!landscape)
+                            },
+                            menuAction(VesperLocalization.string("播放锁定"), symbol: "lock.fill") {
+                                setPlaybackLock(true)
+                            }
+                        ])
+                    }
                     bottomAction(session.fillsScreen ? "完整显示" : "填满屏幕", symbol: "aspectratio") { session.toggleFill() }
                     bottomAction("播放列表", symbol: "list.bullet") { requestPanel(.queue) }
                         .disabled(session.queue.isEmpty)
@@ -895,8 +1046,8 @@ struct PlayerScreen: View {
     }
 
     private func requestPanel(_ selected: PlayerPanel) {
-        // Present both subtitle sheets alongside the menu dismissal.
-        if selected == .subtitles || selected == .subtitleSearch {
+        // Present these sheets alongside the menu dismissal.
+        if selected == .subtitles || selected == .subtitleSearch || selected == .customSleepTimer {
             pendingPanel = nil
             panel = selected
             return
@@ -931,10 +1082,10 @@ struct PlayerScreen: View {
                 pendingPanel = nil
                 panel = selected
             }
-            if pendingDanmakuImport {
-                pendingDanmakuImport = false
-                importDocument = session.danmaku
-                importingDanmaku = true
+            if let pendingImport {
+                self.pendingImport = nil
+                activeImport = pendingImport
+                showingFileImporter = true
             }
             if let landscape = pendingRotation {
                 pendingRotation = nil
@@ -991,6 +1142,7 @@ struct PlayerScreen: View {
                             NavigationLink("播放手势") { PlayerGestureSettingsView() }
                         }
                     }.contentMargins(.top, 0, for: .scrollContent).navigationTitle("更多设置")
+                case .customSleepTimer: PlayerCustomSleepTimerView(session: session) { panel = nil }
                 case .gestures: PlayerGestureSettingsView()
                 case .danmaku: PlayerDanmakuSettingsView(document: session.danmaku)
                 case .danmakuSearch:
@@ -1133,17 +1285,87 @@ struct PlayerScreen: View {
         !miniPlayerEnabled && scenePhase == .active && session.isPictureInPictureActive
     }
 
+    private func handleHold(_ region: PlayerGestureRegion, _ fingers: Int, _ y: CGFloat,
+                            _ phase: UIGestureRecognizer.State) {
+        switch phase {
+        case .began:
+            guard !suppressesInlineControls, !regionsVisible, !controlsVisible, !menuPresented,
+                  panel == nil, !isScrubbing, scenePhase == .active else { return }
+            guard fingers == 1 && holdEnabled else {
+                performGestureAction(PlayerGesturePreferences.action(.longPress, region, fingers))
+                return
+            }
+            guard !playbackLocked else { return }
+            holdAnchorY = y
+            session.setTemporaryRate(Float(holdRate))
+        case .changed:
+            guard fingers == 1, let rate = session.temporaryRate else { return }
+            // Consume whole steps only. At a limit, reverse without retracing excess travel.
+            let step: CGFloat = 28
+            let steps = Int((holdAnchorY - y) / step)
+            guard steps != 0 else { return }
+            session.setTemporaryRate(rate + Float(steps) * 0.25)
+            if session.temporaryRate != rate {
+                holdAnchorY -= CGFloat(steps) * step
+                UISelectionFeedbackGenerator().selectionChanged()
+            } else {
+                holdAnchorY = y
+            }
+        case .ended, .cancelled, .failed:
+            if fingers == 1 { session.setTemporaryRate(nil) }
+        default: break
+        }
+    }
+
     private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
         guard !suppressesInlineControls, !menuPresented, panel == nil else { return }
         if regionsVisible { regionsVisible = false; return }
+        let action = PlayerGesturePreferences.action(double ? .doubleTap : .tap, region, fingers)
+        if action == .playbackLock {
+            performGestureAction(action)
+            return
+        }
+        if playbackLocked {
+            if !double && fingers == 1 { unlockVisible.toggle() }
+            return
+        }
         if controlsVisible {
             // The visible overlay keeps playback gestures off the video surface.
             if !double && fingers == 1 { setControlsVisible(false) }
             return
         }
         activeRegionCount = PlayerGesturePreferences.count(for: double ? .doubleTap : .tap, fingers: fingers)
-        let action = PlayerGesturePreferences.action(double ? .doubleTap : .tap, region, fingers)
         performGestureAction(action)
+    }
+
+    private var unlockButton: some View {
+        glassButton("解除播放锁定", symbol: "lock.fill", size: 48) {
+            setPlaybackLock(false)
+            revealControls()
+        }
+        .task(id: voiceOver) {
+            guard !voiceOver else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled else { return }
+            unlockVisible = false
+        }
+    }
+
+    private func setPlaybackLock(_ locked: Bool) {
+        guard playbackLocked != locked else { return }
+        if locked {
+            guard !suppressesInlineControls, !isScrubbing, session.errorMessage == nil,
+                  !session.isPictureInPictureActive, panel == nil else { return }
+            session.setTemporaryRate(nil)
+            gestureAction = .none
+            volumeExpanded = false
+            showsSystemVolume = false
+            regionsVisible = false
+            setControlsVisible(false)
+        }
+        playbackLocked = locked
+        unlockVisible = locked
+        PlayerOrientationPolicy.setPlaybackLocked(locked, scene: session.videoView?.window?.windowScene)
     }
 
     private func gestureActionLabel(_ action: PlayerGestureAction) -> String {
@@ -1152,6 +1374,8 @@ struct PlayerScreen: View {
         case .play: return "播放"
         case .pause: return "暂停"
         case .showRegions: return "显示区域划分"
+        case .previousEpisode: return "上一集"
+        case .nextEpisode: return "下一集"
         case .playlist: return "播放列表"
         case .synopsis: return "视频简介"
         case .details: return "详细信息"
@@ -1175,7 +1399,10 @@ struct PlayerScreen: View {
     }
 
     private func performGestureAction(_ action: PlayerGestureAction) {
-        if action != .none && action != .controls && ![.backward, .forward, .brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .speedUp, .speedDown].contains(action) {
+        guard !playbackLocked || action == .playbackLock else { return }
+        if action == .previousEpisode && !session.hasPrevious { return }
+        if action == .nextEpisode && !session.hasNext { return }
+        if action != .none && action != .controls && action != .playbackLock && ![.backward, .forward, .brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .speedUp, .speedDown].contains(action) {
             switch action {
             case .playback, .play, .pause:
                 let pauses = action == .pause || (action == .playback && session.isPlaying)
@@ -1189,6 +1416,9 @@ struct PlayerScreen: View {
         }
         switch action {
         case .none: break
+        case .playbackLock:
+            setPlaybackLock(!playbackLocked)
+            if !playbackLocked { revealControls() }
         case .controls: setControlsVisible(!controlsVisible)
         case .playback: session.togglePlayback()
         case .play: if !session.isPlaying { session.togglePlayback() }
@@ -1208,6 +1438,8 @@ struct PlayerScreen: View {
             showHUD(String(format: VesperLocalization.string("音量 %d%%"), Int(volume.value * 100)), symbol: "speaker.wave.2.fill")
         case .mute: toggleAudioMute()
         case .showRegions: regionsVisible = true; regionRevision += 1
+        case .previousEpisode: session.previous()
+        case .nextEpisode: session.next()
         case .playlist: requestPanel(.queue)
         case .synopsis: requestPanel(.synopsis)
         case .details: requestPanel(.details)
@@ -1246,6 +1478,7 @@ struct PlayerScreen: View {
             guard !regionsVisible, !controlsVisible, !menuPresented, panel == nil else { gestureAction = .none; return }
             activeRegionCount = PlayerGesturePreferences.count(for: kind, fingers: fingers)
             gestureAction = PlayerGesturePreferences.action(kind, region, fingers)
+            if playbackLocked && gestureAction != .playbackLock { gestureAction = .none; return }
             gestureStart = 0
             switch gestureAction {
             case .brightnessUp, .brightnessDown:
@@ -1298,6 +1531,7 @@ struct PlayerScreen: View {
         let counts = (1...2).flatMap { fingers in
             PlayerGestureKind.allCases.compactMap { kind -> Int? in
                 guard !kind.needsTwoFingers || fingers == 2 else { return nil }
+                if holdEnabled && fingers == 1 && kind == .longPress { return nil }
                 let count = PlayerGesturePreferences.count(for: kind, fingers: fingers)
                 let active = PlayerGesturePreferences.regions(for: count).contains {
                     PlayerGesturePreferences.action(kind, $0, fingers) != .none
@@ -1367,7 +1601,7 @@ struct PlayerScreen: View {
         }
     }
     private func setControlsVisible(_ visible: Bool) {
-        guard !visible || !suppressesInlineControls else { return }
+        guard !visible || (!suppressesInlineControls && !playbackLocked) else { return }
         autoHideRevision += 1
         volumeResetRevision += 1
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
@@ -1390,6 +1624,82 @@ struct PlayerScreen: View {
         return String(format: "%d:%02d", value / 60, value % 60)
     }
 }
+
+private struct PlayerEpisodePreviewCard: View {
+    let source: MediaSource
+    let preview: PlaybackSession.EpisodePreview
+    let glass: Glass
+    let play: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: play) {
+                HStack(spacing: 10) {
+                    MediaThumbnail(source: source, item: preview.item, aspectRatio: 16.0 / 9.0,
+                                   imageOrientation: .landscape, cornerRadius: 8, usesMediaCardBackdrop: false)
+                        .frame(width: 80, height: 45)
+                        .overlay {
+                            Image(systemName: "play.fill").font(.caption)
+                                .padding(7).background(.black.opacity(0.55), in: Circle())
+                        }
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: String(format: VesperLocalization.string("下一集 · %d 秒后播放"), preview.seconds))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(verbatim: preview.item.title).font(.subheadline.weight(.semibold))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint("立即播放下一集")
+            Button(action: cancel) {
+                Image(systemName: "xmark").font(.subheadline.weight(.semibold))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("取消自动连播")
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 8).padding(.vertical, 8)
+        .frame(maxWidth: 340)
+        .background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 16))
+        .glassEffect(glass, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private func sleepTimerMinutesLabel(_ minutes: Int) -> String {
+    String(format: VesperLocalization.string("%d 分钟"), minutes)
+}
+
+private struct PlayerCustomSleepTimerView: View {
+    @ObservedObject var session: PlaybackSession
+    let close: () -> Void
+    @State private var customMinutes = 30
+
+    var body: some View {
+        Picker("自定义时长", selection: $customMinutes) {
+            ForEach(PlaybackSession.SleepTimer.minuteRange, id: \.self) { minutes in
+                Text(verbatim: sleepTimerMinutesLabel(minutes)).tag(minutes)
+            }
+        }
+        .pickerStyle(.wheel)
+        .navigationTitle("自定义时长")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("开始计时") {
+                    session.startSleepTimer(minutes: customMinutes)
+                    close()
+                }
+            }
+        }
+        .onAppear {
+            if case let .countdown(minutes, _) = session.sleepTimer { customMinutes = minutes }
+        }
+    }
+}
+
 private struct PlayerMediaInfoView: View {
     @ObservedObject var session: PlaybackSession
     let showsDetails: Bool

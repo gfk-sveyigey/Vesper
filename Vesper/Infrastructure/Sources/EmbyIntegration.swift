@@ -362,8 +362,9 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
             if rows.isEmpty { break }
             var madeProgress = false
             for row in rows {
-                guard let item = map([row], source: source, client: client).first,
+                guard var item = map([row], source: source, client: client).first,
                       item.embyItemType == "Episode", seen.insert(item.id).inserted else { continue }
+                item.embySeriesID = item.embySeriesID ?? series.id.localID
                 madeProgress = true
                 let media = row["MediaSources"] as? [[String: Any]] ?? []
                 let streams = (row["MediaStreams"] as? [[String: Any]] ?? []) +
@@ -715,7 +716,9 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                                  resource: nil,
                                  subtitle: (value["ProductionYear"] as? NSNumber).map { String($0.intValue) },
                                  isContainer: folder || type == "Series" || type == "Season",
-                                 embyItemID: id, embyItemType: type, embyMediaSourceID: sourceID,
+                                 embyItemID: id, embyItemType: type,
+                                 embySeriesID: type == "Episode" ? value["SeriesId"] as? String : nil,
+                                 embyMediaSourceID: sourceID,
                                  imageURL: client.imageURL(itemID: id, tag: imageTags["Primary"]),
                                  fallbackImageURL: seriesImage,
                                  previewImageURL: type == "Episode" ? client.imageURL(itemID: id, tag: imageTags["Thumb"], type: "Thumb") : nil,

@@ -6,6 +6,7 @@ struct ThumbnailPlaybackProgress: View {
     @ObservedObject var session: PlaybackSession
     let source: MediaSource
     let item: MediaItem
+    var backdropHeight: CGFloat = 32
     @AppStorage("player.rememberProgress") private var remembersProgress = true
     @State private var duration: Double = 0
     private var progress: Double {
@@ -16,7 +17,8 @@ struct ThumbnailPlaybackProgress: View {
     var body: some View {
         Group {
             if progress > 0 && total > 0 {
-                ThumbnailProgressBadge(position: progress, total: total, showsDuration: source.kind == .emby)
+                ThumbnailProgressBadge(position: progress, total: total, showsDuration: source.kind == .emby,
+                                       backdropHeight: backdropHeight)
             }
         }
         .task(id: progress > 0 ? item.id : nil) {
@@ -57,6 +59,7 @@ struct ThumbnailProgressBadge: View {
     let position: Double
     let total: Double
     let showsDuration: Bool
+    let backdropHeight: CGFloat
     @ScaledMetric(relativeTo: .caption2) private var progressWidth = 20.0
     private var fraction: CGFloat {
         guard total.isFinite, position.isFinite, total > 0 else { return 0 }
@@ -82,6 +85,11 @@ struct ThumbnailProgressBadge: View {
             track
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
+                .frame(height: backdropHeight, alignment: .bottom)
+                .background {
+                    MediaCardStatusBackground()
+                        .environment(\.colorScheme, .dark)
+                }
         }
     }
 
