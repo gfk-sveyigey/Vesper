@@ -190,11 +190,13 @@ extension View {
                                                     to: nil, from: nil, for: nil)
                 } label: {
                     Image(systemName: "keyboard.chevron.compact.down")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        .frame(width: 44, height: 44)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                        .contentShape(Circle())
                 }
                 .labelStyle(.iconOnly)
                 .accessibilityLabel(Text("收起键盘"))
+                .padding(.bottom, 8)
             }
         }
     }

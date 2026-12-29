@@ -7,10 +7,12 @@ private struct EmbyInputRow<Field: View>: View {
     @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 88
     let title: LocalizedStringKey
     let field: Field
+    var showsSeparator = false
 
-    init(_ title: LocalizedStringKey, @ViewBuilder field: () -> Field) {
+    init(_ title: LocalizedStringKey, showsSeparator: Bool = false, @ViewBuilder field: () -> Field) {
         self.title = title
         self.field = field()
+        self.showsSeparator = showsSeparator
     }
 
     var body: some View {
@@ -30,6 +32,11 @@ private struct EmbyInputRow<Field: View>: View {
         }
         .padding(.vertical, stacked ? 8 : 3)
         .frame(minHeight: stacked ? 56 : 42)
+        .overlay(alignment: .bottom) {
+            if showsSeparator {
+                Divider().padding(.leading, stacked ? 0 : labelWidth + 12)
+            }
+        }
     }
 }
 
@@ -148,7 +155,7 @@ struct EmbySourceEditor: View {
     private var identityFields: some View {
         HStack(spacing: 16) {
             VStack(spacing: 0) {
-                EmbyInputRow("名称") { TextField("可选", text: $title) }
+                EmbyInputRow("名称", showsSeparator: true) { TextField("可选", text: $title) }
                 EmbyInputRow("备注") {
                     TextField("可选", text: $note, axis: .vertical).lineLimit(1...3)
                 }

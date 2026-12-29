@@ -6,13 +6,14 @@ class PlayerPresentationTests(unittest.TestCase):
     def test_emby_input_columns_share_layout(self):
         editor = (ROOT / 'Vesper/Features/Sources/EmbySourceEditor.swift').read_text()
         for title in ('名称', '备注', '用户名', '密码', '线路名称', '域名', '端口', '路径'):
-            self.assertIn(f'EmbyInputRow("{title}")', editor)
+            self.assertRegex(editor, rf'EmbyInputRow\("{title}"(?:, showsSeparator: true)?\)')
         self.assertIn('width: stacked ? nil : labelWidth', editor)
         self.assertIn('.multilineTextAlignment(.leading)', editor)
         self.assertIn('HStackLayout(alignment: .center, spacing: 12)', editor)
         self.assertIn('.frame(minHeight: stacked ? 56 : 42)', editor)
         identity = editor.split('private var identityFields:', 1)[1].split('private var settingsForm:', 1)[0]
-        self.assertNotIn('Divider()', identity)
+        self.assertIn('EmbyInputRow("名称", showsSeparator: true)', identity)
+        self.assertIn('Divider().padding(.leading, stacked ? 0 : labelWidth + 12)', editor)
 
     def test_keyboard_dismiss_is_scoped_to_non_search_forms(self):
         root = ROOT / 'Vesper/Features'
@@ -24,6 +25,8 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertLess(toolbar.index('Spacer()'), toolbar.index('Button {'))
         self.assertNotIn('HStack(spacing: 0)', toolbar)
         self.assertIn('.accessibilityLabel(Text("收起键盘"))', toolbar)
+        self.assertIn('.background(Color(uiColor: .tertiarySystemFill), in: Circle())', toolbar)
+        self.assertIn('.padding(.bottom, 8)', toolbar)
         for path, count in [('Settings/PlaybackSettingsView', 2), ('Settings/DebugSettingsView', 1),
                             ('Settings/SettingsView', 1), ('Settings/EmbySkipDatabasesView', 1),
                             ('Sources/EmbySourceEditor', 2), ('Sources/EmbyIconLibraryViews', 1),
