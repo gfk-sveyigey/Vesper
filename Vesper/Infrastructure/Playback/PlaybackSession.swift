@@ -118,6 +118,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var selectedSubtitleID: Int32?
     @Published private(set) var importingSubtitle = false
     @Published private(set) var isMuted = false
+    enum HoldEffect { case mute, pause }
+    @Published private(set) var holdEffect: HoldEffect?
     @Published private(set) var isPictureInPicturePossible = false
     @Published private(set) var isPictureInPictureActive = false
     @Published var playbackNotice: String?
@@ -659,7 +661,37 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         return true
     }
 
+    func beginHold(_ effect: HoldEffect) {
+        guard holdEffect == nil, canControl, !isLoading, !isSeeking, !isPictureInPictureActive else { return }
+        switch effect {
+        case .mute:
+            holdEffect = .mute
+            core.configure(engineConfiguration)
+        case .pause:
+            guard isPlaying else { return }
+            holdEffect = .pause
+            core.pause()
+            pipController?.invalidatePlaybackState()
+        }
+    }
+
+    func endHold(resume: Bool = true) {
+        setTemporaryRate(nil)
+        guard let effect = holdEffect else { return }
+        holdEffect = nil
+        switch effect {
+        case .mute:
+            core.configure(engineConfiguration)
+        case .pause:
+            guard resume, canControl, errorMessage == nil,
+                  !appIsInBackground || PlaybackPreferences.backgroundEnabled else { return }
+            core.play()
+            pipController?.invalidatePlaybackState()
+        }
+    }
+
     func togglePlayback() {
+        if holdEffect == .pause { holdEffect = nil }
         if restoreReleasedAetherSession(resume: true) { return }
         guard canControl else { return }
         if core.snapshot.phase == .ended, let currentItem {
@@ -671,12 +703,14 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     func pause() {
+        if holdEffect == .pause { holdEffect = nil }
         core.pause()
         pipController?.invalidatePlaybackState()
         recordPlaybackHistory()
     }
 
     func pauseForScrubbing() {
+        if holdEffect == .pause { holdEffect = nil }
         core.pause()
         pipController?.invalidatePlaybackState()
     }
@@ -860,7 +894,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
             if !PlaybackPreferences.backgroundEnabled { pause() }
             return
         }
-        setTemporaryRate(nil)
+        endHold()
         isPictureInPictureActive = true
         core.setPiPActive(true)
         // AVKit can finish starting after the scene has already become active again.
@@ -980,19 +1014,20 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func handleScenePhase(_ phase: ScenePhase) {
         defer { updateNowPlaying() }
-        if phase != .active { setTemporaryRate(nil) }
         core.setAppBackgrounded(phase == .background)
         switch phase {
         case .inactive:
             appIsInactive = true
             refreshPlaybackPreferences()
+            endHold()
         case .background:
             appIsInBackground = true
+            endHold()
             returnFromBackgroundPiP = true
             saveProgress()
             recordPlaybackHistory()
             if !PlaybackPreferences.backgroundEnabled || PlaybackPreferences.backgroundMode != "pip" { core.stopPiP() }
-            guard isPlaying else { return }
+            guard isPlaying || core.requestedAutoplay else { return }
             guard PlaybackPreferences.backgroundEnabled else {
                 core.stopPiP()
                 pause()
@@ -2141,6 +2176,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     }
 
     private func tearDownPlayer(reportStop: Bool = true, keepingPictureInPicture: Bool = false) {
+        holdEffect = nil
         if temporaryRate != nil {
             temporaryRate = nil
             core.driver?.setTemporaryRate(nil)
@@ -2199,7 +2235,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         var value = EngineConfiguration()
         value.decoder = currentDecoder == .software ? .software : .hardware
         value.position = currentTime; value.autoplay = isPlaying
-        value.rate = playbackRate; value.muted = isMuted; value.fillsScreen = fillsScreen
+        value.rate = playbackRate; value.muted = isMuted || holdEffect == .mute; value.fillsScreen = fillsScreen
         value.headphoneSpatialAudio = PlaybackPreferences.headphoneSpatialAudio
         value.backgroundEnabled = PlaybackPreferences.backgroundEnabled
         value.automaticPiP = automaticallyStartsPictureInPicture

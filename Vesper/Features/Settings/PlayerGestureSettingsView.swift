@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct PlayerGestureSettingsView: View {
-    @AppStorage(PlayerGesturePreferences.holdEnabledKey) private var holdEnabled = true
+    @State private var selected: GestureSettingsEntry?
     @AppStorage(PlayerGesturePreferences.holdRateKey) private var holdRate = 2.0
     @State private var revision = 0
     @State private var confirmingReset = false
@@ -18,19 +18,30 @@ struct PlayerGestureSettingsView: View {
                 settingsEntry("组合手势设置", symbol: "arrow.up.arrow.down", destination: .pairs)
             }
             SettingsSection {
-                Toggle("长按倍速", isOn: $holdEnabled)
                 SettingsPicker("长按默认倍速", selection: $holdRate) {
                     ForEach(PlayerGesturePreferences.holdRates, id: \.self) { rate in
                         Text(verbatim: String(format: "%g×", rate)).tag(rate)
                     }
                 }
-                .disabled(!holdEnabled)
             } footer: {
-                Text("长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。")
+                Text("选择“长按倍速”后，按住上滑加速，下滑减速，松手恢复原速。")
             }
-            ForEach(gestureEntries) { entry in
-                let occupied = holdEnabled && entry.fingers == 1 && entry.kind == .longPress
-                gestureSection(entry.kind, fingers: entry.fingers, pair: entry.pair, occupied: occupied)
+            ForEach(1...2, id: \.self) { fingers in
+                SettingsSection(fingers == 1 ? "单指" : "双指") {
+                    ForEach(gestureEntries.filter { $0.fingers == fingers }) { entry in
+                        Button { selected = entry } label: {
+                            HStack {
+                                Text(entry.pair?.title ?? entry.kind.title)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: 28)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("gestureSettings.\(entry.id)")
+                    }
+                }
             }
         }
         .contentMargins(.top, 0, for: .scrollContent)
@@ -47,6 +58,11 @@ struct PlayerGestureSettingsView: View {
         .alert("恢复默认手势？", isPresented: $confirmingReset) {
             Button("恢复默认", role: .destructive) { PlayerGesturePreferences.reset(); revision += 1 }
             Button("取消", role: .cancel) { }
+        }
+        .sheet(item: $selected) { entry in
+            NavigationStack { GestureEditor(entry: entry) }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingRegions) {
             NavigationStack { GestureRegionSettingsView() }
@@ -113,52 +129,69 @@ struct PlayerGestureSettingsView: View {
         return PlayerGesturePreferences.pairEnabled(pair, fingers)
     }
 
-    private func gestureSection(_ kind: PlayerGestureKind, fingers: Int, pair: PlayerGesturePair?, occupied: Bool) -> some View {
-        let count = PlayerGesturePreferences.count(for: kind, fingers: fingers)
-        return SettingsSection {
-            (Text(fingers == 1 ? "单指" : "双指") + Text(" ") + Text(pair?.title ?? kind.title))
-                .font(.headline)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-            SettingsPicker("区域划分", selection: layoutBinding(kind, fingers)) {
-                Text("单区域").tag(1); Text("双区域").tag(2); Text("三区域").tag(3)
-            }
-            .pickerStyle(.menu)
-            ForEach(PlayerGesturePreferences.regions(for: count)) { region in
-                if let pair {
-                    SettingsPicker(count == 1 ? "全部区域" : region.title, selection: pairActionBinding(pair, region, fingers)) {
-                        ForEach(PlayerGesturePairAction.allCases) { action in Text(action.title).tag(action) }
-                    }
-                    .pickerStyle(.menu)
-                } else {
-                    SettingsPicker(count == 1 ? "全部区域" : region.title, selection: actionBinding(kind, region, fingers)) {
-                        ForEach(PlayerGestureAction.allCases) { action in Text(action.title).tag(action) }
-                    }
-                    .pickerStyle(.menu)
-                }
-            }
-        } footer: {
-            if occupied { Text("此手势已被长按倍速占用") }
-        }
-        .disabled(occupied)
+}
+
+private struct GestureEditor: View {
+    let entry: GestureSettingsEntry
+    @State private var configuration: GestureConfiguration
+    @Environment(\.dismiss) private var dismiss
+
+    init(entry: GestureSettingsEntry) {
+        self.entry = entry
+        _configuration = State(initialValue: PlayerGesturePreferences.configuration(entry.kind, entry.fingers))
     }
 
-    private func layoutBinding(_ kind: PlayerGestureKind, _ fingers: Int) -> Binding<Int> {
-        Binding { PlayerGesturePreferences.count(for: kind, fingers: fingers) } set: { value in
-            UserDefaults.standard.set(value, forKey: PlayerGesturePreferences.layoutKey(kind, fingers))
-            revision += 1
+    var body: some View {
+        SettingsPage {
+            SettingsSection {
+                Toggle("横竖屏使用相同设置", isOn: Binding(
+                    get: { configuration.unified }, set: { configuration.setUnified($0) }
+                ))
+            }
+            if configuration.unified {
+                group("统一设置", layout: $configuration.shared)
+            } else {
+                group("横屏", layout: $configuration.landscape)
+                group("竖屏", layout: $configuration.portrait)
+            }
+        }
+        .navigationTitle(Text(entry.fingers == 1 ? "单指" : "双指") + Text(" ") + Text(entry.pair?.title ?? entry.kind.title))
+        .toolbarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        .onChange(of: configuration) { _, value in
+            PlayerGesturePreferences.save(value, kind: entry.kind, fingers: entry.fingers)
         }
     }
-    private func actionBinding(_ kind: PlayerGestureKind, _ region: PlayerGestureRegion, _ fingers: Int) -> Binding<PlayerGestureAction> {
-        Binding { PlayerGesturePreferences.action(kind, region, fingers) } set: { value in
-            UserDefaults.standard.set(value.rawValue, forKey: PlayerGesturePreferences.key(kind, region, fingers))
-            revision += 1
-        }
-    }
-    private func pairActionBinding(_ pair: PlayerGesturePair, _ region: PlayerGestureRegion, _ fingers: Int) -> Binding<PlayerGesturePairAction> {
-        Binding { PlayerGesturePreferences.pairAction(pair, region, fingers) } set: { value in
-            UserDefaults.standard.set(value.rawValue, forKey: PlayerGesturePreferences.pairKey(pair, region, fingers))
-            revision += 1
+
+    private func group(_ title: LocalizedStringKey, layout: Binding<GestureLayout>) -> some View {
+        let count = layout.wrappedValue.count
+        return SettingsSection(title) {
+            SettingsPicker("区域划分", selection: layout.count) {
+                Text("单区域").tag(1); Text("双区域").tag(2); Text("三区域").tag(3)
+            }
+            if count > 1 {
+                SettingsPicker("划分方向", selection: layout.vertical) {
+                    Text("左右划分").tag(false); Text("上下划分").tag(true)
+                }
+            }
+            ForEach(PlayerGesturePreferences.regions(for: count)) { region in
+                let label: LocalizedStringKey = count == 1 ? "全部区域" : region.title(vertical: layout.wrappedValue.vertical)
+                if entry.pair != nil {
+                    SettingsPicker(label, selection: Binding<PlayerGesturePairAction>(
+                        get: { layout.wrappedValue.pairs[region] ?? .none },
+                        set: { layout.wrappedValue.pairs[region] = $0 }
+                    )) {
+                        ForEach(PlayerGesturePairAction.allCases) { action in Text(action.title).tag(action) }
+                    }
+                } else {
+                    SettingsPicker(label, selection: Binding<PlayerGestureAction>(
+                        get: { layout.wrappedValue.actions[region] ?? .none },
+                        set: { layout.wrappedValue.actions[region] = $0 }
+                    )) {
+                        ForEach(PlayerGestureAction.choices(for: entry.kind)) { action in Text(action.title).tag(action) }
+                    }
+                }
+            }
         }
     }
 }
@@ -210,27 +243,35 @@ private struct GestureRegionSettingsView: View {
     @AppStorage("player.gesture.split3.first") private var splitFirst = 1.0 / 3
     @AppStorage("player.gesture.split3.second") private var splitSecond = 2.0 / 3
 
-    var body: some View {
-        SettingsPage {
+    @AppStorage("player.gesture.vertical.split2") private var vertical2 = 0.5
+    @AppStorage("player.gesture.vertical.split3.first") private var verticalFirst = 1.0 / 3
+    @AppStorage("player.gesture.vertical.split3.second") private var verticalSecond = 2.0 / 3
+    @State private var vertical = false
 
-            VStack(spacing: 1) {
-                preview([0, split2, 1])
-                preview([0, splitFirst, splitSecond, 1])
-            }
-            .aspectRatio(3.5, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .accessibilityLabel("区域划分预览")
-            .listRowInsets(EdgeInsets())
-            .listRowSeparator(.hidden)
-            SettingsSection("双区域") {
-                VStack(alignment: .leading, spacing: 12) {
-                    GestureRangeSlider(lower: $split2, upper: .constant(1), singleHandle: true)
+    var body: some View {
+        let two = vertical ? $vertical2 : $split2
+        let first = vertical ? $verticalFirst : $splitFirst
+        let second = vertical ? $verticalSecond : $splitSecond
+        SettingsPage {
+            SettingsSection {
+                Picker("划分方向", selection: $vertical) {
+                    Text("左右划分").tag(false); Text("上下划分").tag(true)
+                }.pickerStyle(.segmented)
+                let stack = vertical ? AnyLayout(HStackLayout(spacing: 1)) : AnyLayout(VStackLayout(spacing: 1))
+                stack {
+                    preview([0, two.wrappedValue, 1])
+                    preview([0, first.wrappedValue, second.wrappedValue, 1])
                 }
+                .frame(height: vertical ? 150 : 100)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .accessibilityLabel("区域划分预览")
+                .listRowInsets(EdgeInsets())
+            }
+            SettingsSection("双区域") {
+                GestureRangeSlider(lower: two, upper: .constant(1), singleHandle: true, vertical: vertical)
             }
             SettingsSection("三区域") {
-                VStack(alignment: .leading, spacing: 12) {
-                    GestureRangeSlider(lower: $splitFirst, upper: $splitSecond)
-                }
+                GestureRangeSlider(lower: first, upper: second, vertical: vertical)
             }
         }
         .navigationTitle("区域范围设置").toolbarTitleDisplayMode(.inline)
@@ -238,14 +279,16 @@ private struct GestureRegionSettingsView: View {
 
     private func preview(_ edges: [Double]) -> some View {
         GeometryReader { geometry in
-            HStack(spacing: 1) {
+            let stack = vertical ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
+            stack {
                 ForEach(0..<(edges.count - 1), id: \.self) { index in
-                    let fraction: Double = edges[index + 1] - edges[index]
-                    let percentage: Int = Int((fraction * 100).rounded())
-                    let width: CGFloat = max(0, geometry.size.width * CGFloat(fraction) - 1)
-                    Text(verbatim: "\(percentage)%")
+                    let fraction = edges[index + 1] - edges[index]
+                    let size = geometry.size
+                    Text(verbatim: "\(Int((fraction * 100).rounded()))%")
                         .font(Font.headline.monospacedDigit())
-                        .frame(width: width, height: geometry.size.height)
+                        .minimumScaleFactor(0.6)
+                        .frame(width: vertical ? size.width : max(0, size.width * CGFloat(fraction) - 1),
+                               height: vertical ? max(0, size.height * CGFloat(fraction) - 1) : size.height)
                         .background(Color.accentColor.opacity(0.18))
                 }
             }
@@ -260,10 +303,13 @@ private struct GestureRangeSlider: UIViewRepresentable {
     @Binding var lower: Double
     @Binding var upper: Double
     var singleHandle = false
+    var vertical: Bool
     func makeUIView(context: Context) -> RangeView { RangeView() }
     func updateUIView(_ view: RangeView, context: Context) {
         view.tintColor = UIColor(VesperTheme.accent(accent))
         view.single = singleHandle
+        view.lower.accessibilityLabel = VesperLocalization.string(vertical ? "上方区域边界" : "左侧区域边界")
+        view.upper.accessibilityLabel = VesperLocalization.string(vertical ? "下方区域边界" : "右侧区域边界")
         view.lower.setValue(Float(lower), animated: false)
         view.upper.setValue(Float(upper), animated: false)
         view.changed = { first, second in lower = first; if !singleHandle { upper = second } }
@@ -284,8 +330,6 @@ private struct GestureRangeSlider: UIViewRepresentable {
                 slider.minimumValue = 0; slider.maximumValue = 1
                 slider.addTarget(self, action: #selector(valueChanged(_:)), for: .valueChanged)
             }
-            lower.accessibilityLabel = VesperLocalization.string("左侧区域边界")
-            upper.accessibilityLabel = VesperLocalization.string("右侧区域边界")
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         override func layoutSubviews() { super.layoutSubviews(); lower.frame = bounds; upper.frame = bounds }
@@ -316,7 +360,7 @@ private struct GestureRangeSlider: UIViewRepresentable {
 
 private struct GestureRegionsDetent: CustomPresentationDetent {
     static func height(in context: Context) -> CGFloat? {
-        min(context.maxDetentValue, context.dynamicTypeSize.isAccessibilitySize ? 680 : 470)
+        min(context.maxDetentValue, context.dynamicTypeSize.isAccessibilitySize ? 760 : 580)
     }
 }
 

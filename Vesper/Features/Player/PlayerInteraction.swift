@@ -79,19 +79,15 @@ final class VesperAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-enum PlayerGestureRegion: String, CaseIterable, Identifiable {
+enum PlayerGestureRegion: String, Codable, CaseIterable, Identifiable {
     case left, center, right
     var id: Self { self }
     var title: LocalizedStringKey {
         switch self { case .left: "左侧区域"; case .center: "中间区域"; case .right: "右侧区域" }
     }
-    static func at(_ point: CGPoint, width: CGFloat, count: Int) -> Self {
-        let edges = PlayerGesturePreferences.boundaries(for: count)
-        let x = point.x / max(width, 1)
-        if edges.isEmpty { return .center }
-        if x < edges[0] { return .left }
-        if edges.count == 1 { return .right }
-        return x < edges[1] ? .center : .right
+    func title(vertical: Bool) -> LocalizedStringKey {
+        guard vertical else { return title }
+        switch self { case .left: return "上方区域"; case .center: return title; case .right: return "下方区域" }
     }
 }
 
@@ -107,8 +103,9 @@ enum PlayerGestureKind: String, CaseIterable, Identifiable {
     var needsTwoFingers: Bool { [.pinchIn, .pinchOut].contains(self) }
 }
 
-enum PlayerGestureAction: String, CaseIterable, Identifiable {
+enum PlayerGestureAction: String, Codable, CaseIterable, Identifiable {
     case none, controls, playback, play, pause, backward, forward, brightnessUp, brightnessDown, volumeUp, volumeDown
+    case holdSpeed, holdMute, holdPause
     case previousEpisode, nextEpisode
     case mute, showRegions, playlist, synopsis, details, debugInfo, rotate, playbackLock, fill, fillScreen, fitScreen, landscape, portrait, pictureInPicture, close, speedUp, speedDown, moreSettings, subtitles, danmaku, gestures
     var id: Self { self }
@@ -117,6 +114,7 @@ enum PlayerGestureAction: String, CaseIterable, Identifiable {
         case .none: "无操作"; case .controls: "显隐控制层"; case .playback: "暂停或继续播放"
         case .play: "播放"; case .pause: "暂停"; case .backward: "快退"; case .forward: "快进"
         case .brightnessUp: "增大亮度"; case .brightnessDown: "减小亮度"; case .volumeUp: "增大音量"; case .volumeDown: "减小音量"
+        case .holdSpeed: "长按倍速"; case .holdMute: "长按静音"; case .holdPause: "长按暂停"
         case .previousEpisode: "上一集"; case .nextEpisode: "下一集"
         case .mute: "静音或取消静音"; case .showRegions: "显示区域划分"; case .playlist: "播放列表"
         case .playbackLock: "播放锁定"
@@ -126,7 +124,9 @@ enum PlayerGestureAction: String, CaseIterable, Identifiable {
         case .moreSettings: "更多设置"; case .subtitles: "字幕样式"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
         }
     }
-    static func choices(for kind: PlayerGestureKind) -> [Self] { allCases }
+    static func choices(for kind: PlayerGestureKind) -> [Self] {
+        kind == .longPress ? allCases : allCases.filter { ![.holdSpeed, .holdMute, .holdPause].contains($0) }
+    }
 }
 
 enum PlayerGesturePair: String, CaseIterable, Identifiable {
@@ -145,7 +145,7 @@ enum PlayerGesturePair: String, CaseIterable, Identifiable {
     static func containing(_ kind: PlayerGestureKind) -> Self? { allCases.first { $0.positive == kind || $0.negative == kind } }
 }
 
-enum PlayerGesturePairAction: String, CaseIterable, Identifiable {
+enum PlayerGesturePairAction: String, Codable, CaseIterable, Identifiable {
     case none, seek, volume, brightness, speed, playback, fill, orientation, episodes
     var id: Self { self }
     var title: LocalizedStringKey {
@@ -167,47 +167,130 @@ enum PlayerGesturePairAction: String, CaseIterable, Identifiable {
     }
 }
 
+struct GestureLayout: Codable, Equatable {
+    var count: Int
+    var vertical = false
+    var actions: [PlayerGestureRegion: PlayerGestureAction] = [:]
+    var pairs: [PlayerGestureRegion: PlayerGesturePairAction] = [:]
+
+    var shape: GestureShape { GestureShape(count: count, vertical: count > 1 && vertical) }
+
+    func action(for kind: PlayerGestureKind, region: PlayerGestureRegion) -> PlayerGestureAction {
+        if let pairAction = pairs[region], let pair = PlayerGesturePair.containing(kind) {
+            return pairAction.action(positive: kind == pair.positive)
+        }
+        return actions[region] ?? .none
+    }
+}
+
+struct GestureShape: Hashable {
+    let count: Int
+    let vertical: Bool
+    var edges: [CGFloat] { PlayerGesturePreferences.boundaries(for: count, vertical: vertical) }
+
+    func region(at point: CGPoint, size: CGSize) -> PlayerGestureRegion {
+        let fraction = vertical ? point.y / max(size.height, 1) : point.x / max(size.width, 1)
+        let index = edges.filter { fraction >= $0 }.count
+        return PlayerGesturePreferences.regions(for: count)[index]
+    }
+}
+
+struct GestureConfiguration: Codable, Equatable {
+    var unified = true
+    var shared: GestureLayout
+    var landscape: GestureLayout
+    var portrait: GestureLayout
+    private var hasSplit = false
+
+    init(_ layout: GestureLayout) {
+        shared = layout; landscape = layout; portrait = layout
+    }
+
+    mutating func setUnified(_ value: Bool) {
+        if !value && !hasSplit {
+            landscape = shared; portrait = shared
+            hasSplit = true
+        }
+        unified = value
+    }
+
+    func layout(for size: CGSize) -> GestureLayout {
+        unified ? shared : (size.width > size.height ? landscape : portrait)
+    }
+}
+
 enum PlayerGesturePreferences {
-    static let holdEnabledKey = "player.gesture.holdEnabled"
+    private static let holdEnabledKey = "player.gesture.holdEnabled"
     static let holdRateKey = "player.gesture.holdRate"
     static let holdRates = (2...12).map { Double($0) / 4 }
 
-    static func boundaries(for count: Int) -> [CGFloat] {
+    static func boundaries(for count: Int, vertical: Bool) -> [CGFloat] {
         if count == 1 { return [] }
         let defaults = UserDefaults.standard
-        if count == 2 { return [CGFloat(defaults.object(forKey: "player.gesture.split2") as? Double ?? 0.5).clamped(to: 0.15...0.85)] }
-        let first = CGFloat(defaults.object(forKey: "player.gesture.split3.first") as? Double ?? 1.0 / 3).clamped(to: 0.15...0.7)
-        let second = CGFloat(defaults.object(forKey: "player.gesture.split3.second") as? Double ?? 2.0 / 3).clamped(to: (first + 0.15)...0.85)
+        let prefix = vertical ? "player.gesture.vertical" : "player.gesture"
+        if count == 2 { return [CGFloat(defaults.object(forKey: "\(prefix).split2") as? Double ?? 0.5).clamped(to: 0.15...0.85)] }
+        let first = CGFloat(defaults.object(forKey: "\(prefix).split3.first") as? Double ?? 1.0 / 3).clamped(to: 0.15...0.7)
+        let second = CGFloat(defaults.object(forKey: "\(prefix).split3.second") as? Double ?? 2.0 / 3).clamped(to: (first + 0.15)...0.85)
         return [first, second]
     }
     static func regions(for count: Int) -> [PlayerGestureRegion] { count == 1 ? [.center] : (count == 2 ? [.left, .right] : PlayerGestureRegion.allCases) }
     static func pairEnabled(_ pair: PlayerGesturePair, _ fingers: Int) -> Bool {
         UserDefaults.standard.object(forKey: "player.gesture.paired.\(fingers).\(pair.rawValue)") as? Bool ?? true
     }
-    static func layoutID(_ kind: PlayerGestureKind, _ fingers: Int) -> String {
+    private static func layoutID(_ kind: PlayerGestureKind, _ fingers: Int) -> String {
         if let pair = PlayerGesturePair.containing(kind), pairEnabled(pair, fingers) { return "pair.\(pair.rawValue)" }
         return kind.rawValue
     }
-    static func layoutKey(_ kind: PlayerGestureKind, _ fingers: Int) -> String { "player.gesture.layout.\(fingers).\(layoutID(kind, fingers))" }
-    static func count(for kind: PlayerGestureKind, fingers: Int) -> Int {
+    private static func layoutKey(_ kind: PlayerGestureKind, _ fingers: Int) -> String { "player.gesture.layout.\(fingers).\(layoutID(kind, fingers))" }
+    private static func count(for kind: PlayerGestureKind, fingers: Int) -> Int {
         let defaults = UserDefaults.standard
         let fallback = defaultCount(for: kind, fingers: fingers)
         let count = defaults.object(forKey: layoutKey(kind, fingers)) as? Int ?? fallback
         return (1...3).contains(count) ? count : fallback
     }
-    static func defaultCount(for kind: PlayerGestureKind, fingers: Int) -> Int {
+    private static func defaultCount(for kind: PlayerGestureKind, fingers: Int) -> Int {
         if fingers == 1 {
             if kind == .up || kind == .down { return 2 }
             if kind == .doubleTap { return 3 }
         }
         return 1
     }
-    static func region(at point: CGPoint, width: CGFloat, kind: PlayerGestureKind, fingers: Int) -> PlayerGestureRegion {
-        .at(point, width: width, count: count(for: kind, fingers: fingers))
+    private static func configurationKey(_ kind: PlayerGestureKind, _ fingers: Int) -> String {
+        "player.gesture.configuration.\(fingers).\(layoutID(kind, fingers))"
     }
-    static func key(_ kind: PlayerGestureKind, _ region: PlayerGestureRegion, _ fingers: Int) -> String { "player.gesture.\(fingers).\(region.rawValue).\(kind.rawValue)" }
-    static func pairKey(_ pair: PlayerGesturePair, _ region: PlayerGestureRegion, _ fingers: Int) -> String { "player.gesture.pairAction.\(fingers).\(pair.rawValue).\(region.rawValue)" }
-    static func pairAction(_ pair: PlayerGesturePair, _ region: PlayerGestureRegion, _ fingers: Int) -> PlayerGesturePairAction {
+
+    static func save(_ config: GestureConfiguration, kind: PlayerGestureKind, fingers: Int) {
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: configurationKey(kind, fingers))
+        }
+    }
+
+    static func configuration(_ kind: PlayerGestureKind, _ fingers: Int) -> GestureConfiguration {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: configurationKey(kind, fingers)),
+           let saved = try? JSONDecoder().decode(GestureConfiguration.self, from: data) { return saved }
+
+        // Seed from the effective pre-profile mapping, including the old single-finger override.
+        let speed = kind == .longPress && fingers == 1 && (defaults.object(forKey: holdEnabledKey) as? Bool ?? true)
+        var layout = GestureLayout(count: speed ? 1 : count(for: kind, fingers: fingers))
+        for region in PlayerGestureRegion.allCases {
+            if let pair = PlayerGesturePair.containing(kind), pairEnabled(pair, fingers) {
+                layout.pairs[region] = pairAction(pair, region, fingers)
+            } else {
+                layout.actions[region] = speed ? .holdSpeed : action(kind, region, fingers)
+            }
+        }
+        return GestureConfiguration(layout)
+    }
+
+    static func resolve(at point: CGPoint, size: CGSize, kind: PlayerGestureKind, fingers: Int) -> PlayerGestureAction {
+        let layout = configuration(kind, fingers).layout(for: size)
+        return layout.action(for: kind, region: layout.shape.region(at: point, size: size))
+    }
+
+    private static func key(_ kind: PlayerGestureKind, _ region: PlayerGestureRegion, _ fingers: Int) -> String { "player.gesture.\(fingers).\(region.rawValue).\(kind.rawValue)" }
+    private static func pairKey(_ pair: PlayerGesturePair, _ region: PlayerGestureRegion, _ fingers: Int) -> String { "player.gesture.pairAction.\(fingers).\(pair.rawValue).\(region.rawValue)" }
+    private static func pairAction(_ pair: PlayerGesturePair, _ region: PlayerGestureRegion, _ fingers: Int) -> PlayerGesturePairAction {
         if let saved = UserDefaults.standard.string(forKey: pairKey(pair, region, fingers)), let value = PlayerGesturePairAction(rawValue: saved) { return value }
         if fingers == 2 {
             switch pair {
@@ -220,8 +303,7 @@ enum PlayerGesturePreferences {
         if pair == .vertical { return region == .left ? .brightness : (region == .right ? .volume : .none) }
         return .none
     }
-    static func action(_ kind: PlayerGestureKind, _ region: PlayerGestureRegion, _ fingers: Int) -> PlayerGestureAction {
-        if let pair = PlayerGesturePair.containing(kind), pairEnabled(pair, fingers) { return pairAction(pair, region, fingers).action(positive: kind == pair.positive) }
+    private static func action(_ kind: PlayerGestureKind, _ region: PlayerGestureRegion, _ fingers: Int) -> PlayerGestureAction {
         if let saved = UserDefaults.standard.string(forKey: key(kind, region, fingers)), let action = PlayerGestureAction(rawValue: saved) { return action }
         if kind == .longPress { return .none }
         if fingers == 2 {
@@ -253,17 +335,18 @@ private extension CGFloat {
 
 /// Only the unobstructed video receives playback gestures; native controls own their touches.
 struct PlayerGestureSurface: UIViewRepresentable {
-    var tapped: (PlayerGestureRegion, Int, Bool) -> Void
-    var held: (PlayerGestureRegion, Int, CGFloat, UIGestureRecognizer.State) -> Void
-    var panned: (PlayerGestureRegion, Int, PlayerGestureKind, CGFloat, UIGestureRecognizer.State) -> Void
+    var tapped: (PlayerGestureAction, Int, Bool) -> Void
+    var held: (PlayerGestureAction, Int, CGFloat, UIGestureRecognizer.State) -> Void
+    var panned: (PlayerGestureAction, Int, PlayerGestureKind, CGFloat, UIGestureRecognizer.State) -> Void
     func makeUIView(context: Context) -> GestureView { GestureView() }
     func updateUIView(_ view: GestureView, context: Context) { view.tapped = tapped; view.panned = panned; view.held = held }
 
     final class GestureView: UIView, UIGestureRecognizerDelegate {
-        var tapped: ((PlayerGestureRegion, Int, Bool) -> Void)?
-        var held: ((PlayerGestureRegion, Int, CGFloat, UIGestureRecognizer.State) -> Void)?
-        var panned: ((PlayerGestureRegion, Int, PlayerGestureKind, CGFloat, UIGestureRecognizer.State) -> Void)?
-        private var region = PlayerGestureRegion.center
+        var tapped: ((PlayerGestureAction, Int, Bool) -> Void)?
+        var held: ((PlayerGestureAction, Int, CGFloat, UIGestureRecognizer.State) -> Void)?
+        var panned: ((PlayerGestureAction, Int, PlayerGestureKind, CGFloat, UIGestureRecognizer.State) -> Void)?
+        private var action = PlayerGestureAction.none
+        private var heldAction: PlayerGestureAction?
         private var fingers = 1
         private var axis: PlayerGestureKind?
         override init(frame: CGRect) {
@@ -297,16 +380,26 @@ struct PlayerGestureSurface: UIViewRepresentable {
             addGestureRecognizer(pinch)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let hold = gestureRecognizer as? UILongPressGestureRecognizer {
+                return hold.numberOfTouches == hold.numberOfTouchesRequired
+            }
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
         @objc private func tap(_ sender: UITapGestureRecognizer) {
             let kind: PlayerGestureKind = sender.numberOfTapsRequired == 2 ? .doubleTap : .tap
-            tapped?(PlayerGesturePreferences.region(at: sender.location(in: self), width: bounds.width, kind: kind, fingers: sender.numberOfTouchesRequired), sender.numberOfTouchesRequired, sender.numberOfTapsRequired == 2)
+            tapped?(PlayerGesturePreferences.resolve(at: sender.location(in: self), size: bounds.size, kind: kind, fingers: sender.numberOfTouchesRequired), sender.numberOfTouchesRequired, sender.numberOfTapsRequired == 2)
         }
         @objc private func hold(_ sender: UILongPressGestureRecognizer) {
             let fingers = sender.numberOfTouchesRequired
             let point = sender.location(in: self)
-            let startRegion = PlayerGesturePreferences.region(at: point, width: bounds.width, kind: .longPress, fingers: fingers)
+            if sender.state == .began, sender.numberOfTouches == fingers {
+                heldAction = PlayerGesturePreferences.resolve(at: point, size: bounds.size, kind: .longPress, fingers: fingers)
+            }
+            guard let heldAction else { return }
             let phase: UIGestureRecognizer.State = sender.numberOfTouches > fingers ? .cancelled : sender.state
-            held?(startRegion, fingers, point.y, phase)
+            held?(heldAction, fingers, point.y, phase)
+            if [.ended, .cancelled, .failed].contains(phase) { self.heldAction = nil }
         }
         @objc private func pan(_ sender: UIPanGestureRecognizer) {
             let delta = sender.translation(in: self)
@@ -321,27 +414,27 @@ struct PlayerGestureSurface: UIViewRepresentable {
                 let vertical = abs(delta.y) > abs(delta.x) * 1.2
                 guard horizontal || vertical else { return }
                 axis = horizontal ? (delta.x < 0 ? .left : .right) : (delta.y < 0 ? .up : .down)
-                if let axis { region = PlayerGesturePreferences.region(at: CGPoint(x: sender.location(in: self).x - delta.x, y: sender.location(in: self).y - delta.y), width: bounds.width, kind: axis, fingers: fingers) }
+                if let axis { action = PlayerGesturePreferences.resolve(at: CGPoint(x: sender.location(in: self).x - delta.x, y: sender.location(in: self).y - delta.y), size: bounds.size, kind: axis, fingers: fingers) }
                 phase = .began
             }
             guard let axis else { return }
             let fraction = (axis == .up || axis == .down) ? delta.y / max(bounds.height, 1) : delta.x / max(bounds.width, 1)
             let sign: CGFloat = (axis == .up || axis == .left) ? -1 : 1
             let amount = max(0, fraction * sign)
-            panned?(region, fingers, axis, amount, phase)
+            panned?(action, fingers, axis, amount, phase)
             if [.ended, .cancelled, .failed].contains(sender.state) {
                 // A quick swipe can cross the direction threshold only on release.
-                if phase == .began { panned?(region, fingers, axis, amount, sender.state) }
+                if phase == .began { panned?(action, fingers, axis, amount, sender.state) }
                 self.axis = nil
             }
         }
         @objc private func pinch(_ sender: UIPinchGestureRecognizer) {
             if sender.state == .began {
                 let kind: PlayerGestureKind = sender.scale < 1 ? .pinchIn : .pinchOut
-                axis = kind; region = PlayerGesturePreferences.region(at: sender.location(in: self), width: bounds.width, kind: kind, fingers: 2)
+                axis = kind; action = PlayerGesturePreferences.resolve(at: sender.location(in: self), size: bounds.size, kind: kind, fingers: 2)
             }
             guard let axis else { return }
-            panned?(region, 2, axis, max(0, (sender.scale - 1) * (axis == .pinchIn ? -1 : 1)), sender.state)
+            panned?(action, 2, axis, max(0, (sender.scale - 1) * (axis == .pinchIn ? -1 : 1)), sender.state)
             if [.ended, .cancelled, .failed].contains(sender.state) { self.axis = nil }
         }
 

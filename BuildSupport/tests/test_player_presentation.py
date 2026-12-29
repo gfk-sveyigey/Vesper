@@ -1,8 +1,20 @@
 """Structural guards, not a substitute for on-device animation testing."""
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 class PlayerPresentationTests(unittest.TestCase):
+    def test_hold_speed_pins_orientation_without_locking_controls(self):
+        player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        self.assertIn('.onChange(of: playbackLocked || session.temporaryRate != nil)', player)
+        self.assertIn('PlayerOrientationPolicy.setPlaybackLocked(locked, scene:', player)
+        self.assertIn('PlayerOrientationPolicy.setPlaybackLocked(false, scene:', player)
+        self.assertIn('guard !playbackLocked, session.temporaryRate == nil else { return }', player)
+        hold = player.split('private func handleHold(', 1)[1].split('private func handleTap(', 1)[0]
+        self.assertNotIn('setPlaybackLock(true)', hold)
+
     def test_emby_input_columns_share_layout(self):
         editor = (ROOT / 'Vesper/Features/Sources/EmbySourceEditor.swift').read_text()
         self.assertIn('.navigationTitle(Text(verbatim: "Emby"))', editor)
@@ -433,20 +445,97 @@ class PlayerPresentationTests(unittest.TestCase):
         session = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         settings = (ROOT / "Vesper/Features/Settings/PlayerGestureSettingsView.swift").read_text()
         hold = screen.split("private func handleHold(", 1)[1].split("private func handleTap(", 1)[0]
-        self.assertIn("guard fingers == 1 && holdEnabled else", hold)
-        self.assertIn("PlayerGesturePreferences.action(.longPress, region, fingers)", hold)
+        self.assertNotIn("holdEnabled", hold)
+        self.assertNotIn("fingers == 1", hold)
+        self.assertIn("case .holdSpeed:", hold)
+        self.assertIn("guard action == .holdSpeed", hold)
         self.assertIn("case .ended, .cancelled, .failed:", hold)
-        self.assertIn("session.setTemporaryRate(nil)", hold)
+        self.assertIn("session.endHold()", hold)
         self.assertNotIn("session.setPlaybackRate(", hold)
-        self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('Toggle("长按倍速"'))
-        self.assertLess(settings.index('Toggle("长按倍速"'), settings.index('ForEach(gestureEntries)'))
-        self.assertIn("holdEnabled && entry.fingers == 1 && entry.kind == .longPress", settings)
-        self.assertIn('if occupied { Text("此手势已被长按倍速占用") }', settings)
-        self.assertIn('.disabled(occupied)', settings)
+        self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('SettingsPicker("长按默认倍速"'))
+        self.assertNotIn('Toggle("长按倍速"', settings)
         self.assertIn("min(driver.maximumPlaybackRate, max(0.5, rate))", session)
-        self.assertIn("if phase != .active { setTemporaryRate(nil) }", session)
+        self.assertIn("appIsInBackground = true\n            endHold()", session)
         self.assertIn("engine?.setRate(temporaryRate ?? configuration.rate)", driver)
         self.assertIn("engine?.setRate(rate ?? configuration.rate)", driver)
+
+    def test_hold_effects_preserve_user_state(self):
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        hold = session.split('func beginHold(', 1)[1].split('func togglePlayback()', 1)[0]
+        self.assertIn('guard isPlaying else { return }', hold)
+        self.assertIn('guard let effect = holdEffect else { return }', hold)
+        self.assertIn('!appIsInBackground || PlaybackPreferences.backgroundEnabled', hold)
+        self.assertIn('value.muted = isMuted || holdEffect == .mute', session)
+        self.assertNotIn('isMuted =', hold)
+        for name in ['pause()', 'pauseForScrubbing()', 'tearDownPlayer(']:
+            self.assertIn('holdEffect = nil', session.split('func ' + name, 1)[1].split('\n    }', 1)[0])
+
+    def test_per_gesture_sheet_and_hold_anchor(self):
+        settings = (ROOT / 'Vesper/Features/Settings/PlayerGestureSettingsView.swift').read_text()
+        surface = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
+        self.assertIn('.sheet(item: $selected)', settings)
+        self.assertIn('Toggle("横竖屏使用相同设置"', settings)
+        for profile in ['shared', 'portrait', 'landscape']:
+            self.assertIn('layout: $configuration.' + profile, settings)
+        self.assertIn('if count > 1 {\n                SettingsPicker("划分方向"', settings)
+        self.assertIn('PlayerGestureAction.choices(for: entry.kind)', settings)
+        hold = surface.split('@objc private func hold(', 1)[1].split('@objc private func pan(', 1)[0]
+        self.assertIn('if sender.state == .began, sender.numberOfTouches == fingers', hold)
+        self.assertEqual(hold.count('PlayerGesturePreferences.resolve('), 1)
+        self.assertIn('held?(heldAction, fingers, point.y, phase)', hold)
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
+    def test_gesture_profiles_and_region_resolution(self):
+        source = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
+        code = 'import Foundation\ntypealias LocalizedStringKey = String\n'
+        code += source[source.index('enum PlayerGestureRegion:'):source.index('/// Only the unobstructed')]
+        code += '''
+let prefs = UserDefaults.standard
+let P = PlayerGesturePreferences.self
+P.reset()
+let wide = CGSize(width: 900, height: 300)
+let tall = CGSize(width: 300, height: 900)
+var config = P.configuration(.longPress, 1)
+precondition(config.unified && config.shared.actions[.center] == .holdSpeed)
+precondition(P.configuration(.longPress, 2).shared.actions[.center] == PlayerGestureAction.none)
+for kind in PlayerGestureKind.allCases {
+    for action in [PlayerGestureAction.holdSpeed, .holdMute, .holdPause] {
+        precondition(PlayerGestureAction.choices(for: kind).contains(action) == (kind == .longPress))
+    }
+}
+prefs.set(false, forKey: "player.gesture.holdEnabled")
+prefs.set("playbackLock", forKey: "player.gesture.1.center.longPress")
+precondition(P.configuration(.longPress, 1).shared.actions[.center] == .playbackLock)
+config.shared.count = 3
+config.shared.actions[.center] = .holdPause
+config.setUnified(false)
+precondition(config.landscape == config.shared && config.portrait == config.shared)
+config.portrait.count = 2
+config.portrait.vertical = true
+config.portrait.actions[.left] = .holdMute
+config.setUnified(true)
+precondition(config.layout(for: tall).count == 3)
+config.setUnified(false)
+P.save(config, kind: .longPress, fingers: 1)
+precondition(P.configuration(.longPress, 1) == config)
+prefs.set(0.7, forKey: "player.gesture.vertical.split2")
+precondition(P.resolve(at: CGPoint(x: 290, y: 600), size: tall, kind: .longPress, fingers: 1) == .holdMute)
+precondition(P.resolve(at: CGPoint(x: 0, y: 700), size: tall, kind: .longPress, fingers: 1) == .holdSpeed)
+precondition(P.resolve(at: CGPoint(x: 450, y: 0), size: wide, kind: .longPress, fingers: 1) == .holdPause)
+precondition(P.resolve(at: CGPoint(x: 180, y: 0), size: tall, kind: .down, fingers: 1) == .volumeDown)
+var pair = P.configuration(.up, 1)
+pair.shared.pairs[.left] = .episodes
+P.save(pair, kind: .up, fingers: 1)
+precondition(P.resolve(at: .zero, size: tall, kind: .down, fingers: 1) == .previousEpisode)
+precondition(P.resolve(at: .zero, size: tall, kind: .up, fingers: 1) == .nextEpisode)
+P.reset()
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'main.swift'
+            path.write_text(code)
+            binary = Path(directory) / 'vesper-gesture-checks'
+            subprocess.run(['swiftc', str(path), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
 
     def test_episode_gestures_follow_the_selected_queue_order(self):
         interaction = (ROOT / "Vesper/Features/Player/PlayerInteraction.swift").read_text()

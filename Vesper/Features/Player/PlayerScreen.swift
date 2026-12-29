@@ -87,7 +87,6 @@ private struct PlayerVolumeGlyph: View {
 
 struct PlayerScreen: View {
     @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
-    @AppStorage(PlayerGesturePreferences.holdEnabledKey) private var holdEnabled = true
     @AppStorage(PlayerGesturePreferences.holdRateKey) private var holdRate = 2.0
     @State private var holdAnchorY: CGFloat = 0
     @ObservedObject var session: PlaybackSession
@@ -152,7 +151,6 @@ struct PlayerScreen: View {
     @State private var gestureAction = PlayerGestureAction.none
     @State private var gestureStart: Double = 0
     @State private var regionsVisible = false
-    @State private var activeRegionCount = 3
     @State private var regionRevision = 0
     @State private var originalBrightness: CGFloat?
     @State private var brightnessScreen: UIScreen?
@@ -264,7 +262,7 @@ struct PlayerScreen: View {
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.errorMessage) { _, message in
-                if message != nil { setPlaybackLock(false); revealControls() }
+                if message != nil { session.endHold(resume: false); setPlaybackLock(false); revealControls() }
             }
             .onChange(of: session.isPictureInPictureActive) { _, active in
                 if active { setPlaybackLock(false) }
@@ -292,9 +290,14 @@ struct PlayerScreen: View {
             scrubTime = session.currentTime
             setControlsVisible(voiceOver || session.errorMessage != nil)
         }
+        // Switching between hold speed and playback lock must not briefly unlock rotation.
+        .onChange(of: playbackLocked || session.temporaryRate != nil) { _, locked in
+            PlayerOrientationPolicy.setPlaybackLocked(locked, scene: session.videoView?.window?.windowScene)
+        }
         .onDisappear {
             setPlaybackLock(false)
-            session.setTemporaryRate(nil)
+            session.endHold()
+            PlayerOrientationPolicy.setPlaybackLocked(false, scene: session.videoView?.window?.windowScene)
             airPlayAvailability.stop()
             finishScrubbing(commit: false)
             clearScrubPreview()
@@ -383,12 +386,15 @@ struct PlayerScreen: View {
                     }
                     .allowsHitTesting(false)
                 }
-                if (session.temporaryRate != nil || !hudText.isEmpty) && scrubSource != .timeline {
+                if (session.temporaryRate != nil || session.holdEffect != nil || !hudText.isEmpty) && scrubSource != .timeline {
                     VStack {
                         HStack(spacing: 8) {
                             if let rate = session.temporaryRate {
                                 Image(systemName: "speedometer")
                                 Text(verbatim: String(format: "%g×", Double(rate))).fontWeight(.semibold)
+                            } else if let effect = session.holdEffect {
+                                Image(systemName: effect == .mute ? "speaker.slash.fill" : "pause.fill")
+                                Text(effect == .mute ? "静音" : "暂停").fontWeight(.semibold)
                             } else {
                                 Image(systemName: hudSymbol)
                                 Text(verbatim: hudText).fontWeight(.semibold).lineLimit(2)
@@ -1060,6 +1066,7 @@ struct PlayerScreen: View {
     }
 
     private func requestRotation(_ landscape: Bool) {
+        guard !playbackLocked, session.temporaryRate == nil else { return }
         guard let scene = session.videoView?.window?.windowScene else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscape : .portrait)) { error in
             Task { @MainActor in rotationError = error.localizedDescription; showingNotice = true; revealControls() }
@@ -1281,21 +1288,23 @@ struct PlayerScreen: View {
         !miniPlayerEnabled && scenePhase == .active && session.isPictureInPictureActive
     }
 
-    private func handleHold(_ region: PlayerGestureRegion, _ fingers: Int, _ y: CGFloat,
+    private func handleHold(_ action: PlayerGestureAction, _ fingers: Int, _ y: CGFloat,
                             _ phase: UIGestureRecognizer.State) {
         switch phase {
         case .began:
             guard !suppressesInlineControls, !regionsVisible, !controlsVisible, !menuPresented,
                   panel == nil, !isScrubbing, scenePhase == .active else { return }
-            guard fingers == 1 && holdEnabled else {
-                performGestureAction(PlayerGesturePreferences.action(.longPress, region, fingers))
-                return
+            guard !playbackLocked || action == .playbackLock else { return }
+            switch action {
+            case .holdSpeed:
+                holdAnchorY = y
+                session.setTemporaryRate(Float(holdRate))
+            case .holdMute: session.beginHold(.mute)
+            case .holdPause: session.beginHold(.pause)
+            default: performGestureAction(action)
             }
-            guard !playbackLocked else { return }
-            holdAnchorY = y
-            session.setTemporaryRate(Float(holdRate))
         case .changed:
-            guard fingers == 1, let rate = session.temporaryRate else { return }
+            guard action == .holdSpeed, let rate = session.temporaryRate else { return }
             // Consume whole steps only. At a limit, reverse without retracing excess travel.
             let step: CGFloat = 28
             let steps = Int((holdAnchorY - y) / step)
@@ -1308,15 +1317,14 @@ struct PlayerScreen: View {
                 holdAnchorY = y
             }
         case .ended, .cancelled, .failed:
-            if fingers == 1 { session.setTemporaryRate(nil) }
+            session.endHold()
         default: break
         }
     }
 
-    private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
+    private func handleTap(_ action: PlayerGestureAction, _ fingers: Int, _ double: Bool) {
         guard !suppressesInlineControls, !menuPresented, panel == nil else { return }
         if regionsVisible { regionsVisible = false; return }
-        let action = PlayerGesturePreferences.action(double ? .doubleTap : .tap, region, fingers)
         if action == .playbackLock {
             performGestureAction(action)
             return
@@ -1330,7 +1338,6 @@ struct PlayerScreen: View {
             if !double && fingers == 1 { setControlsVisible(false) }
             return
         }
-        activeRegionCount = PlayerGesturePreferences.count(for: double ? .doubleTap : .tap, fingers: fingers)
         performGestureAction(action)
     }
 
@@ -1352,7 +1359,7 @@ struct PlayerScreen: View {
         if locked {
             guard !suppressesInlineControls, !isScrubbing, session.errorMessage == nil,
                   !session.isPictureInPictureActive, panel == nil else { return }
-            session.setTemporaryRate(nil)
+            session.endHold()
             gestureAction = .none
             volumeExpanded = false
             showsSystemVolume = false
@@ -1361,7 +1368,6 @@ struct PlayerScreen: View {
         }
         playbackLocked = locked
         unlockVisible = locked
-        PlayerOrientationPolicy.setPlaybackLocked(locked, scene: session.videoView?.window?.windowScene)
     }
 
     private func gestureActionLabel(_ action: PlayerGestureAction) -> String {
@@ -1411,7 +1417,7 @@ struct PlayerScreen: View {
             }
         }
         switch action {
-        case .none: break
+        case .none, .holdSpeed, .holdMute, .holdPause: break
         case .playbackLock:
             setPlaybackLock(!playbackLocked)
             if !playbackLocked { revealControls() }
@@ -1461,7 +1467,7 @@ struct PlayerScreen: View {
         }
     }
 
-    private func handlePan(_ region: PlayerGestureRegion, _ fingers: Int, _ kind: PlayerGestureKind,
+    private func handlePan(_ action: PlayerGestureAction, _ fingers: Int, _ kind: PlayerGestureKind,
                            _ delta: CGFloat, _ phase: UIGestureRecognizer.State) {
         if phase == .began {
             isMoreControlsSwipe = controlsVisible && !alwaysShowsMoreControls && !regionsVisible
@@ -1472,8 +1478,7 @@ struct PlayerScreen: View {
                 return
             }
             guard !regionsVisible, !controlsVisible, !menuPresented, panel == nil else { gestureAction = .none; return }
-            activeRegionCount = PlayerGesturePreferences.count(for: kind, fingers: fingers)
-            gestureAction = PlayerGesturePreferences.action(kind, region, fingers)
+            gestureAction = action
             if playbackLocked && gestureAction != .playbackLock { gestureAction = .none; return }
             gestureStart = 0
             switch gestureAction {
@@ -1523,37 +1528,38 @@ struct PlayerScreen: View {
         }
     }
 
-    private var activeRegionLayouts: [Int] {
-        let counts = (1...2).flatMap { fingers in
-            PlayerGestureKind.allCases.compactMap { kind -> Int? in
-                guard !kind.needsTwoFingers || fingers == 2 else { return nil }
-                if holdEnabled && fingers == 1 && kind == .longPress { return nil }
-                let count = PlayerGesturePreferences.count(for: kind, fingers: fingers)
-                let active = PlayerGesturePreferences.regions(for: count).contains {
-                    PlayerGesturePreferences.action(kind, $0, fingers) != .none
-                }
-                return active ? count : nil
+    private func activeRegionLayouts(for size: CGSize) -> [GestureShape] {
+        var shapes = Set<GestureShape>()
+        for fingers in 1...2 {
+            for kind in PlayerGestureKind.allCases where !kind.needsTwoFingers || fingers == 2 {
+                let layout = PlayerGesturePreferences.configuration(kind, fingers).layout(for: size)
+                if PlayerGesturePreferences.regions(for: layout.count).contains(where: {
+                    layout.action(for: kind, region: $0) != .none
+                }) { shapes.insert(layout.shape) }
             }
         }
-        return Array(Set(counts)).sorted()
+        return shapes.sorted { $0.count == $1.count ? (!$0.vertical && $1.vertical) : $0.count < $1.count }
     }
 
     private var regionOverlay: some View {
         GeometryReader { geometry in
-            let layouts = activeRegionLayouts
+            let layouts = activeRegionLayouts(for: geometry.size)
             let gaps = CGFloat(max(0, layouts.count - 1)) * 8
             let rowHeight = max(0, (geometry.size.height - gaps) / CGFloat(max(1, layouts.count)))
             VStack(spacing: 8) {
-                ForEach(layouts, id: \.self) { count in
-                    let edges = [CGFloat(0)] + PlayerGesturePreferences.boundaries(for: count) + [CGFloat(1)]
-                    let availableWidth = max(0, geometry.size.width - CGFloat(count - 1) * 2)
-                    HStack(spacing: 2) {
-                        ForEach(Array(PlayerGesturePreferences.regions(for: count).enumerated()), id: \.element.id) { index, region in
-                            let cellWidth = availableWidth * (edges[index + 1] - edges[index])
-                            let title: LocalizedStringKey = count == 1 ? "全部区域" : region.title
+                ForEach(layouts, id: \.self) { shape in
+                    let edges = [CGFloat(0)] + shape.edges + [CGFloat(1)]
+                    let stack = shape.vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+                    stack {
+                        ForEach(Array(PlayerGesturePreferences.regions(for: shape.count).enumerated()), id: \.element.id) { index, region in
+                            let fraction = edges[index + 1] - edges[index]
+                            let gap = CGFloat(shape.count - 1) * 2
+                            let width = geometry.size.width
+                            let title: LocalizedStringKey = shape.count == 1 ? "全部区域" : region.title(vertical: shape.vertical)
                             Text(title)
-                                .font(.headline)
-                                .frame(width: cellWidth, height: rowHeight)
+                                .font(.headline).lineLimit(1).minimumScaleFactor(0.5)
+                                .frame(width: shape.vertical ? width : max(0, width - gap) * fraction,
+                                       height: shape.vertical ? max(0, rowHeight - gap) * fraction : rowHeight)
                                 .background(.blue.opacity(0.18))
                         }
                     }
