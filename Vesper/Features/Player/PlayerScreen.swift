@@ -1046,8 +1046,8 @@ struct PlayerScreen: View {
     }
 
     private func requestPanel(_ selected: PlayerPanel) {
-        // Present both subtitle sheets alongside the menu dismissal.
-        if selected == .subtitles || selected == .subtitleSearch {
+        // Present these sheets alongside the menu dismissal.
+        if selected == .subtitles || selected == .subtitleSearch || selected == .customSleepTimer {
             pendingPanel = nil
             panel = selected
             return

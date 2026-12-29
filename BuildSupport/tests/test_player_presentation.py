@@ -29,7 +29,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.navigationTitle("字幕样式")', style)
         self.assertIn('.navigationTitle("字幕设置")', settings.split('struct PlayerSubtitleSettingsView:', 1)[0])
         request = player.split('private func requestPanel(', 1)[1].split('private func requestRotation', 1)[0]
-        self.assertIn('if selected == .subtitles || selected == .subtitleSearch {', request)
+        self.assertIn('if selected == .subtitles || selected == .subtitleSearch || selected == .customSleepTimer {', request)
         self.assertIn('settings(pinPreview: pinPreview).clipped()', style)
         self.assertNotIn('.safeAreaInset(edge: .top', style)
         self.assertLess(request.index('panel = selected'), request.index('pendingPanel = selected'))
