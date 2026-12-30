@@ -473,12 +473,24 @@ class PlayerPresentationTests(unittest.TestCase):
     def test_per_gesture_sheet_and_hold_anchor(self):
         settings = (ROOT / 'Vesper/Features/Settings/PlayerGestureSettingsView.swift').read_text()
         surface = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
-        self.assertIn('.sheet(item: $selected)', settings)
+        self.assertIn('.sheet(item: $selected, onDismiss: { revision += 1 })', settings)
+        editor = settings.split('private struct GestureEditor:', 1)[1].split('private enum GestureSettingsSheet', 1)[0]
+        self.assertNotIn('.confirmationAction', editor)
+        self.assertEqual(editor.count('usesTint: true'), 4)
+        self.assertIn('GestureSummary(entry: entry)', settings)
+        for profile in ['shared', 'landscape', 'portrait']:
+            self.assertIn('actions(config.' + profile + ')', settings)
+        self.assertIn('.frame(height: 150)', settings)
         self.assertIn('Toggle("横竖屏使用相同设置"', settings)
         for profile in ['shared', 'portrait', 'landscape']:
             self.assertIn('layout: $configuration.' + profile, settings)
         self.assertIn('if count > 1 {\n                SettingsPicker("划分方向"', settings)
-        self.assertIn('PlayerGestureAction.choices(for: entry.kind)', settings)
+        self.assertIn('PlayerGestureAction.choiceGroups(for: entry.kind)', settings)
+        self.assertIn('selection: $holdRate, usesTint: true', settings)
+        self.assertIn('entry.configuration.unified ? .medium : .large', editor)
+        self.assertIn('if !unified { withAnimation { detent = .large } }', editor)
+        self.assertIn('layout.vertical ? "上：" : "左："', settings)
+        self.assertIn('layout.vertical ? "下：" : "右："', settings)
         hold = surface.split('@objc private func hold(', 1)[1].split('@objc private func pan(', 1)[0]
         self.assertIn('if sender.state == .began, sender.numberOfTouches == fingers', hold)
         self.assertEqual(hold.count('PlayerGesturePreferences.resolve('), 1)
@@ -499,8 +511,11 @@ var config = P.configuration(.longPress, 1)
 precondition(config.unified && config.shared.actions[.center] == .holdSpeed)
 precondition(P.configuration(.longPress, 2).shared.actions[.center] == PlayerGestureAction.none)
 for kind in PlayerGestureKind.allCases {
+    let choices = PlayerGestureAction.choiceGroups(for: kind).flatMap { $0 }
+    precondition(Set(choices).count == choices.count)
+    precondition(choices.count == PlayerGestureAction.allCases.count - (kind == .longPress ? 0 : 3))
     for action in [PlayerGestureAction.holdSpeed, .holdMute, .holdPause] {
-        precondition(PlayerGestureAction.choices(for: kind).contains(action) == (kind == .longPress))
+        precondition(choices.contains(action) == (kind == .longPress))
     }
 }
 prefs.set(false, forKey: "player.gesture.holdEnabled")

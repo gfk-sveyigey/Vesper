@@ -1283,4 +1283,10 @@
 "下方区域" = "Unterer Bereich";
 "上方区域边界" = "Grenze des oberen Bereichs";
 "下方区域边界" = "Grenze des unteren Bereichs";
-"选择“长按倍速”后，按住上滑加速，下滑减速，松手恢复原速。" = "Zum Ändern der Geschwindigkeit gedrückt halten und für schnelleres Abspielen nach oben oder für langsameres nach unten streichen. Loslassen stellt das ursprüngliche Tempo wieder her.";
+"左：" = "Links: ";
+"中：" = "Mitte: ";
+"右：" = "Rechts: ";
+"上：" = "Oben: ";
+"下：" = "Unten: ";
+"重新开启后将使用原来的统一设置。" = "Beim erneuten Aktivieren gelten wieder die bisherigen gemeinsamen Einstellungen.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Gedrückt halten und nach oben oder unten streichen, um das Tempo zu ändern. Loslassen stellt das ursprüngliche Tempo wieder her.";

@@ -1283,4 +1283,10 @@
 "下方区域" = "Zone du bas";
 "上方区域边界" = "Limite de la zone du haut";
 "下方区域边界" = "Limite de la zone du bas";
-"选择“长按倍速”后，按住上滑加速，下滑减速，松手恢复原速。" = "Pour changer la vitesse par appui long, faites glisser vers le haut pour accélérer ou vers le bas pour ralentir. Relâchez pour revenir à la vitesse initiale.";
+"左：" = "Gauche : ";
+"中：" = "Centre : ";
+"右：" = "Droite : ";
+"上：" = "Haut : ";
+"下：" = "Bas : ";
+"重新开启后将使用原来的统一设置。" = "Réactiver cette option rétablit vos réglages communs précédents.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Maintenez et glissez vers le haut pour accélérer ou vers le bas pour ralentir. Relâchez pour retrouver la vitesse initiale.";

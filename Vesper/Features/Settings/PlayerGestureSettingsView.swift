@@ -11,28 +11,29 @@ struct PlayerGestureSettingsView: View {
 
     var body: some View {
         let _ = revision
-        SettingsPage {
+        let entries = gestureEntries
+        return SettingsPage {
             SettingsIntroCard(title: "播放手势", symbol: "hand.draw", description: "为单指和双指手势分配操作，自定义触发区域与成对手势。")
             SettingsSection {
                 settingsEntry("区域范围设置", symbol: "rectangle.split.3x1", destination: .regions)
                 settingsEntry("组合手势设置", symbol: "arrow.up.arrow.down", destination: .pairs)
             }
             SettingsSection {
-                SettingsPicker("长按默认倍速", selection: $holdRate) {
+                SettingsPicker("长按默认倍速", selection: $holdRate, usesTint: true) {
                     ForEach(PlayerGesturePreferences.holdRates, id: \.self) { rate in
                         Text(verbatim: String(format: "%g×", rate)).tag(rate)
                     }
                 }
             } footer: {
-                Text("选择“长按倍速”后，按住上滑加速，下滑减速，松手恢复原速。")
+                Text("长按倍速时，上滑加速，下滑减速，松手恢复原速。")
             }
             ForEach(1...2, id: \.self) { fingers in
                 SettingsSection(fingers == 1 ? "单指" : "双指") {
-                    ForEach(gestureEntries.filter { $0.fingers == fingers }) { entry in
+                    ForEach(entries.filter { $0.fingers == fingers }) { entry in
                         Button { selected = entry } label: {
-                            HStack {
-                                Text(entry.pair?.title ?? entry.kind.title)
-                                Spacer()
+                            HStack(spacing: 8) {
+                                GestureSummary(entry: entry)
+                                Spacer(minLength: 0)
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             }
                             .frame(minHeight: 28)
@@ -59,9 +60,8 @@ struct PlayerGestureSettingsView: View {
             Button("恢复默认", role: .destructive) { PlayerGesturePreferences.reset(); revision += 1 }
             Button("取消", role: .cancel) { }
         }
-        .sheet(item: $selected) { entry in
-            NavigationStack { GestureEditor(entry: entry) }
-                .presentationDetents([.medium, .large])
+        .sheet(item: $selected, onDismiss: { revision += 1 }) { entry in
+            GestureEditor(entry: entry)
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingRegions) {
@@ -87,15 +87,18 @@ struct PlayerGestureSettingsView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Label(title, systemImage: symbol)
+                Label {
+                    Text(title).foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: symbol).foregroundStyle(.tint)
+                }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(.tertiary)
             }
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .contentShape(Rectangle())
-            .foregroundStyle(.tint)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("gestureSettings.\(destination.rawValue)")
@@ -110,43 +113,48 @@ struct PlayerGestureSettingsView: View {
     private var gestureEntries: [GestureSettingsEntry] {
         var entries: [GestureSettingsEntry] = []
         for fingers in 1...2 {
-            for pair in PlayerGesturePair.allCases where
-                (!pair.needsTwoFingers || fingers == 2) && PlayerGesturePreferences.pairEnabled(pair, fingers) {
-                entries.append(GestureSettingsEntry(fingers: fingers, kind: pair.positive, pair: pair))
-            }
-        }
-        for fingers in 1...2 {
-            for kind in PlayerGestureKind.allCases where
-                (!kind.needsTwoFingers || fingers == 2) && !isCombined(kind, fingers) {
-                entries.append(GestureSettingsEntry(fingers: fingers, kind: kind, pair: nil))
+            // Preserve the position of each pair when its two directions are edited separately.
+            for kind in PlayerGestureKind.allCases where !kind.needsTwoFingers || fingers == 2 {
+                if let pair = PlayerGesturePair.containing(kind), PlayerGesturePreferences.pairEnabled(pair, fingers) {
+                    guard kind == pair.positive else { continue }
+                    entries.append(GestureSettingsEntry(fingers: fingers, kind: kind, pair: pair))
+                } else {
+                    entries.append(GestureSettingsEntry(fingers: fingers, kind: kind, pair: nil))
+                }
             }
         }
         return entries
     }
-
-    private func isCombined(_ kind: PlayerGestureKind, _ fingers: Int) -> Bool {
-        guard let pair = PlayerGesturePair.containing(kind) else { return false }
-        return PlayerGesturePreferences.pairEnabled(pair, fingers)
-    }
-
 }
 
 private struct GestureEditor: View {
     let entry: GestureSettingsEntry
     @State private var configuration: GestureConfiguration
-    @Environment(\.dismiss) private var dismiss
+    @State private var detent: PresentationDetent
+    @AppStorage("appearance.accent") private var accent = "vesper"
 
     init(entry: GestureSettingsEntry) {
         self.entry = entry
-        _configuration = State(initialValue: PlayerGesturePreferences.configuration(entry.kind, entry.fingers))
+        _configuration = State(initialValue: entry.configuration)
+        _detent = State(initialValue: entry.configuration.unified ? .medium : .large)
     }
 
     var body: some View {
+        NavigationStack { editor }
+            .presentationDetents([.medium, .large], selection: $detent)
+            .onChange(of: configuration.unified) { _, unified in
+                if !unified { withAnimation { detent = .large } }
+            }
+    }
+
+    private var editor: some View {
         SettingsPage {
             SettingsSection {
                 Toggle("横竖屏使用相同设置", isOn: Binding(
                     get: { configuration.unified }, set: { configuration.setUnified($0) }
                 ))
+            } footer: {
+                if !configuration.unified { Text("重新开启后将使用原来的统一设置。") }
             }
             if configuration.unified {
                 group("统一设置", layout: $configuration.shared)
@@ -157,7 +165,7 @@ private struct GestureEditor: View {
         }
         .navigationTitle(Text(entry.fingers == 1 ? "单指" : "双指") + Text(" ") + Text(entry.pair?.title ?? entry.kind.title))
         .toolbarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        .tint(VesperTheme.accent(accent))
         .onChange(of: configuration) { _, value in
             PlayerGesturePreferences.save(value, kind: entry.kind, fingers: entry.fingers)
         }
@@ -166,11 +174,11 @@ private struct GestureEditor: View {
     private func group(_ title: LocalizedStringKey, layout: Binding<GestureLayout>) -> some View {
         let count = layout.wrappedValue.count
         return SettingsSection(title) {
-            SettingsPicker("区域划分", selection: layout.count) {
+            SettingsPicker("区域划分", selection: layout.count, usesTint: true) {
                 Text("单区域").tag(1); Text("双区域").tag(2); Text("三区域").tag(3)
             }
             if count > 1 {
-                SettingsPicker("划分方向", selection: layout.vertical) {
+                SettingsPicker("划分方向", selection: layout.vertical, usesTint: true) {
                     Text("左右划分").tag(false); Text("上下划分").tag(true)
                 }
             }
@@ -180,15 +188,19 @@ private struct GestureEditor: View {
                     SettingsPicker(label, selection: Binding<PlayerGesturePairAction>(
                         get: { layout.wrappedValue.pairs[region] ?? .none },
                         set: { layout.wrappedValue.pairs[region] = $0 }
-                    )) {
+                    ), usesTint: true) {
                         ForEach(PlayerGesturePairAction.allCases) { action in Text(action.title).tag(action) }
                     }
                 } else {
                     SettingsPicker(label, selection: Binding<PlayerGestureAction>(
                         get: { layout.wrappedValue.actions[region] ?? .none },
                         set: { layout.wrappedValue.actions[region] = $0 }
-                    )) {
-                        ForEach(PlayerGestureAction.choices(for: entry.kind)) { action in Text(action.title).tag(action) }
+                    ), usesTint: true) {
+                        ForEach(PlayerGestureAction.choiceGroups(for: entry.kind), id: \.self) { choices in
+                            Section {
+                                ForEach(choices) { action in Text(action.title).tag(action) }
+                            }
+                        }
                     }
                 }
             }
@@ -205,9 +217,74 @@ private struct GestureSettingsEntry: Identifiable {
     let fingers: Int
     let kind: PlayerGestureKind
     let pair: PlayerGesturePair?
+    let configuration: GestureConfiguration
+
+    init(fingers: Int, kind: PlayerGestureKind, pair: PlayerGesturePair?) {
+        self.fingers = fingers
+        self.kind = kind
+        self.pair = pair
+        configuration = PlayerGesturePreferences.configuration(kind, fingers)
+    }
+
     var id: String {
         if let pair { return "\(fingers).pair.\(pair.rawValue)" }
         return "\(fingers).single.\(kind.rawValue)"
+    }
+}
+
+private struct GestureSummary: View {
+    let entry: GestureSettingsEntry
+
+    var body: some View {
+        let config = entry.configuration
+        let title = Text(entry.pair?.title ?? entry.kind.title)
+        if config.unified && config.shared.count == 1 {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    title.fixedSize()
+                    Spacer(minLength: 12)
+                    actions(config.shared).foregroundStyle(.secondary).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    title
+                    actions(config.shared).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                VStack(alignment: .leading, spacing: 2) {
+                    if config.unified {
+                        actions(config.shared)
+                    } else {
+                        Text("横屏").fontWeight(.semibold) + Text(verbatim: "  ") + actions(config.landscape)
+                        Text("竖屏").fontWeight(.semibold) + Text(verbatim: "  ") + actions(config.portrait)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.leading)
+        }
+    }
+
+    private func actions(_ layout: GestureLayout) -> Text {
+        var summary = Text(verbatim: "")
+        for (index, region) in PlayerGesturePreferences.regions(for: layout.count).enumerated() {
+            if index > 0 { summary = summary + Text(verbatim: " · ") }
+            if layout.count > 1 {
+                let prefix: LocalizedStringKey
+                switch region {
+                case .left: prefix = layout.vertical ? "上：" : "左："
+                case .center: prefix = "中："
+                case .right: prefix = layout.vertical ? "下：" : "右："
+                }
+                summary = summary + Text(prefix)
+            }
+            let title = entry.pair == nil ? (layout.actions[region] ?? .none).title : (layout.pairs[region] ?? .none).title
+            summary = summary + Text(title)
+        }
+        return summary
     }
 }
 
@@ -253,16 +330,20 @@ private struct GestureRegionSettingsView: View {
         let first = vertical ? $verticalFirst : $splitFirst
         let second = vertical ? $verticalSecond : $splitSecond
         SettingsPage {
+            Picker("划分方向", selection: $vertical) {
+                Text("左右划分").tag(false); Text("上下划分").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
             SettingsSection {
-                Picker("划分方向", selection: $vertical) {
-                    Text("左右划分").tag(false); Text("上下划分").tag(true)
-                }.pickerStyle(.segmented)
                 let stack = vertical ? AnyLayout(HStackLayout(spacing: 1)) : AnyLayout(VStackLayout(spacing: 1))
                 stack {
                     preview([0, two.wrappedValue, 1])
                     preview([0, first.wrappedValue, second.wrappedValue, 1])
                 }
-                .frame(height: vertical ? 150 : 100)
+                .frame(height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .accessibilityLabel("区域划分预览")
                 .listRowInsets(EdgeInsets())

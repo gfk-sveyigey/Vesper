@@ -124,8 +124,19 @@ enum PlayerGestureAction: String, Codable, CaseIterable, Identifiable {
         case .moreSettings: "更多设置"; case .subtitles: "字幕样式"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
         }
     }
-    static func choices(for kind: PlayerGestureKind) -> [Self] {
-        kind == .longPress ? allCases : allCases.filter { ![.holdSpeed, .holdMute, .holdPause].contains($0) }
+    static func choiceGroups(for kind: PlayerGestureKind) -> [[Self]] {
+        var groups: [[Self]] = [[.none]]
+        if kind == .longPress { groups.append([.holdSpeed, .holdMute, .holdPause]) }
+        groups += [
+            [.playback, .play, .pause, .backward, .forward, .previousEpisode, .nextEpisode],
+            [.speedUp, .speedDown],
+            [.brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .mute],
+            [.playbackLock, .rotate, .landscape, .portrait, .fill, .fillScreen, .fitScreen, .pictureInPicture],
+            [.controls, .playlist, .synopsis, .details, .subtitles, .danmaku, .moreSettings],
+            [.showRegions, .gestures, .debugInfo],
+            [.close]
+        ]
+        return groups
     }
 }
 

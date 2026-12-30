@@ -1283,4 +1283,10 @@
 "下方区域" = "Zona inferior";
 "上方区域边界" = "Límite de la zona superior";
 "下方区域边界" = "Límite de la zona inferior";
-"选择“长按倍速”后，按住上滑加速，下滑减速，松手恢复原速。" = "Al cambiar la velocidad con una pulsación larga, desliza hacia arriba para acelerar o hacia abajo para ralentizar. Suelta para volver a la velocidad original.";
+"左：" = "Izquierda: ";
+"中：" = "Centro: ";
+"右：" = "Derecha: ";
+"上：" = "Arriba: ";
+"下：" = "Abajo: ";
+"重新开启后将使用原来的统一设置。" = "Al volver a activar esta opción, se usarán los ajustes comunes anteriores.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Mantén pulsado y desliza hacia arriba para acelerar o hacia abajo para ralentizar. Suelta para volver a la velocidad original.";
