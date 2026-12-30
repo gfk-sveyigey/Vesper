@@ -329,7 +329,9 @@ class PlayerPresentationTests(unittest.TestCase):
         handoff = source.split('private func waitForScrubHandoff()', 1)[1].split('private func handleTap(', 1)[0]
         self.assertLess(layers.index('PlayerVideoSurface('), layers.index('Image(uiImage: scrubImage)'))
         self.assertIn('VideoViewportLayout.contentRect(', layers)
-        self.assertIn('aspectRatio(contentMode: session.fillsScreen ? .fill : .fit)', layers)
+        self.assertIn('aspectRatio(mode.stretches && rect.height > 0 ? rect.width / rect.height : nil', layers)
+        self.assertIn('contentMode: mode == .fill ? .fill : .fit', layers)
+        self.assertIn('sourceSize: size ?? scrubImage.size', layers)
         self.assertNotIn('scrubPreviewImage', source)
         self.assertIn('shouldSeek && scrubImage != nil', handoff)
         self.assertIn('if !session.isSeeking {', handoff)
@@ -420,12 +422,58 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('min(viewport.width / sourceSize.width, viewport.height / sourceSize.height)', layout)
         self.assertIn('viewport.midX - size.width / 2', layout)
         self.assertIn('guard !fillsScreen', layout)
-        self.assertIn('PlayerVideoSurface(videoView: view, videoSize: session.videoSize', player)
-        self.assertIn('fillsScreen: session.fillsScreen', player)
+        self.assertIn('let size = mode.fixedSize ?? session.videoSize', player)
+        self.assertIn('PlayerVideoSurface(videoView: view, videoSize: size', player)
+        self.assertEqual(player.count('fillsScreen: mode.usesFullViewport'), 2)
         self.assertIn('renderingView.centerXAnchor.constraint(equalTo: view.centerXAnchor)', controller)
         self.assertIn('renderingView.centerYAnchor.constraint(equalTo: view.centerYAnchor)', controller)
         self.assertIn('VideoViewportLayout.contentRect(', controller)
         self.assertIn('info.hasVideo, info.width > 0, info.height > 0', session)
+
+    def test_aspect_mode_menu_driver_and_pip(self):
+        player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        driver = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        self.assertIn('group([.automatic, .fill, .stretch])', player)
+        self.assertIn('group([.widescreen, .standard, .cinema, .square])', player)
+        self.assertIn('state: session.aspectMode == mode ? .on : .off', player)
+        self.assertIn('if mode.stretches { engine?.videoGravity = .resize }', driver)
+        self.assertIn('mode == .fill ? .resizeAspectFill : .resizeAspect', driver)
+        self.assertIn('pipActive ? .automatic : configuration.aspectMode', driver)
+        self.assertIn('isPictureInPictureActive ? .automatic : aspectMode', session)
+        self.assertNotIn('setFillPictureArea', driver)
+        self.assertNotIn('PictureAreaScanner', driver)
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
+    def test_aspect_mode_geometry(self):
+        contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
+        code = 'import Foundation\n' + contracts[contracts.index('enum VideoAspectMode:'):contracts.index('struct VesperSubtitleStyle:')]
+        code += """
+let original = CGSize(width: 1920, height: 1080)
+for viewport in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 0, y: 0, width: 844, height: 390)] {
+    for mode in VideoAspectMode.allCases {
+        let rect = VideoViewportLayout.contentRect(sourceSize: mode.fixedSize ?? original, viewport: viewport, fillsScreen: mode.usesFullViewport)
+        precondition(abs(rect.midX - viewport.midX) < 0.001 && abs(rect.midY - viewport.midY) < 0.001)
+        precondition(rect.width <= viewport.width + 0.001 && rect.height <= viewport.height + 0.001)
+        if mode == .stretch || mode == .fill { precondition(rect == viewport) }
+        else {
+            let ratio: CGFloat = switch mode {
+            case .standard: 4.0 / 3
+            case .cinema: 21.0 / 9
+            case .square: 1
+            default: 16.0 / 9
+            }
+            precondition(abs(rect.width / rect.height - ratio) < 0.001)
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'main.swift'
+            path.write_text(code)
+            executable = Path(directory) / 'test'
+            subprocess.run(['swiftc', str(path), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
 
     def test_hidden_pip_surface_keeps_full_host_layout(self):
         navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
@@ -532,11 +580,20 @@ class PlayerPresentationTests(unittest.TestCase):
         guide = screen.split('private struct PlayerRegionGuide:', 1)[1].split('private struct PlayerEpisodePreviewCard:', 1)[0]
         self.assertNotIn('regionRevision', screen)
         self.assertNotIn('Task.sleep', guide)
-        self.assertIn('Button(action: close)', guide)
+        self.assertNotIn('Button(action: close)', guide)
+        self.assertNotIn('hand.point.up.fill', guide)
+        self.assertIn('.onTapGesture { close() }', guide)
+        self.assertIn('.accessibilityAction(.escape)', guide)
+        self.assertIn('TabView(selection: $selection)', guide)
+        self.assertIn('.tabViewStyle(.page(indexDisplayMode: .never))', guide)
+        self.assertIn('Picker("区域划分", selection: $selection)', guide)
+        self.assertIn('if pages.count == 1, let page = pages.first', guide)
+        self.assertIn('Text(fingers == 1 ? "单指" : "双指")', guide)
+        self.assertIn('singleRegion(', guide)
         self.assertIn('size.width > size.height, initial: true', guide)
         self.assertIn('width * edge', guide)
         self.assertIn('height * edge', guide)
-        self.assertIn('guard layout.count > 1', interaction)
+        self.assertNotIn('guard layout.count > 1', interaction)
         self.assertIn('if let pair, kind != pair.positive { continue }', interaction)
         self.assertIn('guard action != .none else { continue }', interaction)
 
@@ -549,11 +606,20 @@ class PlayerPresentationTests(unittest.TestCase):
 let prefs = UserDefaults.standard
 let P = PlayerGesturePreferences.self
 P.reset()
+let retired = try JSONDecoder().decode([PlayerGestureAction].self, from: Data(#"["fillScreen","fitScreen","pause"]"#.utf8))
+precondition(retired == [.none, .fitScreen, .pause])
+precondition(PlayerGesturePairAction.fill.action(positive: true) == .fill)
+precondition(PlayerGesturePairAction.fill.action(positive: false) == .fitScreen)
 let wide = CGSize(width: 900, height: 300)
 let tall = CGSize(width: 300, height: 900)
 let initial = GestureRegionGuide(size: wide).bands
-precondition(initial.map { $0.shape.count } == [2, 3])
-precondition(initial[0].rows.map { $0.count } == [1, 1])
+precondition(initial.map { $0.shape.count } == [1, 2, 3])
+precondition(GestureRegionGuide(size: wide).pages == [.horizontal, .single])
+precondition(initial[0].edges == [0, 1])
+let single = initial[0].rows[0]
+precondition(single.filter { $0.fingers == 1 }.map { $0.action } == ["显隐控制层", "长按倍速", "调整播放进度"])
+precondition(single.filter { $0.fingers == 2 }.map { $0.action } == ["播放锁定", "退出播放", "调整播放速度", "调整填充方式"])
+precondition(initial[1].rows.map { $0.count } == [1, 1])
 var config = P.configuration(.longPress, 1)
 precondition(config.unified && config.shared.actions[.center] == .holdSpeed)
 precondition(P.configuration(.longPress, 2).shared.actions[.center] == PlayerGestureAction.none)
@@ -581,7 +647,7 @@ config.setUnified(false)
 P.save(config, kind: .longPress, fingers: 1)
 precondition(P.configuration(.longPress, 1) == config)
 prefs.set(0.7, forKey: "player.gesture.vertical.split2")
-let horizontalGuide = GestureRegionGuide(size: wide).bands
+let horizontalGuide = GestureRegionGuide(size: wide).bands.filter { $0.page == .horizontal }
 precondition(horizontalGuide.count == 2 && horizontalGuide[1].rows.map { $0.count } == [2, 2, 2])
 let verticalGuide = GestureRegionGuide(size: tall).bands.filter { $0.shape.vertical }
 precondition(verticalGuide.count == 1 && verticalGuide[0].edges == [0, 0.7, 1])
@@ -594,6 +660,30 @@ pair.shared.pairs[.left] = .episodes
 P.save(pair, kind: .up, fingers: 1)
 precondition(P.resolve(at: .zero, size: tall, kind: .down, fingers: 1) == .previousEpisode)
 precondition(P.resolve(at: .zero, size: tall, kind: .up, fingers: 1) == .nextEpisode)
+precondition(GestureRegionGuide(size: tall).pages == [.horizontal, .vertical, .single])
+P.reset()
+// Split all pairs and assign every available gesture, including two-finger pinches.
+for fingers in 1...2 {
+    for pair in PlayerGesturePair.allCases {
+        prefs.set(false, forKey: "player.gesture.paired.\\(fingers).\\(pair.rawValue)")
+    }
+    for kind in PlayerGestureKind.allCases where !kind.needsTwoFingers || fingers == 2 {
+        let layout = GestureLayout(count: 1, actions: [.center: .play])
+        P.save(GestureConfiguration(layout), kind: kind, fingers: fingers)
+    }
+}
+let allSingle = GestureRegionGuide(size: tall)
+precondition(allSingle.pages == [.single])
+let allRows = allSingle.bands[0].rows[0]
+precondition(allRows.filter { $0.fingers == 1 }.count == 7)
+precondition(allRows.filter { $0.fingers == 2 }.count == 9)
+let split = GestureLayout(count: 3, vertical: true, actions: [.left: .holdMute, .right: .holdPause])
+P.save(GestureConfiguration(split), kind: .longPress, fingers: 2)
+let custom = GestureRegionGuide(size: tall)
+precondition(custom.pages == [.vertical, .single])
+precondition(custom.bands[1].rows.map { $0.count } == [1, 0, 1])
+precondition(custom.bands[1].rows[0][0].fingers == 2)
+precondition(custom.bands[1].rows[2][0].action == "长按暂停")
 P.reset()
 '''
         with tempfile.TemporaryDirectory() as directory:

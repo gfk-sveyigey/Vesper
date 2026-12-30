@@ -213,6 +213,7 @@ struct MediaDetailView: View {
     @State private var selectedMediaSourceID: String?
     @State private var selectedAudioIndex: Int?
     @State private var selectedSubtitleIndex: Int?
+    @State private var explicitSubtitleSelection = false
     @State private var episodes: [EmbyEpisode] = []
     @State private var seasonNumbers: [Int] = []
     @State private var similar: [MediaItem] = []
@@ -403,6 +404,7 @@ struct MediaDetailView: View {
             selectedMediaSourceID = nil
             selectedAudioIndex = nil
             selectedSubtitleIndex = nil
+            explicitSubtitleSelection = false
             guard let selected = episodes.first(where: { $0.id == selectedEpisodeID }) else { return }
             do {
                 let details = try await library.seriesCatalog.detailMetadata(for: selected.item, source: source)
@@ -498,9 +500,11 @@ struct MediaDetailView: View {
         let audio = selectedVersion?.streams.first { $0.type == "Audio" && $0.id == selectedAudioIndex }
         let subtitle = selectedVersion?.streams.first { $0.type == "Subtitle" && $0.id == selectedSubtitleIndex }
         let streams = selectedVersion?.streams ?? []
+        let explicitSubtitleSelection = self.explicitSubtitleSelection
+        self.explicitSubtitleSelection = false
         guard isEpisode, let parent = parentSeries ?? metadata?.series else {
             playback.play(playable, in: source, queue: [playable], audio: audio, subtitle: subtitle,
-                          streams: streams)
+                          streams: streams, explicitSubtitleSelection: explicitSubtitleSelection)
             return
         }
         Task {
@@ -512,7 +516,7 @@ struct MediaDetailView: View {
                 queue = [playable]
             }
             playback.play(playable, in: source, queue: queue, audio: audio, subtitle: subtitle,
-                          streams: streams)
+                          streams: streams, explicitSubtitleSelection: explicitSubtitleSelection)
         }
     }
 
@@ -661,7 +665,7 @@ struct MediaDetailView: View {
                 get: { audio ? selectedAudioIndex : selectedSubtitleIndex },
                 set: { index in
                     if audio { selectedAudioIndex = index }
-                    else { selectedSubtitleIndex = index }
+                    else { selectedSubtitleIndex = index; explicitSubtitleSelection = true }
                     seriesPreferences?.update { choices in
                         let track = tracks.first(where: { $0.id == index }).map { SeriesPlaybackPreferences.Track($0) }
                         if audio { choices.audio = track }
@@ -1175,6 +1179,7 @@ struct MediaDetailView: View {
     private func resetTrackSelection(for version: EmbyMediaVersionDetails) {
         let choices = seriesPreferences?.choices ?? SeriesPlaybackPreferences.Choices()
         selectedAudioIndex = choices.selection(version.streams, type: "Audio")
+        explicitSubtitleSelection = false
         selectedSubtitleIndex = choices.selection(version.streams, type: "Subtitle")
     }
 
@@ -1222,7 +1227,9 @@ struct MediaDetailView: View {
         let subtitle = selectedVersion.streams.first { $0.type == "Subtitle" && $0.id == selectedSubtitleIndex }
         playback.play(playable, in: source,
                       queue: playbackQueue(startingWith: playable, episodes: episodes),
-                      audio: audio, subtitle: subtitle, streams: selectedVersion.streams)
+                      audio: audio, subtitle: subtitle, streams: selectedVersion.streams,
+                      explicitSubtitleSelection: explicitSubtitleSelection)
+        explicitSubtitleSelection = false
     }
 
     private func toggleSelectedEpisodePlayed() {

@@ -107,7 +107,13 @@ enum PlayerGestureAction: String, Codable, CaseIterable, Identifiable {
     case none, controls, playback, play, pause, backward, forward, brightnessUp, brightnessDown, volumeUp, volumeDown
     case holdSpeed, holdMute, holdPause
     case previousEpisode, nextEpisode
-    case mute, showRegions, playlist, synopsis, details, debugInfo, rotate, playbackLock, fill, fillScreen, fitScreen, landscape, portrait, pictureInPicture, close, speedUp, speedDown, moreSettings, subtitles, danmaku, gestures
+    case mute, showRegions, playlist, synopsis, details, debugInfo, rotate, playbackLock, fill, fitScreen, landscape, portrait, pictureInPicture, close, speedUp, speedDown, moreSettings, subtitles, danmaku, gestures
+    // Retired actions must not invalidate the user's other regions or orientation profiles.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .none
+    }
+
     var id: Self { self }
     var title: LocalizedStringKey {
         switch self {
@@ -119,7 +125,7 @@ enum PlayerGestureAction: String, Codable, CaseIterable, Identifiable {
         case .mute: "静音或取消静音"; case .showRegions: "显示区域划分"; case .playlist: "播放列表"
         case .playbackLock: "播放锁定"
         case .synopsis: "视频简介"; case .details: "详细信息"; case .debugInfo: "显隐调试信息"; case .rotate: "切换屏幕方向"; case .fill: "切换填充方式"
-        case .fillScreen: "填满屏幕"; case .fitScreen: "完整显示"; case .landscape: "横屏"; case .portrait: "竖屏"
+        case .fitScreen: "完整显示"; case .landscape: "横屏"; case .portrait: "竖屏"
         case .pictureInPicture: "画中画"; case .close: "退出播放"; case .speedUp: "加快播放速度"; case .speedDown: "减慢播放速度"
         case .moreSettings: "更多设置"; case .subtitles: "字幕样式"; case .danmaku: "弹幕设置"; case .gestures: "播放手势"
         }
@@ -131,7 +137,7 @@ enum PlayerGestureAction: String, Codable, CaseIterable, Identifiable {
             [.playback, .play, .pause, .backward, .forward, .previousEpisode, .nextEpisode],
             [.speedUp, .speedDown],
             [.brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .mute],
-            [.playbackLock, .rotate, .landscape, .portrait, .fill, .fillScreen, .fitScreen, .pictureInPicture],
+            [.playbackLock, .rotate, .landscape, .portrait, .fill, .fitScreen, .pictureInPicture],
             [.controls, .playlist, .synopsis, .details, .subtitles, .danmaku, .moreSettings],
             [.showRegions, .gestures, .debugInfo],
             [.close]
@@ -173,7 +179,7 @@ enum PlayerGesturePairAction: String, Codable, CaseIterable, Identifiable {
         case .volume: positive ? .volumeUp : .volumeDown; case .brightness: positive ? .brightnessUp : .brightnessDown
         case .speed: positive ? .speedUp : .speedDown; case .playback: positive ? .play : .pause
         case .episodes: positive ? .nextEpisode : .previousEpisode
-        case .fill: positive ? .fillScreen : .fitScreen; case .orientation: positive ? .landscape : .portrait
+        case .fill: positive ? .fill : .fitScreen; case .orientation: positive ? .landscape : .portrait
         }
     }
 }
@@ -232,6 +238,17 @@ struct GestureConfiguration: Codable, Equatable {
 
 /// One snapshot per orientation, not per playback tick. Paired gestures have one row.
 struct GestureRegionGuide {
+    enum Page: CaseIterable, Hashable {
+        case horizontal, vertical, single
+        var title: LocalizedStringKey {
+            switch self {
+            case .horizontal: "左右划分"
+            case .vertical: "上下划分"
+            case .single: "单区域"
+            }
+        }
+    }
+
     struct Row {
         let fingers: Int
         let gesture: LocalizedStringKey
@@ -242,9 +259,13 @@ struct GestureRegionGuide {
         let shape: GestureShape
         let edges: [CGFloat]
         let rows: [[Row]]
+        var page: Page { shape.count == 1 ? .single : (shape.vertical ? .vertical : .horizontal) }
     }
 
     let bands: [Band]
+    var pages: [Page] {
+        bands.isEmpty ? [.single] : Page.allCases.filter { page in bands.contains { $0.page == page } }
+    }
 
     init(size: CGSize) {
         var groups: [GestureShape: [[Row]]] = [:]
@@ -255,7 +276,6 @@ struct GestureRegionGuide {
                 }
                 if let pair, kind != pair.positive { continue }
                 let layout = PlayerGesturePreferences.configuration(kind, fingers).layout(for: size)
-                guard layout.count > 1 else { continue }
                 let regions = PlayerGesturePreferences.regions(for: layout.count)
                 for (index, region) in regions.enumerated() {
                     let action = layout.action(for: kind, region: region)
@@ -357,7 +377,7 @@ enum PlayerGesturePreferences {
         return .none
     }
     private static func action(_ kind: PlayerGestureKind, _ region: PlayerGestureRegion, _ fingers: Int) -> PlayerGestureAction {
-        if let saved = UserDefaults.standard.string(forKey: key(kind, region, fingers)), let action = PlayerGestureAction(rawValue: saved) { return action }
+        if let saved = UserDefaults.standard.string(forKey: key(kind, region, fingers)) { return PlayerGestureAction(rawValue: saved) ?? .none }
         if kind == .longPress { return .none }
         if fingers == 2 {
             if kind == .tap { return .playbackLock }

@@ -731,7 +731,6 @@
 "调整弹幕显示，管理在线来源与内容过滤。" = "Customize comments, services, and filters.";
 "管理在线弹幕来源，播放时选择作品与剧集。" = "Manage comment services, then choose a title and episode during playback.";
 "在播放界面搜索在线弹幕或导入本地 XML 文件。" = "Find comments or import an XML file from the player.";
-"对所有视频生效，画中画暂不显示弹幕。" = "Applies to all videos. Comments are not shown in Picture in Picture.";
 "仅恢复显示与过滤偏好，保留弹幕、API 配置和当前视频的时间偏移。" = "Resets display and filters only. Keeps comments, services, and the current timing offset.";
 "速度随视频倍速变化；字幕避让为底部预留空间。轨道满时自动减少显示，避免重叠。" = "Speed follows playback rate. Subtitle spacing reserves the bottom area. Excess comments are hidden to avoid overlap.";
 "关键词用换行、逗号或分号分隔，不区分大小写，按包含关系屏蔽。重复过滤会隐藏 10 秒内相同文字的弹幕，不删除原始数据。" = "Separate words with lines, commas, or semicolons. Matching is case-insensitive. Duplicates within 10 seconds are hidden; source data is unchanged.";
@@ -780,7 +779,6 @@
 "样式适用于 Vesper 绘制的文字字幕。系统渲染的字幕不支持自定义延迟。" = "Styles apply to text subtitles drawn by Vesper. System-rendered subtitles do not support custom delays.";
 "每次打开 Emby 视频时按当前网络应用。此设置限制 Aether 支持的临时媒体缓存容量。Aether 原生远程 HLS 暂不支持此设置。" = "Applies when opening an Emby video, based on the current network. This setting limits the temporary media cache in supported Aether playback modes. It does not apply to native remote HLS.";
 "Aether 播放分集达到设定百分比时，按当前版本的封装、编码、动态范围及分辨率选择下一集版本，预读开头约 8 MB，必要时读取尾部索引。预读缓存不设定时过期；播放下一集时复用，停止、切换视频或网络策略不允许时清理。原生远程 HLS 暂不支持。" = "At the chosen progress, Aether selects a next-episode version close to the current container, codec, dynamic range, and resolution. It reads about 8 MB from the start and the end index if needed. Cached data has no timed expiry and is reused for the next episode. It is cleared on stop, media change, or when network policy disallows it. Preloading is not supported for native remote HLS.";
-"从进度条上方的多功能菜单搜索或导入弹幕。支持 Bilibili XML 的滚动、顶部和底部弹幕。正偏移表示延后显示。弹幕仅用于当前视频，切换视频后清空；画中画暂不显示弹幕。" = "Find or import comments from the menu above the timeline. Supports scrolling and fixed Bilibili XML comments. Positive offsets delay display. Comments apply to this video only and are cleared when switching videos. Not available in Picture in Picture.";
 
 "蜂窝网络" = "Cellular";
 "媒体库信息" = "Library data";
@@ -1290,4 +1288,8 @@
 "下：" = "Bottom: ";
 "重新开启后将使用原来的统一设置。" = "Turning this back on restores your previous shared settings.";
 "长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Hold and slide up to speed up or down to slow down. Release to restore the original speed.";
-"暂无已设置动作的分区手势" = "No actions are assigned to multi-region gestures.";
+"暂无已设置动作的手势" = "No gestures have actions assigned.";
+"自动匹配弹幕" = "Match Comments Automatically";
+"手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Online comments you select load again on replay. Other episodes in the same Emby season are matched by episode number.";
+"正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Positive offsets delay comments. Removing them stops automatic loading for this video. Comments are hidden in Picture in Picture.";
+"拉伸全屏" = "Stretch to Screen";

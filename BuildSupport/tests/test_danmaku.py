@@ -58,6 +58,20 @@ class DanmakuAPITests(unittest.TestCase):
         self.assertIn('keyword = fallback', search)
         self.assertIn('if keyword == fallback { keyword = query }', search)
 
+    def test_auto_match_scope_and_opt_out(self):
+        player = ROOT / 'Vesper/Features/Player'
+        document = (player / 'DanmakuOverlay.swift').read_text().split('struct DanmakuOverlay:', 1)[0]
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        self.assertIn('danmaku.retire()', session)
+        self.assertIn('danmaku.prepare(item: item, source: source, details: metadataTask)', session)
+        self.assertIn('AppCacheStore.scope(for: source)', document)
+        self.assertIn('let season = info.seasonNumber, season > 0', document)
+        self.assertIn('defaults.set(false, forKey: itemKey)', document)
+        self.assertIn('"danmaku.autoMatch"', document)
+        self.assertIn('PlayerDanmaku.digest($0.address) == endpoint', document)
+        self.assertNotIn('DanmakuAPI.search(', document)
+        self.assertIn('!self.retired, self.comments.isEmpty', document)
+
     def test_api_urls_and_json(self):
         compiler = os.environ.get('SWIFTC') or shutil.which('swiftc')
         if not compiler:

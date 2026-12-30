@@ -287,9 +287,7 @@ private struct DanmakuAPIEpisodesView: View {
             do {
                 let comments = try await DanmakuAPI.comments(source: source, id: episode.id)
                 try Task.checkCancellation()
-                document.comments = comments
-                document.filename = "\(source.name) · \(episode.title)"
-                document.offset = 0
+                document.select(episode, work: work, source: source, comments: comments)
                 onLoaded()
             } catch { if !Task.isCancelled { status = error.localizedDescription } }
         }

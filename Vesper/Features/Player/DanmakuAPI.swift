@@ -41,6 +41,50 @@ enum DanmakuAPIError: LocalizedError {
 struct DanmakuAPIItem: Identifiable, Sendable {
     let id: String
     let title: String
+    let number: Int?
+
+    init(id: String, title: String, number: Int? = nil) {
+        self.id = id
+        self.title = title
+        self.number = number
+    }
+}
+
+enum DanmakuEpisodeMatch {
+    private static let numberedTitle = try? NSRegularExpression(pattern: #"(?i)^(?:第\s*([0-9]{1,5})\s*[话話集回]|(?:episode|ep|e)\s*([0-9]{1,5})(?=$|[\s:：-])|([0-9]{1,5})$)"#)
+
+    // No array-index or episode-ID arithmetic: specials and missing episodes break both.
+    static func number(_ row: [String: Any]) -> Int? {
+        if let type = row["episodeType"] as? String,
+           ["sp", "special", "ova", "oad", "op", "ed"].contains(type.lowercased()) { return nil }
+        let title = (row["episodeTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.range(of: #"(?i)^(?:SP|OVA|OAD|特别篇|特別篇|番外|预告|預告)"#, options: .regularExpression) != nil { return nil }
+        for key in ["episodeNumber", "episodeIndex"] {
+            if let raw = row[key] {
+                let text = raw as? String ?? (raw as? NSNumber)?.stringValue ?? ""
+                guard let n = Int(text), (1...99999).contains(n) else { return nil }
+                return n
+            }
+        }
+        guard let match = numberedTitle?.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) else { return nil }
+        for index in 1..<match.numberOfRanges {
+            if let range = Range(match.range(at: index), in: title), let n = Int(title[range]), n > 0 { return n }
+        }
+        return nil
+    }
+
+    static func resolve(_ episodes: [DanmakuAPIItem], anchorID: String, anchorNumber: Int,
+                        target: Int) -> DanmakuAPIItem? {
+        guard (1...99999).contains(target), (1...99999).contains(anchorNumber),
+              let anchor = episodes.first(where: { $0.id == anchorID }), let number = anchor.number,
+              episodes.filter({ $0.id == anchorID }).count == 1,
+              episodes.filter({ $0.number == number }).count == 1 else { return nil }
+        let expected = number + target - anchorNumber
+        let matches = episodes.filter { $0.number == expected }
+        guard matches.count == 1, let match = matches.first,
+              episodes.filter({ $0.id == match.id }).count == 1 else { return nil }
+        return match
+    }
 }
 
 enum DanmakuAPI {
@@ -89,7 +133,8 @@ enum DanmakuAPI {
             else if let value = row[key] as? NSNumber { id = value.stringValue }
             else { return nil }
             guard !id.isEmpty, !id.contains("/"), id != ".", id != ".." else { return nil }
-            return .init(id: id, title: row[title] as? String ?? id)
+            return .init(id: id, title: row[title] as? String ?? id,
+                         number: key == "episodeId" ? DanmakuEpisodeMatch.number(row) : nil)
         }
     }
     static func search(source: DanmakuAPISource, keyword: String) async throws -> [DanmakuAPIItem] {

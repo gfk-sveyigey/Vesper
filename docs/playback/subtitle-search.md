@@ -30,7 +30,7 @@ Subtitle Cat 是关键词分支，不是可排序的第五个 API，也不会因
 
 [SubtitleSearch.swift](../../Vesper/Features/Player/SubtitleSearch.swift) 负责来源、Keychain、搜索分流和解析。响应上限 5 MiB；ZIP 最多检查 512 项，接受非隐藏的 SRT、VTT、ASS、SSA 普通文件，单项解压也受 5 MiB 限制并核对长度和校验值。不要把 ZIP 内部路径直接当作本地写入路径。
 
-下载成功后由 [AetherDriver](../../Vesper/Infrastructure/Playback/AetherDriver.swift) 将临时文件准备成外部轨，再确认当前引擎并提交。重复选择可复用已装载的轨道；换片或退出清理临时文件。这不是永久下载库。
+下载成功后由 [AetherDriver](../../Vesper/Infrastructure/Playback/AetherDriver.swift) 将临时文件准备成外部轨，再确认当前引擎并提交。重复选择可复用已装载的轨道；换片或退出清理临时文件。已选字幕另按[外挂字幕记忆规则](subtitles.md#本地外挂字幕)缓存 7 天，不因重播续期。只缓存选中的字幕文件，不保存压缩包或下载链接，恢复时不重新请求网站。
 
 ## 设置页回归
 

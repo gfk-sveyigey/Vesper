@@ -731,7 +731,6 @@
 "调整弹幕显示，管理在线来源与内容过滤。" = "Kommentare, Dienste und Filter anpassen.";
 "管理在线弹幕来源，播放时选择作品与剧集。" = "Dienste verwalten und während der Wiedergabe Titel und Folge auswählen.";
 "在播放界面搜索在线弹幕或导入本地 XML 文件。" = "Im Player Kommentare suchen oder eine XML-Datei importieren.";
-"对所有视频生效，画中画暂不显示弹幕。" = "Gilt für alle Videos. Im Bild-in-Bild-Modus werden keine Kommentare angezeigt.";
 "仅恢复显示与过滤偏好，保留弹幕、API 配置和当前视频的时间偏移。" = "Setzt nur Darstellung und Filter zurück. Kommentare, Dienste und Zeitversatz bleiben erhalten.";
 "速度随视频倍速变化；字幕避让为底部预留空间。轨道满时自动减少显示，避免重叠。" = "Geschwindigkeit folgt dem Wiedergabetempo. Unten bleibt Platz für Untertitel. Überzählige Kommentare werden ausgeblendet.";
 "关键词用换行、逗号或分号分隔，不区分大小写，按包含关系屏蔽。重复过滤会隐藏 10 秒内相同文字的弹幕，不删除原始数据。" = "Wörter durch Zeilenumbrüche, Kommas oder Semikolons trennen. Groß-/Kleinschreibung wird ignoriert. Duplikate innerhalb von 10 Sekunden werden nur ausgeblendet.";
@@ -780,7 +779,6 @@
 "样式适用于 Vesper 绘制的文字字幕。系统渲染的字幕不支持自定义延迟。" = "Stile gelten für Textuntertitel von Vesper. Bei Systemuntertiteln lässt sich die Verzögerung nicht ändern.";
 "每次打开 Emby 视频时按当前网络应用。此设置限制 Aether 支持的临时媒体缓存容量。Aether 原生远程 HLS 暂不支持此设置。" = "Gilt beim Öffnen eines Emby-Videos je nach Netzwerk. Diese Einstellung begrenzt die Größe des temporären Mediencaches in unterstützten Aether-Wiedergabemodi. Sie gilt nicht für natives Remote-HLS.";
 "Aether 播放分集达到设定百分比时，按当前版本的封装、编码、动态范围及分辨率选择下一集版本，预读开头约 8 MB，必要时读取尾部索引。预读缓存不设定时过期；播放下一集时复用，停止、切换视频或网络策略不允许时清理。原生远程 HLS 暂不支持。" = "Beim gewählten Fortschritt wählt Aether eine nächste Folge mit ähnlichem Container, Codec, Dynamikumfang und Auflösung. Etwa 8 MB vom Anfang und bei Bedarf der Endindex werden vorgelesen. Ohne Zeitablauf; Wiederverwendung bei der nächsten Folge, Löschen bei Stopp, Video- oder Netzrichtlinienwechsel. natives Remote-HLS werden nicht unterstützt.";
-"从进度条上方的多功能菜单搜索或导入弹幕。支持 Bilibili XML 的滚动、顶部和底部弹幕。正偏移表示延后显示。弹幕仅用于当前视频，切换视频后清空；画中画暂不显示弹幕。" = "Über das Menü über der Zeitleiste Kommentare suchen oder importieren. Unterstützt laufende und fixierte Bilibili-XML-Kommentare. Positiver Versatz verzögert. Nur für das aktuelle Video; bei Wechsel gelöscht. Nicht im Bild-in-Bild-Modus verfügbar.";
 
 "蜂窝网络" = "Mobilfunk";
 "媒体库信息" = "Mediatheksdaten";
@@ -1290,4 +1288,8 @@
 "下：" = "Unten: ";
 "重新开启后将使用原来的统一设置。" = "Beim erneuten Aktivieren gelten wieder die bisherigen gemeinsamen Einstellungen.";
 "长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Gedrückt halten und nach oben oder unten streichen, um das Tempo zu ändern. Loslassen stellt das ursprüngliche Tempo wieder her.";
-"暂无已设置动作的分区手势" = "Für Gesten mit mehreren Bereichen sind keine Aktionen festgelegt.";
+"暂无已设置动作的手势" = "Keiner Geste ist eine Aktion zugewiesen.";
+"自动匹配弹幕" = "Kommentare automatisch zuordnen";
+"手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Ausgewählte Online-Kommentare werden bei erneuter Wiedergabe geladen. Innerhalb einer Emby-Staffel erfolgt die Zuordnung nach Folgennummer.";
+"正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Positive Werte verzögern die Anzeige. Nach dem Entfernen werden Kommentare für dieses Video nicht mehr automatisch geladen. Im Bild-in-Bild-Modus sind sie ausgeblendet.";
+"拉伸全屏" = "Auf Bildschirm strecken";

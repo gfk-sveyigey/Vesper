@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Both settings entry points edit the same persisted values.
 struct DanmakuPreferences: DynamicProperty {
+    @AppStorage("danmaku.autoMatch") var autoMatch = true
     @AppStorage("danmaku.enabled") var enabled = true
     @AppStorage("danmaku.fontSize") var fontSize = 22.0
     @AppStorage("danmaku.opacity") var opacity = 0.85
@@ -37,8 +38,9 @@ struct DanmakuPreferenceSections: View {
     var body: some View {
         SettingsSection {
             Toggle("显示弹幕", isOn: preferences.$enabled)
+            Toggle("自动匹配弹幕", isOn: preferences.$autoMatch)
         } footer: {
-            Text("对所有视频生效，画中画暂不显示弹幕。")
+            Text("手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。")
         }
         if showsSourceManagement {
             SettingsSection("弹幕来源") {

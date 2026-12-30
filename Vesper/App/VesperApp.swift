@@ -12,6 +12,7 @@ struct VesperApp: App {
 
     init() {
         AppLog.installEngineLogging()
+        AetherDriver.prepareSubtitleWorkspace()
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         FileDeliveryLog.write("App 启动，build=\(build)，文件接收模式=SwiftUI原生")
         let opensInPlace = Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool ?? false
@@ -28,6 +29,7 @@ struct VesperApp: App {
                     if phase == .active {
                         FileDeliveryLog.write("SwiftUI Scene 已激活，文件接收模式=SwiftUI原生")
                         Task { await incomingVideos.receiveSharedBatches() }
+                        Task { await AppCacheStore.shared.pruneSubtitles() }
                     }
                 }
                 .tint(VesperTheme.accent(accent))

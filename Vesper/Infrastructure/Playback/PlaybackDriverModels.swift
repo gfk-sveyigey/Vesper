@@ -84,6 +84,23 @@ public struct MediaProbe: Sendable {
     public init() {}
 }
 
+enum VideoAspectMode: CaseIterable, Sendable {
+    case automatic, fill, stretch, widescreen, standard, cinema, square
+
+    var fixedSize: CGSize? {
+        switch self {
+        case .automatic, .fill, .stretch: nil
+        case .widescreen: CGSize(width: 16, height: 9)
+        case .standard: CGSize(width: 4, height: 3)
+        case .cinema: CGSize(width: 21, height: 9)
+        case .square: CGSize(width: 1, height: 1)
+        }
+    }
+
+    var usesFullViewport: Bool { self == .fill || self == .stretch }
+    var stretches: Bool { self == .stretch || fixedSize != nil }
+}
+
 public enum VideoViewportLayout {
     public static func contentRect(sourceSize: CGSize?, viewport: CGRect, fillsScreen: Bool) -> CGRect {
         guard viewport.width.isFinite, viewport.height.isFinite,
@@ -131,7 +148,7 @@ public struct EngineConfiguration: Sendable {
     public var rate: Float = 1
     public var muted = false
     public var headphoneSpatialAudio = true
-    public var fillsScreen = false
+    var aspectMode: VideoAspectMode = .automatic
     public var backgroundEnabled = true
     public var automaticPiP = false
     var subtitleStyle = VesperSubtitleStyle()

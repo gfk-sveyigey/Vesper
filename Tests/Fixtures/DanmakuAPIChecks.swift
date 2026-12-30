@@ -69,3 +69,21 @@ assert(DanmakuSearchQuery.make(title: " 剧集 ", season: 1, seasonCount: 1) == 
 assert(DanmakuSearchQuery.make(title: "剧集", season: 1, seasonCount: 3) == "剧集 第1季")
 assert(DanmakuSearchQuery.make(title: "剧集", season: 2, seasonCount: nil) == "剧集 第2季")
 assert(DanmakuSearchQuery.make(title: "电影", season: nil, seasonCount: nil) == "电影")
+
+let episodeRows: [[String: Any]] = [
+    ["episodeId": "next", "episodeTitle": "第14集 归来"],
+    ["episodeId": "sp", "episodeTitle": "SP14"],
+    ["episodeId": "first", "episodeTitle": "第13话 开始"],
+    ["episodeId": "last", "episodeTitle": "Final", "episodeNumber": 16]
+]
+let episodes = DanmakuAPI.items(episodeRows, id: "episodeId", title: "episodeTitle")
+func matched(_ target: Int, list: [DanmakuAPIItem] = episodes) -> String? {
+    DanmakuEpisodeMatch.resolve(list, anchorID: "first", anchorNumber: 1, target: target)?.id
+}
+assert(matched(2) == "next" && matched(3) == nil && matched(4) == "last")
+assert(matched(0) == nil && matched(2, list: Array(episodes.prefix(2))) == nil)
+assert(matched(2, list: episodes + [DanmakuAPIItem(id: "dup", title: "duplicate", number: 14)]) == nil)
+assert(DanmakuEpisodeMatch.number(["episodeTitle": "EP03: Test"]) == 3)
+assert(DanmakuEpisodeMatch.number(["episodeTitle": "SP1", "episodeNumber": 1]) == nil)
+assert(DanmakuEpisodeMatch.number(["episodeTitle": "第1.5话"]) == nil)
+assert(DanmakuEpisodeMatch.number(["episodeTitle": "未编号"]) == nil)

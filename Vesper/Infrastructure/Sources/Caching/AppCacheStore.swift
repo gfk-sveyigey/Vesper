@@ -5,6 +5,21 @@ enum AppCacheCategory: String, CaseIterable, Hashable, Sendable {
     case library, images, videos, subtitles, danmaku, shareInbox, other
 }
 
+struct SubtitleAttachment: Codable, Sendable {
+    let key: String
+    let name: String
+    let language: String?
+    let format: String
+    let created: Date
+
+    var online: Bool { !key.hasPrefix("local:") }
+    static let lifetime: TimeInterval = 7 * 24 * 60 * 60
+
+    func expired(at now: Date) -> Bool {
+        online && now.timeIntervalSince(created) >= Self.lifetime
+    }
+}
+
 actor AppCacheStore {
     static let shared = AppCacheStore()
     private let directory = URL.cachesDirectory.appending(path: "VesperCache-v1", directoryHint: .isDirectory)
@@ -53,6 +68,60 @@ actor AppCacheStore {
     func saveImageMetadata(_ data: Data, key: String, generation: UUID) {
         guard generation == imageGeneration else { return }
         write(data, key: "image-metadata|\(key)", category: .images)
+    }
+
+    private struct SavedSubtitle: Codable, Sendable {
+        let attachment: SubtitleAttachment
+        let data: Data
+    }
+
+    private func subtitleURL(_ key: String, online: Bool) -> URL {
+        file(key, category: .subtitles).appendingPathExtension(online ? "online" : "local")
+    }
+
+    func pruneSubtitles(now: Date = Date()) {
+        for entry in files(in: folder(.subtitles)) where entry.url.pathExtension == "online"
+            && now.timeIntervalSince(entry.date) >= SubtitleAttachment.lifetime {
+            try? FileManager.default.removeItem(at: entry.url)
+        }
+        trim(.subtitles, limit: 32 * 1024 * 1024)
+    }
+
+    func subtitle(for key: String) -> (SubtitleAttachment, Data)? {
+        for online in [false, true] {
+            let url = subtitleURL(key, online: online)
+            guard let bytes = try? Data(contentsOf: url) else { continue }
+            guard let saved = try? PropertyListDecoder().decode(SavedSubtitle.self, from: bytes),
+                  saved.attachment.online == online, !saved.attachment.expired(at: Date()),
+                  !saved.data.isEmpty, saved.data.count <= 5 * 1024 * 1024 else {
+                try? FileManager.default.removeItem(at: url)
+                continue
+            }
+            return (saved.attachment, saved.data)
+        }
+        return nil
+    }
+
+    func rememberSubtitle(_ attachment: SubtitleAttachment?, for key: String, data: Data?, temporaryURL: URL?) {
+        let manager = FileManager.default
+        guard let attachment, !attachment.expired(at: Date()),
+              let contents = data ?? temporaryURL.flatMap({ try? Data(contentsOf: $0) }),
+              !contents.isEmpty, contents.count <= 5 * 1024 * 1024 else {
+            for online in [false, true] { try? manager.removeItem(at: subtitleURL(key, online: online)) }
+            return
+        }
+        let url = subtitleURL(key, online: attachment.online)
+        try? manager.removeItem(at: subtitleURL(key, online: !attachment.online))
+        do {
+            let bytes = try PropertyListEncoder().encode(SavedSubtitle(attachment: attachment, data: contents))
+            try manager.createDirectory(at: folder(.subtitles), withIntermediateDirectories: true)
+            try bytes.write(to: url, options: [.atomic, .completeFileProtection])
+            // Reselecting an already loaded track must not extend its download lifetime.
+            try manager.setAttributes([.modificationDate: attachment.created], ofItemAtPath: url.path)
+            pruneSubtitles()
+        } catch {
+            try? manager.removeItem(at: url)
+        }
     }
 
     func sizes() -> [AppCacheCategory: Int64] {

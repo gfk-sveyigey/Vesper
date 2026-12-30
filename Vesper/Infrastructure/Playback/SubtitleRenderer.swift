@@ -126,7 +126,7 @@ final class SubtitleCanvas: UIView {
     private var style = VesperSubtitleStyle()
     private var coded = CGSize.zero
     private var display = CGSize.zero
-    private var fills = false
+    private var mode: VideoAspectMode = .automatic
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -139,14 +139,14 @@ final class SubtitleCanvas: UIView {
 
     required init?(coder: NSCoder) { nil }
 
-    func update(_ frame: SubtitleFrame, style: VesperSubtitleStyle, coded: CGSize, display: CGSize, fills: Bool) {
+    func update(_ frame: SubtitleFrame, style: VesperSubtitleStyle, coded: CGSize, display: CGSize, mode: VideoAspectMode) {
         isHidden = frame.text.isEmpty && frame.images.isEmpty
-        guard content != frame || self.style != style || self.coded != coded || self.display != display || self.fills != fills else { return }
+        guard content != frame || self.style != style || self.coded != coded || self.display != display || self.mode != mode else { return }
         content = frame
         self.style = style
         self.coded = coded
         self.display = display
-        self.fills = fills
+        self.mode = mode
         setNeedsDisplay()
     }
 
@@ -157,9 +157,9 @@ final class SubtitleCanvas: UIView {
 
     override func draw(_ rect: CGRect) {
         var video = bounds
-        if display.width > 0, display.height > 0 {
+        if !mode.stretches, display.width > 0, display.height > 0 {
             let x = bounds.width / display.width, y = bounds.height / display.height
-            let scale = fills ? max(x, y) : min(x, y)
+            let scale = mode == .fill ? max(x, y) : min(x, y)
             let w = display.width * scale, h = display.height * scale
             video = CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
         }
