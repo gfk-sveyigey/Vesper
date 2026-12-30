@@ -580,11 +580,20 @@ for viewport in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 0, y: 0,
         guide = screen.split('private struct PlayerRegionGuide:', 1)[1].split('private struct PlayerEpisodePreviewCard:', 1)[0]
         self.assertNotIn('regionRevision', screen)
         self.assertNotIn('Task.sleep', guide)
-        self.assertIn('Button(action: close)', guide)
+        self.assertNotIn('Button(action: close)', guide)
+        self.assertNotIn('hand.point.up.fill', guide)
+        self.assertIn('.onTapGesture { close() }', guide)
+        self.assertIn('.accessibilityAction(.escape)', guide)
+        self.assertIn('TabView(selection: $selection)', guide)
+        self.assertIn('.tabViewStyle(.page(indexDisplayMode: .never))', guide)
+        self.assertIn('Picker("区域划分", selection: $selection)', guide)
+        self.assertIn('if pages.count == 1, let page = pages.first', guide)
+        self.assertIn('Text(fingers == 1 ? "单指" : "双指")', guide)
+        self.assertIn('singleRegion(', guide)
         self.assertIn('size.width > size.height, initial: true', guide)
         self.assertIn('width * edge', guide)
         self.assertIn('height * edge', guide)
-        self.assertIn('guard layout.count > 1', interaction)
+        self.assertNotIn('guard layout.count > 1', interaction)
         self.assertIn('if let pair, kind != pair.positive { continue }', interaction)
         self.assertIn('guard action != .none else { continue }', interaction)
 
@@ -604,8 +613,13 @@ precondition(PlayerGesturePairAction.fill.action(positive: false) == .fitScreen)
 let wide = CGSize(width: 900, height: 300)
 let tall = CGSize(width: 300, height: 900)
 let initial = GestureRegionGuide(size: wide).bands
-precondition(initial.map { $0.shape.count } == [2, 3])
-precondition(initial[0].rows.map { $0.count } == [1, 1])
+precondition(initial.map { $0.shape.count } == [1, 2, 3])
+precondition(GestureRegionGuide(size: wide).pages == [.horizontal, .single])
+precondition(initial[0].edges == [0, 1])
+let single = initial[0].rows[0]
+precondition(single.filter { $0.fingers == 1 }.map { $0.action } == ["显隐控制层", "长按倍速", "调整播放进度"])
+precondition(single.filter { $0.fingers == 2 }.map { $0.action } == ["播放锁定", "退出播放", "调整播放速度", "调整填充方式"])
+precondition(initial[1].rows.map { $0.count } == [1, 1])
 var config = P.configuration(.longPress, 1)
 precondition(config.unified && config.shared.actions[.center] == .holdSpeed)
 precondition(P.configuration(.longPress, 2).shared.actions[.center] == PlayerGestureAction.none)
@@ -633,7 +647,7 @@ config.setUnified(false)
 P.save(config, kind: .longPress, fingers: 1)
 precondition(P.configuration(.longPress, 1) == config)
 prefs.set(0.7, forKey: "player.gesture.vertical.split2")
-let horizontalGuide = GestureRegionGuide(size: wide).bands
+let horizontalGuide = GestureRegionGuide(size: wide).bands.filter { $0.page == .horizontal }
 precondition(horizontalGuide.count == 2 && horizontalGuide[1].rows.map { $0.count } == [2, 2, 2])
 let verticalGuide = GestureRegionGuide(size: tall).bands.filter { $0.shape.vertical }
 precondition(verticalGuide.count == 1 && verticalGuide[0].edges == [0, 0.7, 1])
@@ -646,6 +660,30 @@ pair.shared.pairs[.left] = .episodes
 P.save(pair, kind: .up, fingers: 1)
 precondition(P.resolve(at: .zero, size: tall, kind: .down, fingers: 1) == .previousEpisode)
 precondition(P.resolve(at: .zero, size: tall, kind: .up, fingers: 1) == .nextEpisode)
+precondition(GestureRegionGuide(size: tall).pages == [.horizontal, .vertical, .single])
+P.reset()
+// Split all pairs and assign every available gesture, including two-finger pinches.
+for fingers in 1...2 {
+    for pair in PlayerGesturePair.allCases {
+        prefs.set(false, forKey: "player.gesture.paired.\\(fingers).\\(pair.rawValue)")
+    }
+    for kind in PlayerGestureKind.allCases where !kind.needsTwoFingers || fingers == 2 {
+        let layout = GestureLayout(count: 1, actions: [.center: .play])
+        P.save(GestureConfiguration(layout), kind: kind, fingers: fingers)
+    }
+}
+let allSingle = GestureRegionGuide(size: tall)
+precondition(allSingle.pages == [.single])
+let allRows = allSingle.bands[0].rows[0]
+precondition(allRows.filter { $0.fingers == 1 }.count == 7)
+precondition(allRows.filter { $0.fingers == 2 }.count == 9)
+let split = GestureLayout(count: 3, vertical: true, actions: [.left: .holdMute, .right: .holdPause])
+P.save(GestureConfiguration(split), kind: .longPress, fingers: 2)
+let custom = GestureRegionGuide(size: tall)
+precondition(custom.pages == [.vertical, .single])
+precondition(custom.bands[1].rows.map { $0.count } == [1, 0, 1])
+precondition(custom.bands[1].rows[0][0].fingers == 2)
+precondition(custom.bands[1].rows[2][0].action == "长按暂停")
 P.reset()
 '''
         with tempfile.TemporaryDirectory() as directory:

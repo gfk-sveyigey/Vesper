@@ -355,6 +355,7 @@ struct PlayerScreen: View {
                         .zIndex(10)
                 }
                 PlayerGestureSurface(tapped: handleTap, held: handleHold, panned: handlePan)
+                    .allowsHitTesting(!regionsVisible)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
                 Color.black.opacity(controlScrimOpacity)
@@ -1589,23 +1590,35 @@ private struct PlayerRegionGuide: View {
     let glass: Glass
     let close: () -> Void
     @State private var guide: GestureRegionGuide?
-    @State private var vertical = false
+    @State private var selection: GestureRegionGuide.Page = .horizontal
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.74).contentShape(Rectangle())
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.74)
             if let guide {
-                let bands = guide.bands.filter { $0.shape.vertical == vertical }
-                let both = bands.count < guide.bands.count
-                // Keep a short top hit region readable by moving controls off the Y axis.
-                let side = vertical && bands.contains { $0.edges[1] * size.height < insets.top + 112 }
-                if bands.isEmpty {
-                    Text("暂无已设置动作的分区手势")
-                        .multilineTextAlignment(.center).padding()
-                } else {
-                    grid(bands, side: side)
+                TabView(selection: $selection) {
+                    ForEach(guide.pages, id: \.self) { page in
+                        let bands = guide.bands.filter { $0.page == page }
+                        Group {
+                            if bands.isEmpty {
+                                Text("暂无已设置动作的手势").multilineTextAlignment(.center).padding()
+                            } else if page == .single {
+                                singleRegion(bands[0].rows[0])
+                            } else {
+                                grid(bands, vertical: page == .vertical)
+                            }
+                        }
+                        .frame(width: size.width, height: size.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture { close() }
+                        .tag(page)
+                    }
                 }
-                toolbar(both: both, side: side)
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
+                toolbar(guide.pages)
+                    .padding(.top, insets.top + 6)
+                    .padding(.horizontal, 12)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -1614,50 +1627,71 @@ private struct PlayerRegionGuide: View {
         .accessibilityAction(.escape) { close() }
         .onChange(of: size.width > size.height, initial: true) { _, _ in
             let updated = GestureRegionGuide(size: size)
-            if !updated.bands.contains(where: { $0.shape.vertical == vertical }) {
-                vertical = updated.bands.first?.shape.vertical ?? false
-            }
+            if !updated.pages.contains(selection) { selection = updated.pages.first ?? .single }
             guide = updated
         }
     }
 
-    private func toolbar(both: Bool, side: Bool) -> some View {
-        let stack = side ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-        return stack {
-            if both && !side {
-                Spacer(minLength: 0)
-                Picker("划分方向", selection: $vertical) {
-                    Text("左右划分").tag(false)
-                    Text("上下划分").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 260)
+    @ViewBuilder
+    private func toolbar(_ pages: [GestureRegionGuide.Page]) -> some View {
+        if pages.count == 1, let page = pages.first {
+            Text(page.title).font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 20).frame(minHeight: 36)
                 .glassEffect(glass, in: Capsule())
+                .accessibilityAddTraits(.isHeader)
+                .onTapGesture { close() }
+        } else {
+            Picker("区域划分", selection: $selection) {
+                ForEach(pages, id: \.self) { page in Text(page.title).tag(page) }
             }
-            if !side { Spacer(minLength: 0) }
-            Button(action: close) {
-                Image(systemName: "xmark").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("关闭")
-            .glassEffect(glass.interactive(), in: Circle())
-            if both && side {
-                Button { vertical = false } label: {
-                    Image(systemName: "rectangle.split.2x1").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("左右划分")
-                .glassEffect(glass.interactive(), in: Circle())
-            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: pages.count == 2 ? 270 : 360)
+            .glassEffect(glass, in: Capsule())
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10).padding(.top, 6).padding(insets)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     }
 
-    private func grid(_ bands: [GestureRegionGuide.Band], side: Bool) -> some View {
+    private func singleRegion(_ rows: [GestureRegionGuide.Row]) -> some View {
+        let columns = size.width > size.height ? AnyLayout(HStackLayout(alignment: .top, spacing: 32))
+                                               : AnyLayout(VStackLayout(spacing: 24))
+        return ScrollView {
+            columns {
+                ForEach(1...2, id: \.self) { fingers in
+                    let matches = rows.filter { $0.fingers == fingers }
+                    if !matches.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            fingerLabel(fingers).accessibilityAddTraits(.isHeader)
+                            ForEach(matches.indices, id: \.self) { index in
+                                HStack(spacing: 12) {
+                                    Text(matches[index].gesture).foregroundStyle(.white.opacity(0.8))
+                                    Spacer(minLength: 0)
+                                    Text(matches[index].action).fontWeight(.semibold).multilineTextAlignment(.trailing)
+                                }
+                                .font(.subheadline)
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                        .frame(maxWidth: 420, alignment: .leading)
+                    }
+                }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
+        .padding(.top, 56).padding(insets)
+    }
+
+    private func grid(_ bands: [GestureRegionGuide.Band], vertical: Bool) -> some View {
+        // With a very short first row in portrait there is no room beside the bar.
+        // Reserve the bar above the diagram instead of clipping that row's actions.
+        let reserveBar = vertical && size.width <= size.height && bands.contains {
+            size.height * $0.edges[1] < insets.top + 96
+        }
         let stack = vertical ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return stack {
             ForEach(bands, id: \.shape) { band in
-                strip(band, side: side)
+                strip(band, columns: bands.count, reserveBar: reserveBar)
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(band.shape.count == 2 ? "双区域" : "三区域")
                     .overlay(alignment: .topLeading) {
@@ -1668,19 +1702,22 @@ private struct PlayerRegionGuide: View {
                     }
             }
         }
-        // Pad only perpendicular to the gesture axis: the boundaries stay in screen coordinates.
-        .padding(.top, vertical ? 0 : insets.top + 56)
+        .padding(.top, vertical && !reserveBar ? 0 : insets.top + 56)
         .padding(.bottom, vertical ? 0 : insets.bottom)
         .padding(.leading, vertical ? insets.leading : 0)
-        .padding(.trailing, vertical ? insets.trailing + (side ? 60 : 0) : 0)
+        .padding(.trailing, vertical ? insets.trailing : 0)
     }
 
-    private func strip(_ band: GestureRegionGuide.Band, side: Bool) -> some View {
+    private func strip(_ band: GestureRegionGuide.Band, columns: Int, reserveBar: Bool) -> some View {
         GeometryReader { proxy in
+            let vertical = band.shape.vertical
             let width = proxy.size.width
             let height = proxy.size.height
-            let topInset = vertical ? insets.top + (side ? 0 : 56) : 0
-            let showTitle = (vertical ? height * band.edges[1] : height) - topInset >= 90
+            // Keep the boundary at the real touch coordinate. On short landscape rows,
+            // put the first cell beside the centered page control rather than under it.
+            let beside = vertical && height * band.edges[1] < insets.top + 96 && size.width > size.height
+            let topInset = vertical && !reserveBar ? insets.top + (beside ? 0 : 52) : 0
+            let showTitle = !beside && (vertical ? height * band.edges[1] : height) - topInset >= 90
             ZStack(alignment: .topLeading) {
                 if showTitle {
                     Text(band.shape.count == 2 ? "双区域" : "三区域")
@@ -1698,9 +1735,12 @@ private struct PlayerRegionGuide: View {
                     let fraction = band.edges[index + 1] - start
                     let first = index == 0
                     let last = index == band.shape.count - 1
+                    let besideBar = beside && first
+                    let rightColumn = columns == 2 && band.shape.count == 3
+                    let sidePadding = min(max(0, width - 60), (columns == 1 ? width / 2 : 0) + 188)
                     cell(band.rows[index])
-                        .padding(.leading, !vertical && first ? insets.leading : 0)
-                        .padding(.trailing, !vertical && last ? insets.trailing : 0)
+                        .padding(.leading, besideBar && rightColumn ? sidePadding : (!vertical && first ? insets.leading : 0))
+                        .padding(.trailing, besideBar && !rightColumn ? sidePadding : (!vertical && last ? insets.trailing : 0))
                         .padding(.top, !vertical || first ? topInset + (showTitle ? 28 : 0) : 0)
                         .padding(.bottom, vertical && last ? insets.bottom : 0)
                         .frame(width: vertical ? width : width * fraction, height: vertical ? height * fraction : height)
@@ -1718,23 +1758,30 @@ private struct PlayerRegionGuide: View {
         }
     }
 
+    private func fingerLabel(_ fingers: Int) -> some View {
+        Text(fingers == 1 ? "单指" : "双指")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(.white.opacity(0.16), in: Capsule())
+    }
+
     private func cell(_ rows: [GestureRegionGuide.Row]) -> some View {
         ScrollView {
             VStack(spacing: 12) {
                 ForEach(rows.indices, id: \.self) { index in
                     let row = rows[index]
                     VStack(spacing: 3) {
-                        HStack(spacing: 4) {
-                            HStack(spacing: -3) {
-                                ForEach(0..<row.fingers, id: \.self) { _ in
-                                    Image(systemName: "hand.point.up.fill")
-                                }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) {
+                                fingerLabel(row.fingers)
+                                Text(row.gesture)
                             }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(row.fingers == 1 ? "单指" : "双指")
-                            Text(row.gesture)
+                            VStack(spacing: 3) {
+                                fingerLabel(row.fingers)
+                                Text(row.gesture)
+                            }
                         }
-                        .font(.caption).foregroundStyle(.white.opacity(0.8))
+                        .font(.caption).foregroundStyle(.white.opacity(0.85))
                         Text(row.action).font(.subheadline.weight(.semibold))
                     }
                     .accessibilityElement(children: .combine)

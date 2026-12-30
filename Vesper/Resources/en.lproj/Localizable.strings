@@ -1288,7 +1288,7 @@
 "下：" = "Bottom: ";
 "重新开启后将使用原来的统一设置。" = "Turning this back on restores your previous shared settings.";
 "长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Hold and slide up to speed up or down to slow down. Release to restore the original speed.";
-"暂无已设置动作的分区手势" = "No actions are assigned to multi-region gestures.";
+"暂无已设置动作的手势" = "No gestures have actions assigned.";
 "自动匹配弹幕" = "Match Comments Automatically";
 "手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Online comments you select load again on replay. Other episodes in the same Emby season are matched by episode number.";
 "正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Positive offsets delay comments. Removing them stops automatic loading for this video. Comments are hidden in Picture in Picture.";

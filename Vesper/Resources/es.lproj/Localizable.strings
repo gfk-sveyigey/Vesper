@@ -1288,7 +1288,7 @@
 "下：" = "Abajo: ";
 "重新开启后将使用原来的统一设置。" = "Al volver a activar esta opción, se usarán los ajustes comunes anteriores.";
 "长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Mantén pulsado y desliza hacia arriba para acelerar o hacia abajo para ralentizar. Suelta para volver a la velocidad original.";
-"暂无已设置动作的分区手势" = "No hay acciones asignadas a gestos con varias zonas.";
+"暂无已设置动作的手势" = "No hay gestos con acciones asignadas.";
 "自动匹配弹幕" = "Vincular comentarios automáticamente";
 "手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Los comentarios en línea elegidos se vuelven a cargar al reproducir el vídeo. En la misma temporada de Emby se vinculan por número de episodio.";
 "正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Un valor positivo retrasa los comentarios. Al quitarlos, dejan de cargarse automáticamente para este vídeo. No se muestran en imagen dentro de imagen.";

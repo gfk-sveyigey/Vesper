@@ -238,6 +238,17 @@ struct GestureConfiguration: Codable, Equatable {
 
 /// One snapshot per orientation, not per playback tick. Paired gestures have one row.
 struct GestureRegionGuide {
+    enum Page: CaseIterable, Hashable {
+        case horizontal, vertical, single
+        var title: LocalizedStringKey {
+            switch self {
+            case .horizontal: "左右划分"
+            case .vertical: "上下划分"
+            case .single: "单区域"
+            }
+        }
+    }
+
     struct Row {
         let fingers: Int
         let gesture: LocalizedStringKey
@@ -248,9 +259,13 @@ struct GestureRegionGuide {
         let shape: GestureShape
         let edges: [CGFloat]
         let rows: [[Row]]
+        var page: Page { shape.count == 1 ? .single : (shape.vertical ? .vertical : .horizontal) }
     }
 
     let bands: [Band]
+    var pages: [Page] {
+        bands.isEmpty ? [.single] : Page.allCases.filter { page in bands.contains { $0.page == page } }
+    }
 
     init(size: CGSize) {
         var groups: [GestureShape: [[Row]]] = [:]
@@ -261,7 +276,6 @@ struct GestureRegionGuide {
                 }
                 if let pair, kind != pair.positive { continue }
                 let layout = PlayerGesturePreferences.configuration(kind, fingers).layout(for: size)
-                guard layout.count > 1 else { continue }
                 let regions = PlayerGesturePreferences.regions(for: layout.count)
                 for (index, region) in regions.enumerated() {
                     let action = layout.action(for: kind, region: region)
