@@ -19,7 +19,7 @@ class LocalSubtitleTests(unittest.TestCase):
         screen = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
         self.assertEqual(screen.count('.fileImporter('), 1)
         self.assertIn('case .danmaku: return [.xml]', screen)
-        self.assertIn('pendingImport = .subtitle(itemID)', screen)
+        self.assertIn('requestFileImport(.subtitle(itemID))', screen)
         self.assertIn('session.importLocalSubtitle(result.get(), for: itemID)', screen)
 
     def test_session_scoping_and_limits(self):

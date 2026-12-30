@@ -75,7 +75,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('glassButton("解除播放锁定"', player)
         self.assertIn('guard !playbackLocked || action == .playbackLock', player)
         self.assertIn('if playbackLocked && gestureAction != .playbackLock', player)
-        self.assertIn('if active { setPlaybackLock(false) }', player)
+        self.assertIn('if active { regionsVisible = false; setPlaybackLock(false) }', player)
 
     def test_subtitle_menu_exposes_engine_specific_style_panel(self):
         player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
@@ -87,11 +87,23 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.navigationTitle("字幕样式")', style)
         self.assertIn('.navigationTitle("字幕设置")', settings.split('struct PlayerSubtitleSettingsView:', 1)[0])
         request = player.split('private func requestPanel(', 1)[1].split('private func requestRotation', 1)[0]
-        self.assertIn('if selected == .subtitles || selected == .subtitleSearch || selected == .customSleepTimer {', request)
+        self.assertIn('panel = selected', request)
         self.assertIn('settings(pinPreview: pinPreview).clipped()', style)
         self.assertNotIn('.safeAreaInset(edge: .top', style)
-        self.assertLess(request.index('panel = selected'), request.index('pendingPanel = selected'))
         self.assertIn('session.setSubtitleSize($0)', settings)
+
+    def test_player_panel_and_file_actions_do_not_wait_for_menu_animation(self):
+        player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        for token in ('pendingPanel', 'pendingImport', 'performMenuNavigation'):
+            self.assertNotIn(token, player)
+        requests = player.split('private func requestPanel(', 1)[1].split('private func requestRotation', 1)[0]
+        self.assertNotIn('menuPresented', requests)
+        self.assertNotIn('Task', requests)
+        self.assertEqual(requests.count('guard panel == nil, !showingFileImporter'), 2)
+        self.assertIn('if selected == .details && !session.canShowMediaDetails', requests)
+        self.assertLess(requests.index('activeImport = target'), requests.index('showingFileImporter = true'))
+        self.assertIn('requestFileImport(.danmaku(session.danmaku))', player)
+
     def test_detail_anchor_and_menu_groups(self):
         source = (ROOT / 'Vesper/Features/Media/EmbySeriesDetailView.swift').read_text()
         toolbar = source.split('private var detailToolbar:', 1)[1].split('private func toggleFavorite()', 1)[0]
@@ -484,10 +496,12 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.accessibilityValue(current)', picker)
         self.assertNotIn('Picker(', picker)
         self.assertIn('Menu {', picker)
-        self.assertIn('let selected = selection == value', picker)
-        self.assertIn('selection = value', picker)
-        self.assertIn('Image(systemName: "checkmark")', picker)
-        self.assertIn('.accessibilityAddTraits(selected ? .isSelected : [])', picker)
+        self.assertIn('Toggle(isOn: Binding(', picker)
+        self.assertIn('get: { selection == value }', picker)
+        self.assertIn('if isOn { selection = value }', picker)
+        self.assertNotIn('Image(systemName: "checkmark")', picker)
+        self.assertIn('.toggleStyle(.automatic)', picker)
+        self.assertIn('.tint(.primary)', picker)
         self.assertIn('Section { choices(values) }', picker)
         self.assertIn('GestureSummary(entry: entry)', settings)
         for profile in ['shared', 'landscape', 'portrait']:
@@ -512,6 +526,20 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertEqual(hold.count('PlayerGesturePreferences.resolve('), 1)
         self.assertIn('held?(heldAction, fingers, point.y, phase)', hold)
 
+    def test_region_guide_groups_and_uses_full_gesture_axis(self):
+        screen = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        interaction = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
+        guide = screen.split('private struct PlayerRegionGuide:', 1)[1].split('private struct PlayerEpisodePreviewCard:', 1)[0]
+        self.assertNotIn('regionRevision', screen)
+        self.assertNotIn('Task.sleep', guide)
+        self.assertIn('Button(action: close)', guide)
+        self.assertIn('size.width > size.height, initial: true', guide)
+        self.assertIn('width * edge', guide)
+        self.assertIn('height * edge', guide)
+        self.assertIn('guard layout.count > 1', interaction)
+        self.assertIn('if let pair, kind != pair.positive { continue }', interaction)
+        self.assertIn('guard action != .none else { continue }', interaction)
+
     @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
     def test_gesture_profiles_and_region_resolution(self):
         source = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
@@ -523,6 +551,9 @@ let P = PlayerGesturePreferences.self
 P.reset()
 let wide = CGSize(width: 900, height: 300)
 let tall = CGSize(width: 300, height: 900)
+let initial = GestureRegionGuide(size: wide).bands
+precondition(initial.map { $0.shape.count } == [2, 3])
+precondition(initial[0].rows.map { $0.count } == [1, 1])
 var config = P.configuration(.longPress, 1)
 precondition(config.unified && config.shared.actions[.center] == .holdSpeed)
 precondition(P.configuration(.longPress, 2).shared.actions[.center] == PlayerGestureAction.none)
@@ -550,6 +581,10 @@ config.setUnified(false)
 P.save(config, kind: .longPress, fingers: 1)
 precondition(P.configuration(.longPress, 1) == config)
 prefs.set(0.7, forKey: "player.gesture.vertical.split2")
+let horizontalGuide = GestureRegionGuide(size: wide).bands
+precondition(horizontalGuide.count == 2 && horizontalGuide[1].rows.map { $0.count } == [2, 2, 2])
+let verticalGuide = GestureRegionGuide(size: tall).bands.filter { $0.shape.vertical }
+precondition(verticalGuide.count == 1 && verticalGuide[0].edges == [0, 0.7, 1])
 precondition(P.resolve(at: CGPoint(x: 290, y: 600), size: tall, kind: .longPress, fingers: 1) == .holdMute)
 precondition(P.resolve(at: CGPoint(x: 0, y: 700), size: tall, kind: .longPress, fingers: 1) == .holdSpeed)
 precondition(P.resolve(at: CGPoint(x: 450, y: 0), size: wide, kind: .longPress, fingers: 1) == .holdPause)

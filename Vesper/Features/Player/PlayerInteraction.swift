@@ -230,6 +230,48 @@ struct GestureConfiguration: Codable, Equatable {
     }
 }
 
+/// One snapshot per orientation, not per playback tick. Paired gestures have one row.
+struct GestureRegionGuide {
+    struct Row {
+        let fingers: Int
+        let gesture: LocalizedStringKey
+        let action: LocalizedStringKey
+    }
+
+    struct Band {
+        let shape: GestureShape
+        let edges: [CGFloat]
+        let rows: [[Row]]
+    }
+
+    let bands: [Band]
+
+    init(size: CGSize) {
+        var groups: [GestureShape: [[Row]]] = [:]
+        for fingers in 1...2 {
+            for kind in PlayerGestureKind.allCases where !kind.needsTwoFingers || fingers == 2 {
+                let pair = PlayerGesturePair.containing(kind).flatMap {
+                    PlayerGesturePreferences.pairEnabled($0, fingers) ? $0 : nil
+                }
+                if let pair, kind != pair.positive { continue }
+                let layout = PlayerGesturePreferences.configuration(kind, fingers).layout(for: size)
+                guard layout.count > 1 else { continue }
+                let regions = PlayerGesturePreferences.regions(for: layout.count)
+                for (index, region) in regions.enumerated() {
+                    let action = layout.action(for: kind, region: region)
+                    guard action != .none else { continue }
+                    let row = Row(fingers: fingers, gesture: pair?.title ?? kind.title,
+                                  action: layout.pairs[region]?.title ?? action.title)
+                    groups[layout.shape, default: Array(repeating: [], count: layout.count)][index].append(row)
+                }
+            }
+        }
+        bands = groups.map { shape, rows in
+            Band(shape: shape, edges: [0] + shape.edges + [1], rows: rows)
+        }.sorted { $0.shape.count < $1.shape.count }
+    }
+}
+
 enum PlayerGesturePreferences {
     private static let holdEnabledKey = "player.gesture.holdEnabled"
     static let holdRateKey = "player.gesture.holdRate"

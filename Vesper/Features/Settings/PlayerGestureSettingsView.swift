@@ -168,7 +168,7 @@ private struct GesturePicker<Value: Hashable>: View {
             .menuOrder(.fixed)
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
-            .tint(color)
+            .tint(.primary)
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
             .accessibilityLabel(Text(title))
@@ -179,17 +179,13 @@ private struct GesturePicker<Value: Hashable>: View {
 
     private func choices(_ values: [Value]) -> some View {
         ForEach(values, id: \.self) { value in
-            let selected = selection == value
-            Button {
-                selection = value
-            } label: {
-                if selected {
-                    Label { option(value) } icon: { Image(systemName: "checkmark") }
-                } else {
-                    option(value)
-                }
-            }
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            // Use the menu's native state column rather than a leading label image.
+            // Every item shares one selection; the current item can't be toggled off.
+            Toggle(isOn: Binding(
+                get: { selection == value },
+                set: { isOn in if isOn { selection = value } }
+            )) { option(value) }
+            .toggleStyle(.automatic)
         }
     }
 }

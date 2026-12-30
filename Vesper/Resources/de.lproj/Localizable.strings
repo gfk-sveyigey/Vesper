@@ -1290,3 +1290,4 @@
 "下：" = "Unten: ";
 "重新开启后将使用原来的统一设置。" = "Beim erneuten Aktivieren gelten wieder die bisherigen gemeinsamen Einstellungen.";
 "长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Gedrückt halten und nach oben oder unten streichen, um das Tempo zu ändern. Loslassen stellt das ursprüngliche Tempo wieder her.";
+"暂无已设置动作的分区手势" = "Für Gesten mit mehreren Bereichen sind keine Aktionen festgelegt.";
