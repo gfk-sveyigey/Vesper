@@ -482,7 +482,12 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('let current = option(selection)', picker)
         self.assertIn('.foregroundStyle(color)', picker)
         self.assertIn('.accessibilityValue(current)', picker)
-        self.assertIn('Picker(title, selection: $selection)', picker)
+        self.assertNotIn('Picker(', picker)
+        self.assertIn('Menu {', picker)
+        self.assertIn('let selected = selection == value', picker)
+        self.assertIn('selection = value', picker)
+        self.assertIn('Image(systemName: "checkmark")', picker)
+        self.assertIn('.accessibilityAddTraits(selected ? .isSelected : [])', picker)
         self.assertIn('Section { choices(values) }', picker)
         self.assertIn('GestureSummary(entry: entry)', settings)
         for profile in ['shared', 'landscape', 'portrait']:

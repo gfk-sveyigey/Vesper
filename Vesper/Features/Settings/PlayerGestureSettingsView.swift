@@ -149,17 +149,13 @@ private struct GesturePicker<Value: Hashable>: View {
                 .accessibilityHidden(true)
             Spacer(minLength: 4)
             Menu {
-                Picker(title, selection: $selection) {
-                    if groups.count == 1, let values = groups.first {
-                        choices(values)
-                    } else {
-                        ForEach(groups, id: \.self) { values in
-                            Section { choices(values) }
-                        }
+                if groups.count == 1, let values = groups.first {
+                    choices(values)
+                } else {
+                    ForEach(groups, id: \.self) { values in
+                        Section { choices(values) }
                     }
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             } label: {
                 HStack(spacing: 5) {
                     current
@@ -169,6 +165,7 @@ private struct GesturePicker<Value: Hashable>: View {
                 .frame(minHeight: 24)
                 .contentShape(Rectangle())
             }
+            .menuOrder(.fixed)
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
             .tint(color)
@@ -181,7 +178,19 @@ private struct GesturePicker<Value: Hashable>: View {
     }
 
     private func choices(_ values: [Value]) -> some View {
-        ForEach(values, id: \.self) { value in option(value).tag(value) }
+        ForEach(values, id: \.self) { value in
+            let selected = selection == value
+            Button {
+                selection = value
+            } label: {
+                if selected {
+                    Label { option(value) } icon: { Image(systemName: "checkmark") }
+                } else {
+                    option(value)
+                }
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 }
 
