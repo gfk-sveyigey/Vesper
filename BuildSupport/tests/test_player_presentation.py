@@ -488,7 +488,11 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('PlayerGestureAction.choiceGroups(for: entry.kind)', settings)
         self.assertIn('selection: $holdRate, usesTint: true', settings)
         self.assertIn('entry.configuration.unified ? .medium : .large', editor)
-        self.assertIn('if !unified { withAnimation { detent = .large } }', editor)
+        self.assertIn('withAnimation { detent = unified ? .medium : .large }', editor)
+        summary = settings.split('private struct GestureSummary:', 1)[1].split('private func actions(', 1)[0]
+        self.assertNotIn('ViewThatFits', summary)
+        self.assertEqual(summary.count('actions(config.shared)'), 1)
+        self.assertLess(summary.index('Text(entry.pair?.title'), summary.index('if config.unified'))
         self.assertIn('layout.vertical ? "上：" : "左："', settings)
         self.assertIn('layout.vertical ? "下：" : "右："', settings)
         hold = surface.split('@objc private func hold(', 1)[1].split('@objc private func pan(', 1)[0]

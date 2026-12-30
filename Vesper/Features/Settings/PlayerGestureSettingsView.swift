@@ -143,7 +143,7 @@ private struct GestureEditor: View {
         NavigationStack { editor }
             .presentationDetents([.medium, .large], selection: $detent)
             .onChange(of: configuration.unified) { _, unified in
-                if !unified { withAnimation { detent = .large } }
+                withAnimation { detent = unified ? .medium : .large }
             }
     }
 
@@ -237,35 +237,20 @@ private struct GestureSummary: View {
 
     var body: some View {
         let config = entry.configuration
-        let title = Text(entry.pair?.title ?? entry.kind.title)
-        if config.unified && config.shared.count == 1 {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    title.fixedSize()
-                    Spacer(minLength: 12)
-                    actions(config.shared).foregroundStyle(.secondary).fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    title
-                    actions(config.shared).font(.subheadline).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(entry.pair?.title ?? entry.kind.title)
+            VStack(alignment: .leading, spacing: 2) {
+                if config.unified {
+                    actions(config.shared)
+                } else {
+                    Text("横屏").fontWeight(.semibold) + Text(verbatim: "  ") + actions(config.landscape)
+                    Text("竖屏").fontWeight(.semibold) + Text(verbatim: "  ") + actions(config.portrait)
                 }
             }
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                title
-                VStack(alignment: .leading, spacing: 2) {
-                    if config.unified {
-                        actions(config.shared)
-                    } else {
-                        Text("横屏").fontWeight(.semibold) + Text(verbatim: "  ") + actions(config.landscape)
-                        Text("竖屏").fontWeight(.semibold) + Text(verbatim: "  ") + actions(config.portrait)
-                    }
-                }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            }
-            .multilineTextAlignment(.leading)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
+        .multilineTextAlignment(.leading)
     }
 
     private func actions(_ layout: GestureLayout) -> Text {
