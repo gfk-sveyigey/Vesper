@@ -1246,9 +1246,7 @@
 "下一集" = "Episodio siguiente";
 "剧集切换" = "Cambiar de episodio";
 "长按倍速" = "Mantener pulsado para cambiar la velocidad";
-"此手势已被长按倍速占用" = "Este gesto está reservado para cambiar la velocidad al mantener pulsado.";
 "长按默认倍速" = "Velocidad al mantener pulsado";
-"长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Mantén pulsado el vídeo y desliza hacia arriba para acelerar o hacia abajo para ir más despacio. Suelta para volver a la velocidad original.";
 "睡眠定时器" = "Temporizador de apagado";
 "剩余 %@" = "Tiempo restante: %@";
 "取消定时" = "Cancelar temporizador";
@@ -1273,3 +1271,23 @@
 "单个循环" = "Repetir uno";
 "列表循环" = "Repetir todos";
 "随机播放" = "Reproducción aleatoria";
+
+"长按静音" = "Mantener para silenciar";
+"长按暂停" = "Mantener para pausar";
+"横竖屏使用相同设置" = "Usar los mismos ajustes en ambas orientaciones";
+"统一设置" = "Ajustes comunes";
+"划分方向" = "División";
+"左右划分" = "Izquierda y derecha";
+"上下划分" = "Arriba y abajo";
+"上方区域" = "Zona superior";
+"下方区域" = "Zona inferior";
+"上方区域边界" = "Límite de la zona superior";
+"下方区域边界" = "Límite de la zona inferior";
+"左：" = "Izquierda: ";
+"中：" = "Centro: ";
+"右：" = "Derecha: ";
+"上：" = "Arriba: ";
+"下：" = "Abajo: ";
+"重新开启后将使用原来的统一设置。" = "Al volver a activar esta opción, se usarán los ajustes comunes anteriores.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Mantén pulsado y desliza hacia arriba para acelerar o hacia abajo para ralentizar. Suelta para volver a la velocidad original.";
+"暂无已设置动作的分区手势" = "No hay acciones asignadas a gestos con varias zonas.";

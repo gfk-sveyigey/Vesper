@@ -87,7 +87,6 @@ private struct PlayerVolumeGlyph: View {
 
 struct PlayerScreen: View {
     @AppStorage("miniPlayer.enabled") private var miniPlayerEnabled = true
-    @AppStorage(PlayerGesturePreferences.holdEnabledKey) private var holdEnabled = true
     @AppStorage(PlayerGesturePreferences.holdRateKey) private var holdRate = 2.0
     @State private var holdAnchorY: CGFloat = 0
     @ObservedObject var session: PlaybackSession
@@ -131,7 +130,6 @@ struct PlayerScreen: View {
     @State private var resumeAfterScrub = false
     @State private var loadingIndicatorVisible = false
     @State private var panel: PlayerPanel?
-    @State private var pendingPanel: PlayerPanel?
     private enum FileImport {
         case danmaku(PlayerDanmaku)
         case subtitle(MediaID)
@@ -146,14 +144,11 @@ struct PlayerScreen: View {
             }
         }
     }
-    @State private var pendingImport: FileImport?
     @State private var activeImport: FileImport?
     @State private var showingFileImporter = false
     @State private var gestureAction = PlayerGestureAction.none
     @State private var gestureStart: Double = 0
     @State private var regionsVisible = false
-    @State private var activeRegionCount = 3
-    @State private var regionRevision = 0
     @State private var originalBrightness: CGFloat?
     @State private var brightnessScreen: UIScreen?
     @State private var hudText = ""
@@ -264,10 +259,10 @@ struct PlayerScreen: View {
             .onChange(of: session.isLoading) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.isSeeking) { _, _ in autoHideRevision += 1 }
             .onChange(of: session.errorMessage) { _, message in
-                if message != nil { setPlaybackLock(false); revealControls() }
+                if message != nil { regionsVisible = false; session.endHold(resume: false); setPlaybackLock(false); revealControls() }
             }
             .onChange(of: session.isPictureInPictureActive) { _, active in
-                if active { setPlaybackLock(false) }
+                if active { regionsVisible = false; setPlaybackLock(false) }
             }
             .onChange(of: session.playbackNotice) { _, message in if message != nil { showingNotice = true; revealControls() } }
             .onChange(of: session.playbackTransitionNotice) { _, notice in
@@ -292,15 +287,21 @@ struct PlayerScreen: View {
             scrubTime = session.currentTime
             setControlsVisible(voiceOver || session.errorMessage != nil)
         }
+        // Switching between hold speed and playback lock must not briefly unlock rotation.
+        .onChange(of: playbackLocked || session.temporaryRate != nil) { _, locked in
+            PlayerOrientationPolicy.setPlaybackLocked(locked, scene: session.videoView?.window?.windowScene)
+        }
         .onDisappear {
             setPlaybackLock(false)
-            session.setTemporaryRate(nil)
+            session.endHold()
+            PlayerOrientationPolicy.setPlaybackLocked(false, scene: session.videoView?.window?.windowScene)
             airPlayAvailability.stop()
             finishScrubbing(commit: false)
             clearScrubPreview()
             if let originalBrightness { brightnessScreen?.brightness = originalBrightness }
         }
         .onChange(of: session.currentItem?.id) { _, _ in
+            regionsVisible = false
             resetScrubbing()
             scrubTime = 0
             showsSystemVolume = false
@@ -383,12 +384,15 @@ struct PlayerScreen: View {
                     }
                     .allowsHitTesting(false)
                 }
-                if (session.temporaryRate != nil || !hudText.isEmpty) && scrubSource != .timeline {
+                if (session.temporaryRate != nil || session.holdEffect != nil || !hudText.isEmpty) && scrubSource != .timeline {
                     VStack {
                         HStack(spacing: 8) {
                             if let rate = session.temporaryRate {
                                 Image(systemName: "speedometer")
                                 Text(verbatim: String(format: "%g×", Double(rate))).fontWeight(.semibold)
+                            } else if let effect = session.holdEffect {
+                                Image(systemName: effect == .mute ? "speaker.slash.fill" : "pause.fill")
+                                Text(effect == .mute ? "静音" : "暂停").fontWeight(.semibold)
                             } else {
                                 Image(systemName: hudSymbol)
                                 Text(verbatim: hudText).fontWeight(.semibold).lineLimit(2)
@@ -413,7 +417,10 @@ struct PlayerScreen: View {
                     unlockButton.padding(.trailing, safeInsets.trailing + 20)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                if regionsVisible && !isScrubbing { regionOverlay.ignoresSafeArea() }
+                if regionsVisible && !isScrubbing {
+                    PlayerRegionGuide(size: geometry.size, insets: safeInsets, glass: controlGlass) { regionsVisible = false }
+                        .zIndex(11)
+                }
                 if let message = session.errorMessage, !isScrubbing { errorContent(message) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -858,8 +865,7 @@ struct PlayerScreen: View {
             },
             menuAction(VesperLocalization.string("导入本地弹幕文件"), symbol: "doc.badge.plus",
                        enabled: !session.danmaku.isImporting) {
-                pendingImport = .danmaku(session.danmaku)
-                if !menuPresented { performMenuNavigation() }
+                requestFileImport(.danmaku(session.danmaku))
             }
         ]
     }
@@ -927,8 +933,7 @@ struct PlayerScreen: View {
         }
         if let itemID = session.currentItem?.id {
             actions.append(menuAction(VesperLocalization.string("导入本地字幕"), enabled: session.canControl && !session.importingSubtitle) {
-                pendingImport = .subtitle(itemID)
-                if !menuPresented { performMenuNavigation() }
+                requestFileImport(.subtitle(itemID))
             })
         }
         actions.append(menuAction(VesperLocalization.string("搜索字幕"), enabled: session.canControl) {
@@ -1045,21 +1050,23 @@ struct PlayerScreen: View {
     }
 
     private func requestPanel(_ selected: PlayerPanel) {
-        // Present these sheets alongside the menu dismissal.
-        if selected == .subtitles || selected == .subtitleSearch || selected == .customSleepTimer {
-            pendingPanel = nil
-            panel = selected
-            return
-        }
+        // Start presentation in the action callback, alongside menu dismissal.
+        guard panel == nil, !showingFileImporter else { return }
         if selected == .details && !session.canShowMediaDetails { return }
         if selected == .queue {
             PlayerQueueDiagnostic.write("open.request source=\(session.queueSource?.kind.rawValue ?? "none") count=\(session.queue.count)")
         }
-        pendingPanel = selected
-        if !menuPresented { performMenuNavigation() }
+        panel = selected
+    }
+
+    private func requestFileImport(_ target: FileImport) {
+        guard panel == nil, !showingFileImporter else { return }
+        activeImport = target
+        showingFileImporter = true
     }
 
     private func requestRotation(_ landscape: Bool) {
+        guard !playbackLocked, session.temporaryRate == nil else { return }
         guard let scene = session.videoView?.window?.windowScene else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscape : .portrait)) { error in
             Task { @MainActor in rotationError = error.localizedDescription; showingNotice = true; revealControls() }
@@ -1070,24 +1077,6 @@ struct PlayerScreen: View {
         menuPresented = presented
         if !controlsVisible { revealControls() }
         else { autoHideRevision += 1 }
-        if !presented { performMenuNavigation() }
-    }
-
-    private func performMenuNavigation() {
-        // Panels and imports wait for menu dismissal; rotation does not.
-        Task { @MainActor in
-            await Task.yield()
-            guard !menuPresented else { return }
-            if let selected = pendingPanel {
-                pendingPanel = nil
-                panel = selected
-            }
-            if let pendingImport {
-                self.pendingImport = nil
-                activeImport = pendingImport
-                showingFileImporter = true
-            }
-        }
     }
 
     private func menuAction(_ title: String, symbol: String? = nil, selected: Bool = false,
@@ -1281,21 +1270,23 @@ struct PlayerScreen: View {
         !miniPlayerEnabled && scenePhase == .active && session.isPictureInPictureActive
     }
 
-    private func handleHold(_ region: PlayerGestureRegion, _ fingers: Int, _ y: CGFloat,
+    private func handleHold(_ action: PlayerGestureAction, _ fingers: Int, _ y: CGFloat,
                             _ phase: UIGestureRecognizer.State) {
         switch phase {
         case .began:
             guard !suppressesInlineControls, !regionsVisible, !controlsVisible, !menuPresented,
                   panel == nil, !isScrubbing, scenePhase == .active else { return }
-            guard fingers == 1 && holdEnabled else {
-                performGestureAction(PlayerGesturePreferences.action(.longPress, region, fingers))
-                return
+            guard !playbackLocked || action == .playbackLock else { return }
+            switch action {
+            case .holdSpeed:
+                holdAnchorY = y
+                session.setTemporaryRate(Float(holdRate))
+            case .holdMute: session.beginHold(.mute)
+            case .holdPause: session.beginHold(.pause)
+            default: performGestureAction(action)
             }
-            guard !playbackLocked else { return }
-            holdAnchorY = y
-            session.setTemporaryRate(Float(holdRate))
         case .changed:
-            guard fingers == 1, let rate = session.temporaryRate else { return }
+            guard action == .holdSpeed, let rate = session.temporaryRate else { return }
             // Consume whole steps only. At a limit, reverse without retracing excess travel.
             let step: CGFloat = 28
             let steps = Int((holdAnchorY - y) / step)
@@ -1308,15 +1299,14 @@ struct PlayerScreen: View {
                 holdAnchorY = y
             }
         case .ended, .cancelled, .failed:
-            if fingers == 1 { session.setTemporaryRate(nil) }
+            session.endHold()
         default: break
         }
     }
 
-    private func handleTap(_ region: PlayerGestureRegion, _ fingers: Int, _ double: Bool) {
+    private func handleTap(_ action: PlayerGestureAction, _ fingers: Int, _ double: Bool) {
         guard !suppressesInlineControls, !menuPresented, panel == nil else { return }
-        if regionsVisible { regionsVisible = false; return }
-        let action = PlayerGesturePreferences.action(double ? .doubleTap : .tap, region, fingers)
+        guard !regionsVisible else { return }
         if action == .playbackLock {
             performGestureAction(action)
             return
@@ -1330,7 +1320,6 @@ struct PlayerScreen: View {
             if !double && fingers == 1 { setControlsVisible(false) }
             return
         }
-        activeRegionCount = PlayerGesturePreferences.count(for: double ? .doubleTap : .tap, fingers: fingers)
         performGestureAction(action)
     }
 
@@ -1352,7 +1341,7 @@ struct PlayerScreen: View {
         if locked {
             guard !suppressesInlineControls, !isScrubbing, session.errorMessage == nil,
                   !session.isPictureInPictureActive, panel == nil else { return }
-            session.setTemporaryRate(nil)
+            session.endHold()
             gestureAction = .none
             volumeExpanded = false
             showsSystemVolume = false
@@ -1361,7 +1350,6 @@ struct PlayerScreen: View {
         }
         playbackLocked = locked
         unlockVisible = locked
-        PlayerOrientationPolicy.setPlaybackLocked(locked, scene: session.videoView?.window?.windowScene)
     }
 
     private func gestureActionLabel(_ action: PlayerGestureAction) -> String {
@@ -1398,7 +1386,7 @@ struct PlayerScreen: View {
         guard !playbackLocked || action == .playbackLock else { return }
         if action == .previousEpisode && !session.hasPrevious { return }
         if action == .nextEpisode && !session.hasNext { return }
-        if action != .none && action != .controls && action != .playbackLock && ![.backward, .forward, .brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .speedUp, .speedDown].contains(action) {
+        if action != .showRegions && action != .none && action != .controls && action != .playbackLock && ![.backward, .forward, .brightnessUp, .brightnessDown, .volumeUp, .volumeDown, .speedUp, .speedDown].contains(action) {
             switch action {
             case .playback, .play, .pause:
                 let pauses = action == .pause || (action == .playback && session.isPlaying)
@@ -1411,7 +1399,7 @@ struct PlayerScreen: View {
             }
         }
         switch action {
-        case .none: break
+        case .none, .holdSpeed, .holdMute, .holdPause: break
         case .playbackLock:
             setPlaybackLock(!playbackLocked)
             if !playbackLocked { revealControls() }
@@ -1433,7 +1421,7 @@ struct PlayerScreen: View {
             session.unmute(); volume.set(volume.value + (action == .volumeUp ? 0.1 : -0.1))
             showHUD(String(format: VesperLocalization.string("音量 %d%%"), Int(volume.value * 100)), symbol: "speaker.wave.2.fill")
         case .mute: toggleAudioMute()
-        case .showRegions: regionsVisible = true; regionRevision += 1
+        case .showRegions: regionsVisible = true
         case .previousEpisode: session.previous()
         case .nextEpisode: session.next()
         case .playlist: requestPanel(.queue)
@@ -1461,7 +1449,7 @@ struct PlayerScreen: View {
         }
     }
 
-    private func handlePan(_ region: PlayerGestureRegion, _ fingers: Int, _ kind: PlayerGestureKind,
+    private func handlePan(_ action: PlayerGestureAction, _ fingers: Int, _ kind: PlayerGestureKind,
                            _ delta: CGFloat, _ phase: UIGestureRecognizer.State) {
         if phase == .began {
             isMoreControlsSwipe = controlsVisible && !alwaysShowsMoreControls && !regionsVisible
@@ -1472,8 +1460,7 @@ struct PlayerScreen: View {
                 return
             }
             guard !regionsVisible, !controlsVisible, !menuPresented, panel == nil else { gestureAction = .none; return }
-            activeRegionCount = PlayerGesturePreferences.count(for: kind, fingers: fingers)
-            gestureAction = PlayerGesturePreferences.action(kind, region, fingers)
+            gestureAction = action
             if playbackLocked && gestureAction != .playbackLock { gestureAction = .none; return }
             gestureStart = 0
             switch gestureAction {
@@ -1523,50 +1510,6 @@ struct PlayerScreen: View {
         }
     }
 
-    private var activeRegionLayouts: [Int] {
-        let counts = (1...2).flatMap { fingers in
-            PlayerGestureKind.allCases.compactMap { kind -> Int? in
-                guard !kind.needsTwoFingers || fingers == 2 else { return nil }
-                if holdEnabled && fingers == 1 && kind == .longPress { return nil }
-                let count = PlayerGesturePreferences.count(for: kind, fingers: fingers)
-                let active = PlayerGesturePreferences.regions(for: count).contains {
-                    PlayerGesturePreferences.action(kind, $0, fingers) != .none
-                }
-                return active ? count : nil
-            }
-        }
-        return Array(Set(counts)).sorted()
-    }
-
-    private var regionOverlay: some View {
-        GeometryReader { geometry in
-            let layouts = activeRegionLayouts
-            let gaps = CGFloat(max(0, layouts.count - 1)) * 8
-            let rowHeight = max(0, (geometry.size.height - gaps) / CGFloat(max(1, layouts.count)))
-            VStack(spacing: 8) {
-                ForEach(layouts, id: \.self) { count in
-                    let edges = [CGFloat(0)] + PlayerGesturePreferences.boundaries(for: count) + [CGFloat(1)]
-                    let availableWidth = max(0, geometry.size.width - CGFloat(count - 1) * 2)
-                    HStack(spacing: 2) {
-                        ForEach(Array(PlayerGesturePreferences.regions(for: count).enumerated()), id: \.element.id) { index, region in
-                            let cellWidth = availableWidth * (edges[index + 1] - edges[index])
-                            let title: LocalizedStringKey = count == 1 ? "全部区域" : region.title
-                            Text(title)
-                                .font(.headline)
-                                .frame(width: cellWidth, height: rowHeight)
-                                .background(.blue.opacity(0.18))
-                        }
-                    }
-                }
-            }
-        }
-        .allowsHitTesting(false)
-        .task(id: regionRevision) {
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            if !Task.isCancelled { regionsVisible = false }
-        }
-    }
-
     private func showHUD(_ text: String, symbol: String, detail: String = "", duration: Double = 1) {
         hudText = text; hudSymbol = symbol; hudDetail = detail; hudDuration = duration; hudRevision += 1
     }
@@ -1612,6 +1555,172 @@ struct PlayerScreen: View {
     private func timeLabel(_ seconds: TimeInterval) -> String {
         let value = Int(max(0, seconds.isFinite ? seconds : 0))
         return String(format: "%d:%02d", value / 60, value % 60)
+    }
+}
+
+private struct PlayerRegionGuide: View {
+    let size: CGSize
+    let insets: EdgeInsets
+    let glass: Glass
+    let close: () -> Void
+    @State private var guide: GestureRegionGuide?
+    @State private var vertical = false
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.74).contentShape(Rectangle())
+            if let guide {
+                let bands = guide.bands.filter { $0.shape.vertical == vertical }
+                let both = bands.count < guide.bands.count
+                // Keep a short top hit region readable by moving controls off the Y axis.
+                let side = vertical && bands.contains { $0.edges[1] * size.height < insets.top + 112 }
+                if bands.isEmpty {
+                    Text("暂无已设置动作的分区手势")
+                        .multilineTextAlignment(.center).padding()
+                } else {
+                    grid(bands, side: side)
+                }
+                toolbar(both: both, side: side)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { close() }
+        .onChange(of: size.width > size.height, initial: true) { _, _ in
+            let updated = GestureRegionGuide(size: size)
+            if !updated.bands.contains(where: { $0.shape.vertical == vertical }) {
+                vertical = updated.bands.first?.shape.vertical ?? false
+            }
+            guide = updated
+        }
+    }
+
+    private func toolbar(both: Bool, side: Bool) -> some View {
+        let stack = side ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return stack {
+            if both && !side {
+                Spacer(minLength: 0)
+                Picker("划分方向", selection: $vertical) {
+                    Text("左右划分").tag(false)
+                    Text("上下划分").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+                .glassEffect(glass, in: Capsule())
+            }
+            if !side { Spacer(minLength: 0) }
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("关闭")
+            .glassEffect(glass.interactive(), in: Circle())
+            if both && side {
+                Button { vertical = false } label: {
+                    Image(systemName: "rectangle.split.2x1").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("左右划分")
+                .glassEffect(glass.interactive(), in: Circle())
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10).padding(.top, 6).padding(insets)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+    }
+
+    private func grid(_ bands: [GestureRegionGuide.Band], side: Bool) -> some View {
+        let stack = vertical ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return stack {
+            ForEach(bands, id: \.shape) { band in
+                strip(band, side: side)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(band.shape.count == 2 ? "双区域" : "三区域")
+                    .overlay(alignment: .topLeading) {
+                        if band.shape.count == 3 && bands.count == 2 {
+                            if vertical { Color.white.opacity(0.45).frame(width: 1) }
+                            else { Color.white.opacity(0.45).frame(height: 1) }
+                        }
+                    }
+            }
+        }
+        // Pad only perpendicular to the gesture axis: the boundaries stay in screen coordinates.
+        .padding(.top, vertical ? 0 : insets.top + 56)
+        .padding(.bottom, vertical ? 0 : insets.bottom)
+        .padding(.leading, vertical ? insets.leading : 0)
+        .padding(.trailing, vertical ? insets.trailing + (side ? 60 : 0) : 0)
+    }
+
+    private func strip(_ band: GestureRegionGuide.Band, side: Bool) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            let topInset = vertical ? insets.top + (side ? 0 : 56) : 0
+            let showTitle = (vertical ? height * band.edges[1] : height) - topInset >= 90
+            ZStack(alignment: .topLeading) {
+                if showTitle {
+                    Text(band.shape.count == 2 ? "双区域" : "三区域")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.black.opacity(0.7), in: Capsule())
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, topInset + 3)
+                        .accessibilityHidden(true)
+                        .zIndex(1)
+                }
+                ForEach(band.rows.indices, id: \.self) { index in
+                    let start = band.edges[index]
+                    let fraction = band.edges[index + 1] - start
+                    let first = index == 0
+                    let last = index == band.shape.count - 1
+                    cell(band.rows[index])
+                        .padding(.leading, !vertical && first ? insets.leading : 0)
+                        .padding(.trailing, !vertical && last ? insets.trailing : 0)
+                        .padding(.top, !vertical || first ? topInset + (showTitle ? 28 : 0) : 0)
+                        .padding(.bottom, vertical && last ? insets.bottom : 0)
+                        .frame(width: vertical ? width : width * fraction, height: vertical ? height * fraction : height)
+                        .offset(x: vertical ? 0 : width * start, y: vertical ? height * start : 0)
+                }
+                Path { path in
+                    for edge in band.edges.dropFirst().dropLast() {
+                        path.move(to: CGPoint(x: vertical ? 0 : width * edge, y: vertical ? height * edge : 0))
+                        path.addLine(to: CGPoint(x: vertical ? width : width * edge, y: vertical ? height * edge : height))
+                    }
+                }
+                .stroke(.white.opacity(0.8), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func cell(_ rows: [GestureRegionGuide.Row]) -> some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    VStack(spacing: 3) {
+                        HStack(spacing: 4) {
+                            HStack(spacing: -3) {
+                                ForEach(0..<row.fingers, id: \.self) { _ in
+                                    Image(systemName: "hand.point.up.fill")
+                                }
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(row.fingers == 1 ? "单指" : "双指")
+                            Text(row.gesture)
+                        }
+                        .font(.caption).foregroundStyle(.white.opacity(0.8))
+                        Text(row.action).font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(5)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 

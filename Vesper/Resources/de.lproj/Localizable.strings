@@ -1246,9 +1246,7 @@
 "下一集" = "Nächste Folge";
 "剧集切换" = "Folge wechseln";
 "长按倍速" = "Tempo durch Gedrückthalten ändern";
-"此手势已被长按倍速占用" = "Diese Geste ist für die Tempoänderung durch Gedrückthalten reserviert.";
 "长按默认倍速" = "Starttempo beim Gedrückthalten";
-"长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Halte das Video gedrückt. Streiche nach oben, um es schneller abzuspielen, oder nach unten, um es langsamer abzuspielen. Lass los, um zum ursprünglichen Tempo zurückzukehren.";
 "睡眠定时器" = "Schlaftimer";
 "剩余 %@" = "Noch %@";
 "取消定时" = "Timer abbrechen";
@@ -1273,3 +1271,23 @@
 "单个循环" = "Einzeln wiederholen";
 "列表循环" = "Alle wiederholen";
 "随机播放" = "Zufallswiedergabe";
+
+"长按静音" = "Halten zum Stummschalten";
+"长按暂停" = "Halten zum Pausieren";
+"横竖屏使用相同设置" = "Gleiche Einstellungen für Hoch- und Querformat";
+"统一设置" = "Gemeinsame Einstellungen";
+"划分方向" = "Aufteilung";
+"左右划分" = "Links und rechts";
+"上下划分" = "Oben und unten";
+"上方区域" = "Oberer Bereich";
+"下方区域" = "Unterer Bereich";
+"上方区域边界" = "Grenze des oberen Bereichs";
+"下方区域边界" = "Grenze des unteren Bereichs";
+"左：" = "Links: ";
+"中：" = "Mitte: ";
+"右：" = "Rechts: ";
+"上：" = "Oben: ";
+"下：" = "Unten: ";
+"重新开启后将使用原来的统一设置。" = "Beim erneuten Aktivieren gelten wieder die bisherigen gemeinsamen Einstellungen.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Gedrückt halten und nach oben oder unten streichen, um das Tempo zu ändern. Loslassen stellt das ursprüngliche Tempo wieder her.";
+"暂无已设置动作的分区手势" = "Für Gesten mit mehreren Bereichen sind keine Aktionen festgelegt.";

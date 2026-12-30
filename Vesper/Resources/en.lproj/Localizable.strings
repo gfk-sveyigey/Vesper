@@ -1246,9 +1246,7 @@
 "下一集" = "Next Episode";
 "剧集切换" = "Switch Episodes";
 "长按倍速" = "Hold to Change Speed";
-"此手势已被长按倍速占用" = "This gesture is used by Hold to Change Speed.";
 "长按默认倍速" = "Default Hold Speed";
-"长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Touch and hold the video to change speed. Slide up to speed up or down to slow down. Release to return to the original speed.";
 "睡眠定时器" = "Sleep Timer";
 "剩余 %@" = "%@ remaining";
 "取消定时" = "Cancel Timer";
@@ -1273,3 +1271,23 @@
 "单个循环" = "Repeat One";
 "列表循环" = "Repeat All";
 "随机播放" = "Shuffle";
+
+"长按静音" = "Hold to Mute";
+"长按暂停" = "Hold to Pause";
+"横竖屏使用相同设置" = "Use the same settings in both orientations";
+"统一设置" = "Shared Settings";
+"划分方向" = "Split Direction";
+"左右划分" = "Left and Right";
+"上下划分" = "Top and Bottom";
+"上方区域" = "Top Region";
+"下方区域" = "Bottom Region";
+"上方区域边界" = "Top region boundary";
+"下方区域边界" = "Bottom region boundary";
+"左：" = "Left: ";
+"中：" = "Center: ";
+"右：" = "Right: ";
+"上：" = "Top: ";
+"下：" = "Bottom: ";
+"重新开启后将使用原来的统一设置。" = "Turning this back on restores your previous shared settings.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Hold and slide up to speed up or down to slow down. Release to restore the original speed.";
+"暂无已设置动作的分区手势" = "No actions are assigned to multi-region gestures.";

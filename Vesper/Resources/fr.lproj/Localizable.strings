@@ -1246,9 +1246,7 @@
 "下一集" = "Épisode suivant";
 "剧集切换" = "Changer d’épisode";
 "长按倍速" = "Appui long pour changer la vitesse";
-"此手势已被长按倍速占用" = "Ce geste est réservé à l’appui long pour changer la vitesse.";
 "长按默认倍速" = "Vitesse par défaut de l’appui long";
-"长按画面可临时变速。上滑加速，下滑减速，松手恢复原速。" = "Maintenez le doigt sur la vidéo et glissez vers le haut pour accélérer ou vers le bas pour ralentir. Relâchez pour revenir à la vitesse initiale.";
 "睡眠定时器" = "Minuteur de veille";
 "剩余 %@" = "Temps restant : %@";
 "取消定时" = "Annuler le minuteur";
@@ -1273,3 +1271,23 @@
 "单个循环" = "Répéter la vidéo";
 "列表循环" = "Tout répéter";
 "随机播放" = "Lecture aléatoire";
+
+"长按静音" = "Maintenir pour couper le son";
+"长按暂停" = "Maintenir pour mettre en pause";
+"横竖屏使用相同设置" = "Mêmes réglages en portrait et en paysage";
+"统一设置" = "Réglages communs";
+"划分方向" = "Répartition";
+"左右划分" = "Gauche et droite";
+"上下划分" = "Haut et bas";
+"上方区域" = "Zone du haut";
+"下方区域" = "Zone du bas";
+"上方区域边界" = "Limite de la zone du haut";
+"下方区域边界" = "Limite de la zone du bas";
+"左：" = "Gauche : ";
+"中：" = "Centre : ";
+"右：" = "Droite : ";
+"上：" = "Haut : ";
+"下：" = "Bas : ";
+"重新开启后将使用原来的统一设置。" = "Réactiver cette option rétablit vos réglages communs précédents.";
+"长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Maintenez et glissez vers le haut pour accélérer ou vers le bas pour ralentir. Relâchez pour retrouver la vitesse initiale.";
+"暂无已设置动作的分区手势" = "Aucune action n’est associée aux gestes à plusieurs zones.";
