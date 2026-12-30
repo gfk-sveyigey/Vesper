@@ -452,7 +452,7 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn("case .ended, .cancelled, .failed:", hold)
         self.assertIn("session.endHold()", hold)
         self.assertNotIn("session.setPlaybackRate(", hold)
-        self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('SettingsPicker("长按默认倍速"'))
+        self.assertLess(settings.index('settingsEntry("组合手势设置"'), settings.index('GesturePicker("长按默认倍速"'))
         self.assertNotIn('Toggle("长按倍速"', settings)
         self.assertIn("min(driver.maximumPlaybackRate, max(0.5, rate))", session)
         self.assertIn("appIsInBackground = true\n            endHold()", session)
@@ -476,7 +476,14 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('.sheet(item: $selected, onDismiss: { revision += 1 })', settings)
         editor = settings.split('private struct GestureEditor:', 1)[1].split('private enum GestureSettingsSheet', 1)[0]
         self.assertNotIn('.confirmationAction', editor)
-        self.assertEqual(editor.count('usesTint: true'), 4)
+        self.assertEqual(editor.count('GesturePicker('), 4)
+        picker = settings.split('private struct GesturePicker<', 1)[1].split('private struct GestureEditor:', 1)[0]
+        self.assertIn('let color = VesperTheme.accent(accent)', picker)
+        self.assertIn('let current = option(selection)', picker)
+        self.assertIn('.foregroundStyle(color)', picker)
+        self.assertIn('.accessibilityValue(current)', picker)
+        self.assertIn('Picker(title, selection: $selection)', picker)
+        self.assertIn('Section { choices(values) }', picker)
         self.assertIn('GestureSummary(entry: entry)', settings)
         for profile in ['shared', 'landscape', 'portrait']:
             self.assertIn('actions(config.' + profile + ')', settings)
@@ -484,9 +491,9 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('Toggle("横竖屏使用相同设置"', settings)
         for profile in ['shared', 'portrait', 'landscape']:
             self.assertIn('layout: $configuration.' + profile, settings)
-        self.assertIn('if count > 1 {\n                SettingsPicker("划分方向"', settings)
+        self.assertIn('if count > 1 {\n                GesturePicker("划分方向"', settings)
         self.assertIn('PlayerGestureAction.choiceGroups(for: entry.kind)', settings)
-        self.assertIn('selection: $holdRate, usesTint: true', settings)
+        self.assertIn('selection: $holdRate, groups: [PlayerGesturePreferences.holdRates]', settings)
         self.assertIn('entry.configuration.unified ? .medium : .large', editor)
         self.assertIn('withAnimation { detent = unified ? .medium : .large }', editor)
         summary = settings.split('private struct GestureSummary:', 1)[1].split('private func actions(', 1)[0]

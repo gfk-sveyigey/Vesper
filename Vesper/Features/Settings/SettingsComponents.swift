@@ -154,9 +154,7 @@ struct SettingsPicker<Selection: Hashable, Options: View, Label: View>: View {
     let selection: Binding<Selection>
     private let options: Options
     private let label: Label
-    private let usesTint: Bool
-    init(selection: Binding<Selection>, usesTint: Bool = false, @ViewBuilder content: () -> Options, @ViewBuilder label: () -> Label) {
-        self.usesTint = usesTint
+    init(selection: Binding<Selection>, @ViewBuilder content: () -> Options, @ViewBuilder label: () -> Label) {
         self.selection = selection; self.options = content(); self.label = label()
     }
     var body: some View {
@@ -165,23 +163,19 @@ struct SettingsPicker<Selection: Hashable, Options: View, Label: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
             Spacer(minLength: 4)
-            let picker = Picker(selection: selection) { options } label: { label }
+            Picker(selection: selection) { options } label: { label }
                 .labelsHidden().pickerStyle(.menu)
+                .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
-            if usesTint {
-                picker.buttonStyle(.borderless).foregroundStyle(.tint)
-            } else {
-                picker.buttonStyle(.plain)
-            }
         }
         .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
     }
 }
 
 extension SettingsPicker where Label == Text {
-    init(_ title: LocalizedStringKey, selection: Binding<Selection>, usesTint: Bool = false, @ViewBuilder content: () -> Options) {
-        self.init(selection: selection, usesTint: usesTint, content: content, label: { Text(title) })
+    init(_ title: LocalizedStringKey, selection: Binding<Selection>, @ViewBuilder content: () -> Options) {
+        self.init(selection: selection, content: content, label: { Text(title) })
     }
 }
 

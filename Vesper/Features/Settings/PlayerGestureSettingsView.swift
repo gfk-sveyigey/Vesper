@@ -19,10 +19,8 @@ struct PlayerGestureSettingsView: View {
                 settingsEntry("组合手势设置", symbol: "arrow.up.arrow.down", destination: .pairs)
             }
             SettingsSection {
-                SettingsPicker("长按默认倍速", selection: $holdRate, usesTint: true) {
-                    ForEach(PlayerGesturePreferences.holdRates, id: \.self) { rate in
-                        Text(verbatim: String(format: "%g×", rate)).tag(rate)
-                    }
+                GesturePicker("长按默认倍速", selection: $holdRate, groups: [PlayerGesturePreferences.holdRates]) { rate in
+                    Text(verbatim: String(format: "%g×", rate))
                 }
             } footer: {
                 Text("长按倍速时，上滑加速，下滑减速，松手恢复原速。")
@@ -127,6 +125,66 @@ struct PlayerGestureSettingsView: View {
     }
 }
 
+/// Render the closed value explicitly so menu updates can't replace its foreground color.
+private struct GesturePicker<Value: Hashable>: View {
+    @AppStorage("appearance.accent") private var accent = "vesper"
+    private let title: LocalizedStringKey
+    @Binding private var selection: Value
+    private let groups: [[Value]]
+    private let option: (Value) -> Text
+
+    init(_ title: LocalizedStringKey, selection: Binding<Value>, groups: [[Value]], option: @escaping (Value) -> Text) {
+        self.title = title
+        _selection = selection
+        self.groups = groups
+        self.option = option
+    }
+
+    var body: some View {
+        let color = VesperTheme.accent(accent)
+        let current = option(selection)
+        HStack(spacing: 8) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+            Spacer(minLength: 4)
+            Menu {
+                Picker(title, selection: $selection) {
+                    if groups.count == 1, let values = groups.first {
+                        choices(values)
+                    } else {
+                        ForEach(groups, id: \.self) { values in
+                            Section { choices(values) }
+                        }
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 5) {
+                    current
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.medium))
+                }
+                .foregroundStyle(color)
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .tint(color)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(current)
+        }
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+    }
+
+    private func choices(_ values: [Value]) -> some View {
+        ForEach(values, id: \.self) { value in option(value).tag(value) }
+    }
+}
+
 private struct GestureEditor: View {
     let entry: GestureSettingsEntry
     @State private var configuration: GestureConfiguration
@@ -174,34 +232,28 @@ private struct GestureEditor: View {
     private func group(_ title: LocalizedStringKey, layout: Binding<GestureLayout>) -> some View {
         let count = layout.wrappedValue.count
         return SettingsSection(title) {
-            SettingsPicker("区域划分", selection: layout.count, usesTint: true) {
-                Text("单区域").tag(1); Text("双区域").tag(2); Text("三区域").tag(3)
+            GesturePicker("区域划分", selection: layout.count, groups: [[1, 2, 3]]) { value in
+                let name: LocalizedStringKey = value == 1 ? "单区域" : (value == 2 ? "双区域" : "三区域")
+                return Text(name)
             }
             if count > 1 {
-                SettingsPicker("划分方向", selection: layout.vertical, usesTint: true) {
-                    Text("左右划分").tag(false); Text("上下划分").tag(true)
+                GesturePicker("划分方向", selection: layout.vertical, groups: [[false, true]]) { vertical in
+                    let name: LocalizedStringKey = vertical ? "上下划分" : "左右划分"
+                    return Text(name)
                 }
             }
             ForEach(PlayerGesturePreferences.regions(for: count)) { region in
                 let label: LocalizedStringKey = count == 1 ? "全部区域" : region.title(vertical: layout.wrappedValue.vertical)
                 if entry.pair != nil {
-                    SettingsPicker(label, selection: Binding<PlayerGesturePairAction>(
+                    GesturePicker(label, selection: Binding<PlayerGesturePairAction>(
                         get: { layout.wrappedValue.pairs[region] ?? .none },
                         set: { layout.wrappedValue.pairs[region] = $0 }
-                    ), usesTint: true) {
-                        ForEach(PlayerGesturePairAction.allCases) { action in Text(action.title).tag(action) }
-                    }
+                    ), groups: [PlayerGesturePairAction.allCases]) { Text($0.title) }
                 } else {
-                    SettingsPicker(label, selection: Binding<PlayerGestureAction>(
+                    GesturePicker(label, selection: Binding<PlayerGestureAction>(
                         get: { layout.wrappedValue.actions[region] ?? .none },
                         set: { layout.wrappedValue.actions[region] = $0 }
-                    ), usesTint: true) {
-                        ForEach(PlayerGestureAction.choiceGroups(for: entry.kind), id: \.self) { choices in
-                            Section {
-                                ForEach(choices) { action in Text(action.title).tag(action) }
-                            }
-                        }
-                    }
+                    ), groups: PlayerGestureAction.choiceGroups(for: entry.kind)) { Text($0.title) }
                 }
             }
         }
