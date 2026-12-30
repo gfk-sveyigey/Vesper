@@ -1010,7 +1010,7 @@ struct PlayerScreen: View {
                             }
                         ])
                     }
-                    bottomAction(session.fillsScreen ? "完整显示" : "填满屏幕", symbol: "aspectratio") { session.toggleFill() }
+                    playbackOptionButton("画面比例", symbol: "aspectratio", menu: aspectModeMenu)
                     bottomAction("播放列表", symbol: "list.bullet") { requestPanel(.queue) }
                         .disabled(session.queue.isEmpty)
                 }
@@ -1030,6 +1030,27 @@ struct PlayerScreen: View {
     private func playbackOptionButton(_ title: String, symbol: String, menu: @escaping () -> UIMenu) -> some View {
         PlayerMenuButton(symbol: symbol, accessibilityTitle: VesperLocalization.string(title), makeMenu: menu, visibilityChanged: menuVisibilityChanged)
             .frame(width: 44, height: 44)
+    }
+
+    private func aspectModeMenu() -> UIMenu {
+        func group(_ modes: [VideoAspectMode]) -> UIMenu {
+            UIMenu(options: .displayInline, children: modes.map { mode in
+                let title: String = switch mode {
+                case .automatic: VesperLocalization.string("自动")
+                case .fill: VesperLocalization.string("填满屏幕")
+                case .stretch: VesperLocalization.string("拉伸全屏")
+                case .widescreen: "16:9"
+                case .standard: "4:3"
+                case .cinema: "21:9"
+                case .square: "1:1"
+                }
+                return UIAction(title: title, state: session.aspectMode == mode ? .on : .off) { _ in
+                    session.setAspectMode(mode)
+                }
+            })
+        }
+        return UIMenu(children: [group([.automatic, .fill, .stretch]),
+                                 group([.widescreen, .standard, .cinema, .square])])
     }
 
     private func moreSettingsMenu() -> UIMenu {
@@ -1169,18 +1190,21 @@ struct PlayerScreen: View {
 
     @ViewBuilder
     private func videoLayers(viewportSize: CGSize) -> some View {
+        let mode = session.inlineAspectMode
+        let size = mode.fixedSize ?? session.videoSize
         if let view = session.videoView {
-            PlayerVideoSurface(videoView: view, videoSize: session.videoSize,
-                               fillsScreen: session.fillsScreen, isActive: session.isPresented)
+            PlayerVideoSurface(videoView: view, videoSize: size,
+                               fillsScreen: mode.usesFullViewport, isActive: session.isPresented)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
         if let scrubImage {
-            let rect = VideoViewportLayout.contentRect(sourceSize: session.videoSize ?? scrubImage.size,
-                viewport: CGRect(origin: .zero, size: viewportSize), fillsScreen: session.fillsScreen)
+            let rect = VideoViewportLayout.contentRect(sourceSize: size ?? scrubImage.size,
+                viewport: CGRect(origin: .zero, size: viewportSize), fillsScreen: mode.usesFullViewport)
             Image(uiImage: scrubImage)
                 .resizable()
-                .aspectRatio(contentMode: session.fillsScreen ? .fill : .fit)
+                .aspectRatio(mode.stretches && rect.height > 0 ? rect.width / rect.height : nil,
+                             contentMode: mode == .fill ? .fill : .fit)
                 .frame(width: rect.width, height: rect.height)
                 .background(.black)
                 .clipped()
@@ -1366,7 +1390,6 @@ struct PlayerScreen: View {
         case .debugInfo: return "显隐调试信息"
         case .rotate: return "切换屏幕方向"
         case .fill: return "切换填充方式"
-        case .fillScreen: return "填满屏幕"
         case .fitScreen: return "完整显示"
         case .landscape: return "横屏"
         case .portrait: return "竖屏"
@@ -1382,7 +1405,7 @@ struct PlayerScreen: View {
         }
     }
 
-    private func performGestureAction(_ action: PlayerGestureAction) {
+    private func performGestureAction(_ action: PlayerGestureAction, paired: Bool = false) {
         guard !playbackLocked || action == .playbackLock else { return }
         if action == .previousEpisode && !session.hasPrevious { return }
         if action == .nextEpisode && !session.hasNext { return }
@@ -1392,6 +1415,8 @@ struct PlayerScreen: View {
                 let pauses = action == .pause || (action == .playback && session.isPlaying)
                 showHUD(VesperLocalization.string(pauses ? "暂停" : "播放"),
                         symbol: pauses ? "pause.fill" : "play.fill")
+            case .fill:
+                showHUD(VesperLocalization.string(paired || session.aspectMode != .fill ? "填满屏幕" : "完整显示"), symbol: "aspectratio")
             case .mute:
                 showHUD(VesperLocalization.string(audioIsMuted ? "取消静音" : "静音"), symbol: "checkmark")
             default:
@@ -1429,9 +1454,8 @@ struct PlayerScreen: View {
         case .details: requestPanel(.details)
         case .debugInfo: debugInfoVisible.toggle()
         case .rotate: requestRotation(!PlayerOrientationPolicy.isLandscape)
-        case .fill: session.toggleFill()
-        case .fillScreen: if !session.fillsScreen { session.toggleFill() }
-        case .fitScreen: if session.fillsScreen { session.toggleFill() }
+        case .fill: session.setAspectMode(paired || session.aspectMode != .fill ? .fill : .automatic)
+        case .fitScreen: session.setAspectMode(.automatic)
         case .landscape: requestRotation(true)
         case .portrait: requestRotation(false)
         case .pictureInPicture: session.startPictureInPicture()
@@ -1504,7 +1528,8 @@ struct PlayerScreen: View {
             if [.volumeUp, .volumeDown].contains(gestureAction) { volume.finishAdjustment(origin: "gesture") }
             if (gestureAction == .backward || gestureAction == .forward) && scrubSource == .surface { finishScrubbing(commit: phase == .ended) }
             else if phase == .ended && ![.brightnessUp, .brightnessDown, .volumeUp, .volumeDown].contains(gestureAction) {
-                performGestureAction(gestureAction)
+                let paired = PlayerGesturePair.containing(kind).map { PlayerGesturePreferences.pairEnabled($0, fingers) } ?? false
+                performGestureAction(gestureAction, paired: paired)
             }
             gestureAction = .none; autoHideRevision += 1
         }

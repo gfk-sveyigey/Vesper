@@ -731,7 +731,6 @@
 "调整弹幕显示，管理在线来源与内容过滤。" = "Configura comentarios, servicios y filtros.";
 "管理在线弹幕来源，播放时选择作品与剧集。" = "Gestiona los servicios y elige un título y episodio al reproducir.";
 "在播放界面搜索在线弹幕或导入本地 XML 文件。" = "Busca comentarios o importa un archivo XML desde el reproductor.";
-"对所有视频生效，画中画暂不显示弹幕。" = "Se aplica a todos los vídeos. No se muestran comentarios en imagen dentro de imagen.";
 "仅恢复显示与过滤偏好，保留弹幕、API 配置和当前视频的时间偏移。" = "Solo restablece la visualización y los filtros. Conserva comentarios, servicios y desfase.";
 "速度随视频倍速变化；字幕避让为底部预留空间。轨道满时自动减少显示，避免重叠。" = "La velocidad sigue a la reproducción. Se reserva espacio inferior para subtítulos y se ocultan comentarios que se solapen.";
 "关键词用换行、逗号或分号分隔，不区分大小写，按包含关系屏蔽。重复过滤会隐藏 10 秒内相同文字的弹幕，不删除原始数据。" = "Separa las palabras con saltos de línea, comas o punto y coma. Se ignoran mayúsculas. Se ocultan duplicados de 10 segundos sin modificar los datos.";
@@ -780,7 +779,6 @@
 "样式适用于 Vesper 绘制的文字字幕。系统渲染的字幕不支持自定义延迟。" = "El estilo se aplica a subtítulos de texto mostrados por Vesper. Los del sistema no admiten ajustes de retardo.";
 "每次打开 Emby 视频时按当前网络应用。此设置限制 Aether 支持的临时媒体缓存容量。Aether 原生远程 HLS 暂不支持此设置。" = "Se aplica al abrir un vídeo de Emby según la red actual. Este ajuste limita la caché temporal en los modos compatibles de Aether. No se aplica a HLS remoto nativo.";
 "Aether 播放分集达到设定百分比时，按当前版本的封装、编码、动态范围及分辨率选择下一集版本，预读开头约 8 MB，必要时读取尾部索引。预读缓存不设定时过期；播放下一集时复用，停止、切换视频或网络策略不允许时清理。原生远程 HLS 暂不支持。" = "Al llegar al porcentaje elegido, Aether selecciona una versión del siguiente episodio similar en contenedor, códec, rango dinámico y resolución. Lee unos 8 MB iniciales y, si hace falta, el índice final. Sin caducidad programada; se reutiliza o se borra al detener, cambiar vídeo o por la política de red. HLS remoto nativo no son compatibles.";
-"从进度条上方的多功能菜单搜索或导入弹幕。支持 Bilibili XML 的滚动、顶部和底部弹幕。正偏移表示延后显示。弹幕仅用于当前视频，切换视频后清空；画中画暂不显示弹幕。" = "Busca o importa comentarios desde el menú sobre la barra. Admite XML de Bilibili con comentarios móviles y fijos. Un desfase positivo retrasa. Solo para el vídeo actual; se borran al cambiar. No disponibles en imagen dentro de imagen.";
 
 "蜂窝网络" = "Datos móviles";
 "媒体库信息" = "Datos de la biblioteca";
@@ -1291,3 +1289,7 @@
 "重新开启后将使用原来的统一设置。" = "Al volver a activar esta opción, se usarán los ajustes comunes anteriores.";
 "长按倍速时，上滑加速，下滑减速，松手恢复原速。" = "Mantén pulsado y desliza hacia arriba para acelerar o hacia abajo para ralentizar. Suelta para volver a la velocidad original.";
 "暂无已设置动作的分区手势" = "No hay acciones asignadas a gestos con varias zonas.";
+"自动匹配弹幕" = "Vincular comentarios automáticamente";
+"手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Los comentarios en línea elegidos se vuelven a cargar al reproducir el vídeo. En la misma temporada de Emby se vinculan por número de episodio.";
+"正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Un valor positivo retrasa los comentarios. Al quitarlos, dejan de cargarse automáticamente para este vídeo. No se muestran en imagen dentro de imagen.";
+"拉伸全屏" = "Estirar a pantalla completa";

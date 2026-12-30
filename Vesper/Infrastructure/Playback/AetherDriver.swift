@@ -264,7 +264,7 @@ internal import AetherEngine
         engine?.volume = configuration.muted ? 0 : 1
         engine?.setRate(temporaryRate ?? configuration.rate)
         engine?.currentAVPlayer?.allowsExternalPlayback = true
-        engine?.videoGravity = configuration.fillsScreen && pip?.isPictureInPictureActive != true ? .resizeAspectFill : .resizeAspect
+        applyVideoGravity(pipActive: pip?.isPictureInPictureActive == true || engine?.pictureInPictureActive == true)
         pip?.canStartPictureInPictureAutomaticallyFromInline = configuration.automaticPiP
     }
 
@@ -316,7 +316,18 @@ internal import AetherEngine
                                                    isCancelled: { Task.isCancelled })
         return frame.map { UIImage(cgImage: $0.image) }
     }
-    private var downloadedSubtitles: [String: (id: Int, url: URL)] = [:]
+    // Only this process owns these working files. Clear crash leftovers once, before first use.
+    private static let subtitleWorkDirectory: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("VesperSubtitleWork", isDirectory: true)
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }()
+
+    static func prepareSubtitleWorkspace() {
+        _ = subtitleWorkDirectory
+    }
+
+    private var downloadedSubtitles: [String: (id: Int, url: URL, attachment: SubtitleAttachment)] = [:]
     private var subtitleCanvas: SubtitleCanvas?
     private var timeline = SubtitleTimeline()
     private var cueSubscription: AnyCancellable?
@@ -385,30 +396,40 @@ internal import AetherEngine
         }
         let coded = CGSize(width: CGFloat(engine.sourceVideoWidth), height: CGFloat(engine.sourceVideoHeight))
         subtitleCanvas?.update(timeline.frame(at: time - delay), style: style,
-                               coded: coded, display: subtitleVideoSize, fills: configuration.fillsScreen)
+                               coded: coded, display: subtitleVideoSize, mode: configuration.aspectMode)
     }
 
-    func installSubtitle(_ data: Data, key: String, name: String, language: String?, format: String) async throws -> String {
+    func installSubtitle(_ data: Data, key: String, name: String, language: String?, format: String,
+                         created: Date = Date()) async throws -> String {
         guard let engine else { throw CancellationError() }
         if let existing = downloadedSubtitles[key] {
             let candidate = try await engine.prepareExternalSubtitle(id: existing.id)
+            try Task.checkCancellation()
             guard self.engine === engine else { throw CancellationError() }
             return String(try engine.commitExternalSubtitle(candidate).id)
         }
         let ext = ["vtt", "ass", "ssa"].contains(format.lowercased()) ? format.lowercased() : "srt"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Vesper-\(UUID()).\(ext)")
+        try FileManager.default.createDirectory(at: Self.subtitleWorkDirectory, withIntermediateDirectories: true)
+        let url = Self.subtitleWorkDirectory.appendingPathComponent("\(UUID()).\(ext)")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtection])
             let track = ExternalSubtitleTrack(url: url, name: name, language: language, httpHeaders: [:])
             let candidate = try await engine.prepareExternalSubtitle(track)
+            try Task.checkCancellation()
             guard self.engine === engine else { throw CancellationError() }
             let info = try engine.commitExternalSubtitle(candidate)
-            downloadedSubtitles[key] = (info.id, url)
+            let attachment = SubtitleAttachment(key: key, name: name, language: language, format: ext, created: created)
+            downloadedSubtitles[key] = (info.id, url, attachment)
             return String(info.id)
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error
         }
+    }
+
+    func subtitleAttachment(for id: String) -> (SubtitleAttachment, URL)? {
+        guard let entry = downloadedSubtitles.values.first(where: { String($0.id) == id }) else { return nil }
+        return (entry.attachment, entry.url)
     }
 
     func isDownloadedSubtitle(_ id: String) -> Bool {
@@ -455,11 +476,17 @@ internal import AetherEngine
         if let id, let index = Int(id) { engine?.selectSubtitleTrack(index: index) }
         else { engine?.clearSubtitle() }
     }
+    private func applyVideoGravity(pipActive: Bool) {
+        let mode: VideoAspectMode = pipActive ? .automatic : configuration.aspectMode
+        if mode.stretches { engine?.videoGravity = .resize }
+        else { engine?.videoGravity = mode == .fill ? .resizeAspectFill : .resizeAspect }
+    }
+
     public func setPiPActive(_ active: Bool) {
         if !active { manualPiPRequested = false }
         engine?.pictureInPictureActive = active
         if let engine { syncSubtitleOutput(engine) }
-        engine?.videoGravity = active || !configuration.fillsScreen ? .resizeAspect : .resizeAspectFill
+        applyVideoGravity(pipActive: active)
     }
     public func preparePiP() { manualPiPRequested = true }
     public func startPiP() {

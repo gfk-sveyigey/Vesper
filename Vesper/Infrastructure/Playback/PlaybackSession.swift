@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import CryptoKit
 @preconcurrency import Photos
 @preconcurrency import AVKit
 import MediaPlayer
@@ -80,7 +81,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     private var lastHistorySave = Date.distantPast
     @Published private(set) var currentItem: MediaItem? {
         didSet {
-            if oldValue?.id != currentItem?.id { danmaku = PlayerDanmaku() }
+            if oldValue?.id != currentItem?.id {
+                danmaku.retire()
+                danmaku = PlayerDanmaku()
+            }
         }
     }
     @Published private(set) var danmaku = PlayerDanmaku()
@@ -103,7 +107,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     @Published private(set) var playbackRate: Float = 1
     @Published private(set) var temporaryRate: Float?
     var effectiveRate: Float { temporaryRate ?? playbackRate }
-    @Published private(set) var fillsScreen = false
+    @Published private(set) var aspectMode: VideoAspectMode = .automatic
+    var inlineAspectMode: VideoAspectMode { isPictureInPictureActive ? .automatic : aspectMode }
     private(set) var bufferedTime: TimeInterval {
         get { timeline.bufferedTime }
         set { if timeline.bufferedTime != newValue { timeline.bufferedTime = newValue } }
@@ -319,7 +324,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
 
     func play(_ item: MediaItem, in source: MediaSource, queue: [MediaItem],
               audio: EmbyMediaStreamDetails? = nil, subtitle: EmbyMediaStreamDetails? = nil,
-              streams: [EmbyMediaStreamDetails] = []) {
+              streams: [EmbyMediaStreamDetails] = [], explicitSubtitleSelection: Bool = false) {
         saveProgress()
         recordPlaybackHistory(finalizing: true)
         externalFile = nil
@@ -329,7 +334,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         load(item, source: source, initialAudio: trackPreference(audio, streams: streams),
              initialSubtitle: trackPreference(subtitle, streams: streams),
              initialSubtitlesOff: subtitle == nil && streams.contains { $0.type == "Subtitle" },
-             hasDetailSelection: !streams.isEmpty)
+             hasDetailSelection: !streams.isEmpty, explicitSubtitleSelection: explicitSubtitleSelection)
     }
 
     private func trackPreference(_ stream: EmbyMediaStreamDetails?, streams: [EmbyMediaStreamDetails]) -> EngineTrack? {
@@ -398,6 +403,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                       position: Double? = nil, resume: Bool = true, rate: Float? = nil,
                       initialAudio: EngineTrack? = nil, initialSubtitle: EngineTrack? = nil,
                       initialSubtitlesOff: Bool = false, hasDetailSelection: Bool = false,
+                      explicitSubtitleSelection: Bool = false,
                       automaticAdvance: Bool = false,
                       advancingQueue: Bool = false) {
         endEpisodeHandoff()
@@ -408,6 +414,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         if warmed != nil { preparedNext = nil }
         cancelNextPreparation(discardBytes: warmed == nil)
         let item = warmed?.item ?? item
+        cancelSubtitleRestore()
+        subtitleRestoreEnabled = false
+        subtitleCheckedDriver = nil
         request?.cancel()
         resetNowPlaying()
         generation = UUID()
@@ -471,11 +480,13 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         suppressedProgressID = nil
         if sleepTimer == .endOfVideo, currentItem?.id != item.id { cancelSleepTimer() }
         currentItem = item
+        if explicitSubtitleSelection { rememberSubtitle(nil) }
         subtitleDelay = UserDefaults.standard.double(forKey: subtitleDelayKey(item.id))
         videoSize = nil
         hasLoadedMedia = false
         refreshPlaybackSubtitle(for: item, source: source, token: token)
         let metadataTask = episodeMetadataTask
+        danmaku.prepare(item: item, source: source, details: metadataTask)
         let preferences = SeriesPlaybackPreferences(source: source, episode: item)?.choices
         currentTime = 0
         duration = 0
@@ -612,6 +623,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                                              server: self.embySession, replacingInPictureInPicture: replacesInPictureInPicture)
                 }
                 guard !Task.isCancelled, self.generation == token else { return }
+                self.subtitleRestoreEnabled = source != nil
                 self.syncCoreState()
                 guard self.generation == token else { return }
             } catch {
@@ -1679,9 +1691,10 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         core.configure(engineConfiguration)
     }
 
-    func toggleFill() {
-        fillsScreen.toggle()
-        if !isPictureInPictureActive { restoreVideoContentMode() }
+    func setAspectMode(_ mode: VideoAspectMode) {
+        guard mode != aspectMode else { return }
+        aspectMode = mode
+        restoreVideoContentMode()
     }
 
     func playQueued(_ item: MediaItem) {
@@ -1702,10 +1715,69 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         core.selectAudio(key)
         refreshTracks()
     }
+
+    private var subtitleRestoreTask: Task<Void, Never>?
+    private var subtitleWriteTask: Task<Void, Never>?
+    private var subtitleRestoreEnabled = false
+    private weak var subtitleCheckedDriver: AetherDriver?
+
+    // Directly opened files have no stable source identity. Never match them by display name.
+    private var subtitleMemoryKey: String? {
+        guard let source, let id = currentItem?.id, id.sourceID == source.id else { return nil }
+        return "attachment-v1|\(AppCacheStore.scope(for: source))|\(id.localID)"
+    }
+
+    private func cancelSubtitleRestore() {
+        subtitleCheckedDriver = core.driver
+        subtitleRestoreTask?.cancel()
+        subtitleRestoreTask = nil
+    }
+
+    private func rememberSubtitle(_ id: String?, data: Data? = nil) {
+        guard let key = subtitleMemoryKey else { return }
+        let file = id.flatMap { core.driver?.subtitleAttachment(for: $0) }
+        let previous = subtitleWriteTask
+        // Preserve the user's order even if the same video is reopened immediately.
+        subtitleWriteTask = Task {
+            await previous?.value
+            await AppCacheStore.shared.rememberSubtitle(file?.0, for: key, data: data, temporaryURL: file?.1)
+        }
+    }
+
+    // Wait for a controllable driver, including a replacement after a decoder switch.
+    private func restoreSubtitleIfNeeded() {
+        guard subtitleRestoreEnabled, let driver = core.driver, driver !== subtitleCheckedDriver,
+              canControl, let key = subtitleMemoryKey else { return }
+        cancelSubtitleRestore()
+        let token = generation
+        let pending = subtitleWriteTask
+        subtitleRestoreTask = Task { [weak self] in
+            await pending?.value
+            guard !Task.isCancelled, let (file, data) = await AppCacheStore.shared.subtitle(for: key),
+                  let self, !Task.isCancelled, self.generation == token, self.core.driver === driver,
+                  self.canControl else { return }
+            do {
+                let id = try await driver.installSubtitle(data, key: file.key, name: file.name,
+                                                          language: file.language, format: file.format, created: file.created)
+                guard !Task.isCancelled, self.generation == token, self.core.driver === driver,
+                      self.canControl else { return }
+                self.core.selectSubtitle(id)
+                self.refreshTracks()
+            } catch is CancellationError {
+                return
+            } catch {
+                // A failed attachment must not interrupt playback or replace the default track.
+                guard !Task.isCancelled, self.generation == token, self.core.driver === driver else { return }
+                self.rememberSubtitle(nil)
+            }
+        }
+    }
+
     func importLocalSubtitle(_ url: URL, for itemID: MediaID) async throws {
         guard !importingSubtitle, currentItem?.id == itemID, canControl, let driver = core.driver else {
             throw CancellationError()
         }
+        cancelSubtitleRestore()
         importingSubtitle = true
         defer { importingSubtitle = false }
         let token = generation
@@ -1716,6 +1788,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
                                                   language: nil, format: file.format)
         guard generation == token, core.driver === driver else { throw CancellationError() }
         core.selectSubtitle(id)
+        rememberSubtitle(id, data: file.data)
         refreshTracks()
     }
 
@@ -1727,17 +1800,24 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
     func removeImportedSubtitle(key: String) {
         guard canControl, selectedImportedSubtitleKey == key else { return }
         core.selectSubtitle(nil)
+        cancelSubtitleRestore()
+        rememberSubtitle(nil)
         core.driver?.removeImportedSubtitle(key: key)
         refreshTracks()
     }
 
     func installSubtitle(_ data: Data, result: OnlineSubtitle, for itemID: MediaID) async throws {
         guard currentItem?.id == itemID, canControl, let driver = core.driver else { throw CancellationError() }
+        cancelSubtitleRestore()
+        let token = generation
+        // Provider IDs may contain signed URLs. Only persist a digest.
+        let key = "online:" + Data(SHA256.hash(data: Data(result.id.utf8))).base64EncodedString()
         let name = "[\(result.language)] \(result.title)"
-        let id = try await driver.installSubtitle(data, key: result.id, name: name, language: result.language,
+        let id = try await driver.installSubtitle(data, key: key, name: name, language: result.language,
                                                   format: result.format ?? "SRT")
-        guard currentItem?.id == itemID, core.driver === driver else { throw CancellationError() }
+        guard generation == token, currentItem?.id == itemID, core.driver === driver else { throw CancellationError() }
         core.selectSubtitle(id)
+        rememberSubtitle(id, data: data)
         refreshTracks()
     }
 
@@ -1755,7 +1835,9 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         } else if key == nil {
             seriesPreferences?.update { $0.subtitle = nil; $0.subtitlesOff = true }
         }
+        cancelSubtitleRestore()
         core.selectSubtitle(key)
+        rememberSubtitle(key)
         refreshTracks()
     }
     private func uiTrackID(_ id: String) -> Int32 {
@@ -2149,12 +2231,16 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         cancelNextPreparation()
         skipLookupTask?.cancel()
         skipLookupTask = nil
+        cancelSubtitleRestore()
+        subtitleRestoreEnabled = false
+        subtitleCheckedDriver = nil
         request?.cancel()
         request = nil
         generation = UUID()
         endEpisodeHandoff()
         tearDownPlayer(reportStop: savePlaybackRecord)
         currentItem = nil
+        aspectMode = .automatic
         awaitingSourceAuthentication = false
         hasDeferredProtectedPlayerRestoration = false
         resetNowPlaying(releaseSession: true)
@@ -2235,7 +2321,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         var value = EngineConfiguration()
         value.decoder = currentDecoder == .software ? .software : .hardware
         value.position = currentTime; value.autoplay = isPlaying
-        value.rate = playbackRate; value.muted = isMuted || holdEffect == .mute; value.fillsScreen = fillsScreen
+        value.rate = playbackRate; value.muted = isMuted || holdEffect == .mute; value.aspectMode = aspectMode
         value.headphoneSpatialAudio = PlaybackPreferences.headphoneSpatialAudio
         value.backgroundEnabled = PlaybackPreferences.backgroundEnabled
         value.automaticPiP = automaticallyStartsPictureInPicture
@@ -2529,6 +2615,7 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         }
         if isLoading != loading { isLoading = loading }
         let playing = state.phase == .playing
+        if playing || state.phase == .paused { restoreSubtitleIfNeeded() }
         if playing || state.phase == .ended || !awaitingSeekPlayback { seekResumeDeadline = nil }
         if isPlaying != playing { isPlaying = playing }
         if appIsInBackground && !PlaybackPreferences.backgroundEnabled && isPlaying { core.pause() }

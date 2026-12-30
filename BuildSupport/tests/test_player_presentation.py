@@ -329,7 +329,9 @@ class PlayerPresentationTests(unittest.TestCase):
         handoff = source.split('private func waitForScrubHandoff()', 1)[1].split('private func handleTap(', 1)[0]
         self.assertLess(layers.index('PlayerVideoSurface('), layers.index('Image(uiImage: scrubImage)'))
         self.assertIn('VideoViewportLayout.contentRect(', layers)
-        self.assertIn('aspectRatio(contentMode: session.fillsScreen ? .fill : .fit)', layers)
+        self.assertIn('aspectRatio(mode.stretches && rect.height > 0 ? rect.width / rect.height : nil', layers)
+        self.assertIn('contentMode: mode == .fill ? .fill : .fit', layers)
+        self.assertIn('sourceSize: size ?? scrubImage.size', layers)
         self.assertNotIn('scrubPreviewImage', source)
         self.assertIn('shouldSeek && scrubImage != nil', handoff)
         self.assertIn('if !session.isSeeking {', handoff)
@@ -420,12 +422,58 @@ class PlayerPresentationTests(unittest.TestCase):
         self.assertIn('min(viewport.width / sourceSize.width, viewport.height / sourceSize.height)', layout)
         self.assertIn('viewport.midX - size.width / 2', layout)
         self.assertIn('guard !fillsScreen', layout)
-        self.assertIn('PlayerVideoSurface(videoView: view, videoSize: session.videoSize', player)
-        self.assertIn('fillsScreen: session.fillsScreen', player)
+        self.assertIn('let size = mode.fixedSize ?? session.videoSize', player)
+        self.assertIn('PlayerVideoSurface(videoView: view, videoSize: size', player)
+        self.assertEqual(player.count('fillsScreen: mode.usesFullViewport'), 2)
         self.assertIn('renderingView.centerXAnchor.constraint(equalTo: view.centerXAnchor)', controller)
         self.assertIn('renderingView.centerYAnchor.constraint(equalTo: view.centerYAnchor)', controller)
         self.assertIn('VideoViewportLayout.contentRect(', controller)
         self.assertIn('info.hasVideo, info.width > 0, info.height > 0', session)
+
+    def test_aspect_mode_menu_driver_and_pip(self):
+        player = (ROOT / 'Vesper/Features/Player/PlayerScreen.swift').read_text()
+        driver = (ROOT / 'Vesper/Infrastructure/Playback/AetherDriver.swift').read_text()
+        session = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackSession.swift').read_text()
+        self.assertIn('group([.automatic, .fill, .stretch])', player)
+        self.assertIn('group([.widescreen, .standard, .cinema, .square])', player)
+        self.assertIn('state: session.aspectMode == mode ? .on : .off', player)
+        self.assertIn('if mode.stretches { engine?.videoGravity = .resize }', driver)
+        self.assertIn('mode == .fill ? .resizeAspectFill : .resizeAspect', driver)
+        self.assertIn('pipActive ? .automatic : configuration.aspectMode', driver)
+        self.assertIn('isPictureInPictureActive ? .automatic : aspectMode', session)
+        self.assertNotIn('setFillPictureArea', driver)
+        self.assertNotIn('PictureAreaScanner', driver)
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
+    def test_aspect_mode_geometry(self):
+        contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
+        code = 'import Foundation\n' + contracts[contracts.index('enum VideoAspectMode:'):contracts.index('struct VesperSubtitleStyle:')]
+        code += """
+let original = CGSize(width: 1920, height: 1080)
+for viewport in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 0, y: 0, width: 844, height: 390)] {
+    for mode in VideoAspectMode.allCases {
+        let rect = VideoViewportLayout.contentRect(sourceSize: mode.fixedSize ?? original, viewport: viewport, fillsScreen: mode.usesFullViewport)
+        precondition(abs(rect.midX - viewport.midX) < 0.001 && abs(rect.midY - viewport.midY) < 0.001)
+        precondition(rect.width <= viewport.width + 0.001 && rect.height <= viewport.height + 0.001)
+        if mode == .stretch || mode == .fill { precondition(rect == viewport) }
+        else {
+            let ratio: CGFloat = switch mode {
+            case .standard: 4.0 / 3
+            case .cinema: 21.0 / 9
+            case .square: 1
+            default: 16.0 / 9
+            }
+            precondition(abs(rect.width / rect.height - ratio) < 0.001)
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'main.swift'
+            path.write_text(code)
+            executable = Path(directory) / 'test'
+            subprocess.run(['swiftc', str(path), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
 
     def test_hidden_pip_surface_keeps_full_host_layout(self):
         navigation = (ROOT / "Vesper/Features/Navigation/AppNavigationView.swift").read_text()
@@ -549,6 +597,10 @@ class PlayerPresentationTests(unittest.TestCase):
 let prefs = UserDefaults.standard
 let P = PlayerGesturePreferences.self
 P.reset()
+let retired = try JSONDecoder().decode([PlayerGestureAction].self, from: Data(#"["fillScreen","fitScreen","pause"]"#.utf8))
+precondition(retired == [.none, .fitScreen, .pause])
+precondition(PlayerGesturePairAction.fill.action(positive: true) == .fill)
+precondition(PlayerGesturePairAction.fill.action(positive: false) == .fitScreen)
 let wide = CGSize(width: 900, height: 300)
 let tall = CGSize(width: 300, height: 900)
 let initial = GestureRegionGuide(size: wide).bands

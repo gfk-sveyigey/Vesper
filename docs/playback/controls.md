@@ -4,6 +4,12 @@
 
 [PlayerScreen](../../Vesper/Features/Player/PlayerScreen.swift) 负责可见性、菜单、手势反馈与跳转；[PlayerInteraction](../../Vesper/Features/Player/PlayerInteraction.swift) 负责手势识别、区域、动作映射及部分 UIKit 控件。手势偏好在[播放手势设置](../../Vesper/Features/Settings/PlayerGestureSettingsView.swift)中编辑。
 
+## 画面比例
+
+- `VideoAspectMode` 由当前播放会话持有。自动和等比铺满分别使用 `.resizeAspect` 和 `.resizeAspectFill`。拉伸全屏和四种固定比例使用 `.resize`，前者占满视口，后者由 `VideoViewportLayout` 计算最大居中矩形。进度预览共用矩形，位图字幕跟随视频区域，文字字幕和弹幕不做非等比拉伸。
+- 画中画暂时恢复自动，停止播放重置。手势不再提供独立的「填满屏幕」，旧配置中该动作解码为无操作，其他区域保留。组合手势的正向始终铺满、反向恢复自动，独立「切换填充方式」仍可切换。
+- 回归：横竖屏、横竖片源、原生与软件路径分别切换七种模式，检查拖动预览、字幕、旋转、画中画往返和连播；重复张开不应切回自动。
+
 ## 播放模式
 
 - 横竖屏播放选项的一级菜单显示当前模式的本地化名称和图标，二级菜单勾选当前模式。
