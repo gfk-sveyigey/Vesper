@@ -2429,7 +2429,8 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         let now = Date()
         // Aether reports seeking as loading. Publish the intended transport state instead.
         let playingForSystem = seekResumeIntent ?? (awaitingSeekPlayback || (isPlaying && !isLoading))
-        let rate: Float = playingForSystem ? effectiveRate : 0
+        // A pending seek resume is not evidence that the media clock is advancing.
+        let rate: Float = !core.snapshot.isWaitingForMedia && playingForSystem ? effectiveRate : 0
         let position = currentTime.isFinite ? max(0, currentTime) : 0
         let total = duration.isFinite ? max(0, duration) : 0
         let route = nowPlayingSession == nil ? "shared" : "AVPlayer"

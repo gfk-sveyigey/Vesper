@@ -23,8 +23,7 @@ extension VesperSubtitleStyle {
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
 
-    func draw(_ text: String, in bounds: CGRect, portraitLayout: Bool) {
-        guard !text.isEmpty, bounds.width > 24, bounds.height > 12 else { return }
+    var subtitleFont: UIFont {
         let design: UIFontDescriptor.SystemDesign = switch face {
         case .system: .default
         case .rounded: .rounded
@@ -32,12 +31,16 @@ extension VesperSubtitleStyle {
         case .serif: .serif
         }
         let base = UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
-        let font = UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: size)
+        return UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: size)
+    }
+
+    func draw(_ text: String, in bounds: CGRect, portraitLayout: Bool) {
+        guard !text.isEmpty, bounds.width > 24, bounds.height > 12 else { return }
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineSpacing = lineSpacing
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: Self.rgb(color), .paragraphStyle: paragraph
+            .font: subtitleFont, .foregroundColor: Self.rgb(color), .paragraphStyle: paragraph
         ]
         var underlay = attributes
         if shadow {
@@ -188,6 +191,7 @@ final class SubtitlePiPFrames: Sendable {
     private let input = OSAllocatedUnfairLock(initialState: Input())
     private struct CacheKey: Equatable, Sendable {
         let frame: SubtitleFrame
+        let size: CGSize
         let style: VesperSubtitleStyle
     }
     private let last = OSAllocatedUnfairLock<CacheKey?>(initialState: nil)
@@ -197,10 +201,12 @@ final class SubtitlePiPFrames: Sendable {
     func render(pts: Double, size: CGSize, cached: Bool) -> SubtitleFrameOverlayResult {
         let value = input.withLock { $0 }
         let frame = value.timeline.frame(at: pts + value.timeShift)
-        guard !frame.text.isEmpty || !frame.images.isEmpty else { return .none }
-        let key = CacheKey(frame: frame, style: value.style)
+        guard !frame.text.isEmpty || !frame.images.isEmpty, size.width > 0, size.height > 0 else {
+            last.withLock { $0 = nil }
+            return .none
+        }
+        let key = CacheKey(frame: frame, size: size, style: value.style)
         if cached, last.withLock({ $0 == key }) { return .unchanged }
-        guard size.width > 0, size.height > 0 else { return .none }
         let scale = min(1, 1280 / max(size.width, size.height))
         let target = CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
         let format = UIGraphicsImageRendererFormat()

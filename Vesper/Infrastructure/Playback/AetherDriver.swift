@@ -68,8 +68,12 @@ internal import AetherEngine
         }
         switch engine.state {
         case .idle: result.phase = .idle
-        case .loading, .seeking: result.phase = .loading
-        case .playing: result.phase = .playing
+        case .loading: result.phase = .loading; result.isWaitingForMedia = true
+        case .seeking: result.phase = .loading
+        case .playing:
+            let waiting = engine.videoRoute == .loopback && engine.currentAVPlayer?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            result.phase = waiting ? .loading : .playing
+            result.isWaitingForMedia = waiting
         case .paused: result.phase = .paused
         case .ended: result.phase = .ended
         case .error(let message): result.phase = .failed(message)
@@ -210,6 +214,7 @@ internal import AetherEngine
         clearDownloadedSubtitles()
         cueSubscription = engine.$subtitleCues.sink { [weak self] cues in
             self?.timeline = SubtitleTimeline(cues)
+            self?.subtitleTimelineChanged = true
         }
         await localPreview?.shutdown()
         try Task.checkCancellation()
@@ -273,24 +278,30 @@ internal import AetherEngine
         configuration.subtitleDelay = delay
         engine?.setSoftwareSubtitleDelay(delay)
         engine?.invalidateSubtitleFrameOverlay()
-        if let engine { syncNativeSubtitleSize(engine) }
+        if let engine { syncNativeSubtitleStyle(engine) }
     }
 
     private weak var styledSubtitleItem: AVPlayerItem?
-    private var appliedSubtitleSize = 0.0
+    private var appliedSubtitleStyle: VesperSubtitleStyle?
 
-    private func syncNativeSubtitleSize(_ engine: AetherEngine) {
+    private func syncNativeSubtitleStyle(_ engine: AetherEngine) {
         guard let player = engine.currentAVPlayer, let item = player.currentItem else { return }
         let style = configuration.subtitleStyle
-        // Native cues already scale relative to their presentation area.
-        let size = style.size
-        guard styledSubtitleItem !== item || appliedSubtitleSize != size,
-              let rule = AVTextStyleRule(textMarkupAttributes: [
-                  kCMTextMarkupAttribute_RelativeFontSize as String: size / 22 * 100
-              ]) else { return }
+        guard styledSubtitleItem !== item || appliedSubtitleStyle != style else { return }
+        func argb(_ rgb: Int, alpha: Double) -> [Double] {
+            [alpha, Double((rgb >> 16) & 255) / 255, Double((rgb >> 8) & 255) / 255, Double(rgb & 255) / 255]
+        }
+        let attributes: [String: Any] = [
+            kCMTextMarkupAttribute_RelativeFontSize as String: style.size / 22 * 100,
+            kCMTextMarkupAttribute_FontFamilyName as String: style.subtitleFont.familyName,
+            kCMTextMarkupAttribute_BoldStyle as String: style.bold,
+            kCMTextMarkupAttribute_ForegroundColorARGB as String: argb(style.color, alpha: 1),
+            kCMTextMarkupAttribute_BackgroundColorARGB as String: argb(style.background, alpha: style.opacity)
+        ]
+        guard let rule = AVTextStyleRule(textMarkupAttributes: attributes) else { return }
         item.textStyleRules = [rule]
         styledSubtitleItem = item
-        appliedSubtitleSize = size
+        appliedSubtitleStyle = style
     }
     public func play() { engine?.play() }
     public func pause() { engine?.pause() }
@@ -330,12 +341,13 @@ internal import AetherEngine
     private var downloadedSubtitles: [String: (id: Int, url: URL, attachment: SubtitleAttachment)] = [:]
     private var subtitleCanvas: SubtitleCanvas?
     private var timeline = SubtitleTimeline()
+    private var subtitleTimelineChanged = false
     private var cueSubscription: AnyCancellable?
     private var pipFrames: SubtitlePiPFrames?
     private var nativeSubtitlesRequested = false
 
     private func syncSubtitleOutput(_ engine: AetherEngine) {
-        syncNativeSubtitleSize(engine)
+        syncNativeSubtitleStyle(engine)
         let pipActive = engine.pictureInPictureActive
         let external = engine.currentAVPlayer?.isExternalPlaybackActive == true
         let native = external || (pipActive && engine.videoRoute == .loopback)
@@ -376,7 +388,7 @@ internal import AetherEngine
         // Remote HLS renditions are drawn by AVPlayer. Downloaded files still supply cues.
         let downloaded = downloadedSubtitles.values.contains(where: { $0.id == id })
         let time = downloaded ? mediaTime : engine.sourceTime
-        guard time.isFinite, engine.subtitleTracks.first(where: { $0.id == id })?.isNativelyRenderedSubtitle != true else {
+        guard engine.subtitleTracks.first(where: { $0.id == id })?.isNativelyRenderedSubtitle != true else {
             subtitleCanvas?.isHidden = true
             pipFrames?.update(.init())
             return
@@ -385,8 +397,16 @@ internal import AetherEngine
         let delay = configuration.subtitleDelay
         if let pipFrames {
             subtitleCanvas?.isHidden = true
-            let shift = downloaded && engine.sourceTime.isFinite ? mediaTime - engine.sourceTime : 0
+            // Embedded cues use the frame PTS directly, even while the playback clock is unavailable.
+            // For downloaded cues keep the last input until the two clocks can be mapped again.
+            let sourceTime = engine.sourceTime
+            guard !downloaded || (mediaTime.isFinite && sourceTime.isFinite) else { return }
+            let shift = downloaded ? mediaTime - sourceTime : 0
             pipFrames.update(.init(timeline: timeline, style: style, timeShift: shift - delay))
+            if subtitleTimelineChanged {
+                subtitleTimelineChanged = false
+                engine.invalidateSubtitleFrameOverlay()
+            }
             return
         }
         if subtitleCanvas == nil {

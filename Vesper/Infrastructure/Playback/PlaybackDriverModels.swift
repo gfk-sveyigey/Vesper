@@ -173,6 +173,7 @@ public struct EngineExternalSubtitle: Sendable {
 /// Value-only state shared between the driver and playback UI.
 @MainActor public struct EngineSnapshot {
     public var phase: EnginePhase = .idle
+    public var isWaitingForMedia = false
     public var time: Double = 0
     public var duration: Double = 0
     public var buffered: Double = 0

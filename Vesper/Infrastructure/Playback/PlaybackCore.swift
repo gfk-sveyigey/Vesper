@@ -634,6 +634,7 @@ struct PlaybackTrackRestoration {
 
     private static func needsStateNotification(from old: EngineSnapshot, to new: EngineSnapshot) -> Bool {
         old.phase != new.phase
+            || old.isWaitingForMedia != new.isWaitingForMedia
             || abs(old.time - new.time) > 0.01
             || abs(old.duration - new.duration) > 0.01
             || abs(old.buffered - new.buffered) > 0.01
