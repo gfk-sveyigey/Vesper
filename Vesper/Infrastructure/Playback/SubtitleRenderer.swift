@@ -3,12 +3,18 @@ import os
 internal import AetherEngine
 
 extension VesperSubtitleStyle {
-    // The saved size is for a matching orientation, including PiP. Only scale mismatched layouts.
-    func fitted(to video: CGSize, portraitLayout: Bool) -> Self {
-        let w = Double(video.width), h = Double(video.height)
-        guard w.isFinite, h.isFinite, w > 0, h > 0, (h > w) != portraitLayout else { return self }
+    // Compare the picture scale in this viewport with that in the matching orientation.
+    func fitted(to source: CGSize, viewport: CGSize, mode: VideoAspectMode) -> Self {
+        let video = mode.fixedSize ?? source
+        guard [video.width, video.height, viewport.width, viewport.height].allSatisfy({ $0.isFinite && $0 > 0 }),
+              (video.height > video.width) != (viewport.height > viewport.width) else { return self }
+        func scale(_ width: CGFloat, _ height: CGFloat) -> CGFloat {
+            let x = width / video.width, y = height / video.height
+            if mode == .stretch { return y } // Font height follows the stretched picture height.
+            return mode == .fill ? max(x, y) : min(x, y)
+        }
         var result = self
-        result.size *= 0.6 + 0.4 * min(w, h) / max(w, h)
+        result.size *= scale(viewport.width, viewport.height) / scale(viewport.height, viewport.width)
         return result
     }
 
@@ -164,8 +170,10 @@ final class SubtitleCanvas: UIView {
             video = CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
         }
         content.drawImages(in: video, coded: coded)
-        let portrait = bounds.height > bounds.width
-        style.fitted(to: display, portraitLayout: portrait)
+        // The canvas is already letterboxed; use the containing player viewport.
+        let viewport = superview?.superview?.bounds.size ?? bounds.size
+        let portrait = viewport.height > viewport.width
+        style.fitted(to: display, viewport: viewport, mode: mode)
             .draw(content.text, in: bounds.inset(by: safeAreaInsets), portraitLayout: portrait)
     }
 }

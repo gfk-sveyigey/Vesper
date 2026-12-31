@@ -282,8 +282,8 @@ internal import AetherEngine
     private func syncNativeSubtitleSize(_ engine: AetherEngine) {
         guard let player = engine.currentAVPlayer, let item = player.currentItem else { return }
         let style = configuration.subtitleStyle
-        let inline = !engine.pictureInPictureActive && !player.isExternalPlaybackActive && !surface.bounds.isEmpty
-        let size = inline ? style.fitted(to: subtitleVideoSize, portraitLayout: surface.bounds.height > surface.bounds.width).size : style.size
+        // Native cues already scale relative to their presentation area.
+        let size = style.size
         guard styledSubtitleItem !== item || appliedSubtitleSize != size,
               let rule = AVTextStyleRule(textMarkupAttributes: [
                   kCMTextMarkupAttribute_RelativeFontSize as String: size / 22 * 100

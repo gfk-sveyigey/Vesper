@@ -351,6 +351,12 @@ struct PlayerSubtitleSettingsView: View {
         }
     }
 
+    private var previewStyle: VesperSubtitleStyle {
+        let size = session.videoView?.superview?.bounds.size ?? .zero
+        let viewport = portrait == (size.height > size.width) ? size : CGSize(width: size.height, height: size.width)
+        return session.subtitleStyle.fitted(to: session.subtitleVideoSize, viewport: viewport, mode: session.inlineAspectMode)
+    }
+
     private var preview: some View {
         ZStack {
             LinearGradient(colors: [Color(white: 0.15), Color(white: 0.72)], startPoint: .leading, endPoint: .trailing)
@@ -360,7 +366,7 @@ struct PlayerSubtitleSettingsView: View {
                         .frame(width: box.size.width, height: box.size.height)
                 }
             }
-            SubtitlePreview(style: session.subtitleStyle.fitted(to: session.subtitleVideoSize, portraitLayout: portrait),
+            SubtitlePreview(style: previewStyle,
                             portrait: portrait)
         }
         .frame(height: max(116, session.subtitleStyle.size * 3 + session.subtitleStyle.lineSpacing + 16))
@@ -378,7 +384,7 @@ struct PlayerSubtitleSettingsView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onAppear {
-            if let bounds = session.videoView?.bounds, !bounds.isEmpty { portrait = bounds.height > bounds.width }
+            if let bounds = session.videoView?.superview?.bounds, !bounds.isEmpty { portrait = bounds.height > bounds.width }
         }
         .task(id: session.currentItem?.id) {
             previewImage = nil
