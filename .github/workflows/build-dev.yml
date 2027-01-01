@@ -90,6 +90,24 @@ jobs:
             exit 1
           }
 
+      - name: Verify and retain resolved playback dependencies
+        run: |
+          set -o pipefail
+          python3 BuildSupport/verify_playback_dependencies.py \
+            Vesper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved \
+            | tee "$RUNNER_TEMP/playback-dependencies.json"
+
+      - name: Retain resolved playback evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playback-dependencies-${{ github.sha }}
+          path: |
+            Vesper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+            ${{ runner.temp }}/playback-dependencies.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Read version
         id: version
         run: |

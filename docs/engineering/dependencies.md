@@ -17,3 +17,9 @@
 2. 检查[嵌入脚本](../../BuildSupport/embed_playback_dependencies.py)能解析应用可执行文件与 Debug 动态库依赖，检查最终包中的 Framework、资源和分享扩展，避免只验证编译。
 3. 逐项核对[应用许可页](../../Vesper/Features/Settings/PlaybackLicensesView.swift)、[播放声明](../../Vesper/Resources/PlaybackNotices.txt)和对应许可文本。新增组件还应核对分发包中的实际内容；现有声明不是完整性保证。
 4. 按[回归清单](testing.md)覆盖不同播放路径、跳转、字幕、画中画及后台恢复。区分“上游提供接口”“项目已调用”和“设备已验证”。
+
+## 当前官方播放组合
+
+工程固定 AetherEngine 8.1.0、FFmpegBuild-SPM 4.5.0（产品 AetherFFmpegBuild）和 LibDovi 2.4.0；完整官方 tag revision 记录在 Dependencies.json。FFmpegBuild-SPM 从官方 FFmpegBuild 4.5.0 release 下载带 checksum 的二进制，旧 FFmpegBuild 包身份不再留在工程依赖图。未启用 Aether 可选 traits；声明的可选包不等于实际嵌入。最终解析版本以同提交 Actions 的 Package.resolved 和构建日志为证。
+
+嵌入脚本按 Mach-O 动态依赖递归查找 built products 与 SourcePackages/artifacts，不依赖旧 checkout 名；版本升级不要求修改算法。许可文本需与对应固定 revision 核同；原流、HLS、PiP 和后台行为仍需设备验证。8.1.0 本身不提供覆盖所有网络后端的应用逐请求授权回调，升级不代表线路信任事项整体完成。

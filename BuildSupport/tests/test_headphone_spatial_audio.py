@@ -20,11 +20,11 @@ class HeadphoneSpatialAudioTests(unittest.TestCase):
     def test_aetherengine_is_pinned_to_latest_release_tag(self):
         project = (ROOT / 'Vesper.xcodeproj/project.pbxproj').read_text()
         dependencies = json.loads((ROOT / 'Playback/Dependencies.json').read_text())
-        for package, version in [('AetherEngine', '7.87.0'), ('FFmpegBuild', '4.4.0'), ('LibDovi', '2.3.0')]:
+        for package, version in [('AetherEngine', '8.1.0'), ('FFmpegBuild', '4.5.0'), ('LibDovi', '2.4.0')]:
             self.assertEqual(dependencies[package]['version'], version)
             line = next(row for row in project.splitlines() if f'superuser404notfound/{package}' in row)
             self.assertIn(f'requirement = {{ kind = exactVersion; version = {version}; }};', line)
-        self.assertEqual(dependencies['AetherEngine']['revision'], '5e6a6ca964baa62ad8131952d6800f842d9d5b8d')
+        self.assertEqual(dependencies['AetherEngine']['revision'], 'ddfce11ee70606580a7e2987689367cb7fe36218')
 
     def test_setting_and_footer_are_localized_in_all_supported_languages(self):
         locales = ('de', 'en', 'es', 'fr', 'ja', 'ko', 'zh-Hans', 'zh-Hant')

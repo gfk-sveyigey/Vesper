@@ -189,7 +189,7 @@ internal import AetherEngine
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
     public func load(url: URL, configuration: EngineConfiguration) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         self.engine = engine
         engine.deactivatesAudioSessionOnStop = false
         // Preserve paused sessions across background suspension instead of
