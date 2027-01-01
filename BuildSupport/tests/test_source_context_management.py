@@ -24,14 +24,14 @@ class SourceContextManagementTests(unittest.TestCase):
         source = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
         save = source.split("func saveEmby(", 1)[1].split("func updateEmbyIcon(", 1)[0]
         verification, discovery_and_save = save.split("if validated.fetchAlternateAddresses == true", 1)
-        discovery, commit = discovery_and_save.split("let index = id.flatMap", 1)
+        discovery, commit = discovery_and_save.split("let snapshot: SourceSnapshot", 1)
         self.assertIn("try await accounts.prepareAuthentication(", verification)
         self.assertIn("try await accounts.verifyConnection(for: candidate)", verification)
         self.assertNotIn("catch", verification)
         self.assertIn("validated.mergeServerRoutes(routes)", discovery.split("} catch", 1)[0])
         self.assertIn("catch is CancellationError", discovery)
-        self.assertIn("try Task.checkCancellation()", discovery.split("} catch {", 1)[1])
-        self.assertIn("persist()", commit)
+        self.assertIn("try checkSave()", discovery.split("catch {", 1)[1])
+        self.assertIn("SourceBindingCommit.publish(", commit)
         refresh = source.split("func refreshEmbyRoutes(", 1)[1].split("func remove(", 1)[0]
         self.assertIn("try await EmbyRepository.shared.alternateRoutes(for: source)", refresh)
 

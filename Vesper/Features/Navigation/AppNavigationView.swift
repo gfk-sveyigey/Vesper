@@ -106,6 +106,13 @@ struct AppNavigationView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        .onAppear {
+            library.willCommitSourceChange = { [weak playback] old, next in try playback?.checkpointIdentityChange(from: old, to: next) }
+            library.didCommitSourceChange = { [weak playback] old, next in
+                playback?.commitIdentityChange(from: old, to: next)
+                mediaPath = NavigationPath(); historyPath = NavigationPath(); searchPath = NavigationPath()
+            }
+        }
         .onChange(of: playback.isPresented) { _, presented in
             if presented { playerPresentationDismissed = false }
             if presented { PlayerOrientationPolicy.update(true) }

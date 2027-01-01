@@ -44,10 +44,10 @@ class PlaybackRecordSemanticsTests(unittest.TestCase):
         persistence = (ROOT / "Vesper/Infrastructure/Playback/PlaybackRecordPersistence.swift").read_text()
         source = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         clear = source.split("func clearProgress(for item:", 1)[1].split("@Published private var favoriteStates", 1)[0]
-        self.assertIn("clearSavedProgress(for: item, removeFromHistory: true)", clear)
-        self.assertIn("func setLocalPlayed(_ played: Bool?, for id: MediaID)", persistence)
+        self.assertIn("clearSavedProgress(for: item, removeFromHistory: true, context: source.operationContext)", clear)
+        self.assertIn("func setLocalPlayed(_ played: Bool?, for id: MediaID, context:", persistence)
         self.assertIn("persistLocalMarker: source.kind != .emby", source)
-        self.assertIn('"player.localPlayedStates.v1"', persistence)
+        self.assertIn('"player.localPlayedStates.v1"', (ROOT / "Vesper/Infrastructure/Playback/RecordArchive.swift").read_text())
 
     def test_emby_clear_progress_maps_to_mark_unplayed(self):
         source = (ROOT / "Vesper/Infrastructure/Sources/EmbyIntegration.swift").read_text()

@@ -29,7 +29,7 @@ final class EmbyPlaybackSession: PlaybackTranscodingProvider {
     }
 
     func update(position: Double, paused: Bool, rate: Float, remembersProgress: Bool, ready: Bool) {
-        guard !stopped, position.isFinite, ready else { return }
+        guard source.isAccessCurrent, !stopped, position.isFinite, ready else { return }
         let changed = lastPaused != paused || lastRate != rate
         lastPosition = position; lastPaused = paused; lastRate = rate
         self.remembersProgress = remembersProgress
@@ -52,6 +52,7 @@ final class EmbyPlaybackSession: PlaybackTranscodingProvider {
         lastReport = Date()
         reportChain = Task {
             await previous?.value
+            guard source.isAccessCurrent else { return }
             await repository.report(source: source, itemID: itemID, playSessionID: sessionID,
                                                 position: position, mediaSourceID: mediaSourceID,
                                                 paused: paused, action: action, playMethod: method,
@@ -60,7 +61,7 @@ final class EmbyPlaybackSession: PlaybackTranscodingProvider {
     }
 
     func didSeek(to position: Double, paused: Bool) {
-        guard !stopped, position.isFinite else { return }
+        guard source.isAccessCurrent, !stopped, position.isFinite else { return }
         lastPosition = position; lastPaused = paused
         if started { enqueue(action: "progress") }
     }
@@ -74,22 +75,23 @@ final class EmbyPlaybackSession: PlaybackTranscodingProvider {
         let repository = self.repository
         reportChain = Task {
             await previous?.value
-            for id in ids { await repository.stopTranscoding(source: source, playSessionID: id) }
+            for id in ids { guard source.isAccessCurrent else { return }; await repository.stopTranscoding(source: source, playSessionID: id) }
         }
         return reportChain
     }
 
     func transcode(position: Double, forceVideoTranscode: Bool = false) async throws -> TranscodedPlaybackResource {
-        guard !stopped else { throw CancellationError() }
+        guard source.isAccessCurrent, !stopped else { throw CancellationError() }
         if let failedID = pendingTranscodeID {
             await repository.stopTranscoding(source: source, playSessionID: failedID)
             transcodeSessionIDs.remove(failedID)
             pendingTranscodeID = nil
         }
+        guard source.isAccessCurrent, !stopped else { throw CancellationError() }
         let result = try await repository.transcodedResource(item: item, source: source, position: position,
                                                               forceVideoTranscode: forceVideoTranscode)
-        guard !stopped else {
-            await repository.stopTranscoding(source: source, playSessionID: result.sessionID)
+        guard source.isAccessCurrent, !stopped else {
+            if source.isAccessCurrent { await repository.stopTranscoding(source: source, playSessionID: result.sessionID) }
             throw CancellationError()
         }
         transcodeSessionIDs.insert(result.sessionID)
@@ -98,7 +100,7 @@ final class EmbyPlaybackSession: PlaybackTranscodingProvider {
     }
 
     func didActivateTranscoding() {
-        guard let newID = pendingTranscodeID else { return }
+        guard source.isAccessCurrent, !stopped, let newID = pendingTranscodeID else { return }
         pendingTranscodeID = nil
         let oldID = playSessionID
         if started { enqueue(action: "stopped") }
@@ -110,7 +112,7 @@ final class EmbyPlaybackSession: PlaybackTranscodingProvider {
         let repository = self.repository
         reportChain = Task {
             await previous?.value
-            if oldID != newID { await repository.stopTranscoding(source: source, playSessionID: oldID) }
+            if source.isAccessCurrent, oldID != newID { await repository.stopTranscoding(source: source, playSessionID: oldID) }
         }
         transcodeSessionIDs.remove(oldID)
     }

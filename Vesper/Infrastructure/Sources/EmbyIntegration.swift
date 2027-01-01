@@ -21,13 +21,23 @@ enum MediaSourceServices {
 
 actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, MediaSourcePlaybackService, MediaSourcePlaybackReportingService, MediaSourceArtworkService, MediaSourceRecordService, MediaSourceIdentityService, MediaSourcePlaybackRecordReadService, MediaSourceRouteService {
     static let shared = EmbyRepository()
-    private let clientProvider: @MainActor @Sendable (MediaSource) throws -> EmbyAPIClient
+    private let suppliedClientProvider: @MainActor @Sendable (MediaSource) throws -> EmbyAPIClient
     private var itemImages: [String: [EmbyItemImage]] = [:]
 
     init(clientProvider: @escaping @MainActor @Sendable (MediaSource) throws -> EmbyAPIClient = {
         try EmbyAccountStore.shared.client(for: $0)
     }) {
-        self.clientProvider = clientProvider
+        self.suppliedClientProvider = clientProvider
+    }
+
+    private func clientProvider(_ source: MediaSource) async throws -> EmbyAPIClient {
+        try source.requireCurrent()
+        let client = try await suppliedClientProvider(source)
+        try source.requireCurrent()
+        try client.requireCurrent()
+        guard client.operationContext === source.operationContext,
+              client.userID == source.embyBinding?.identity?.userID else { throw SourceIdentityFailure.stale }
+        return client
     }
 
     /// Search the whole selected server, independently of the currently open library.
@@ -229,13 +239,14 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func detailMetadata(for item: MediaItem, source: MediaSource) async throws -> EmbyDetailMetadata {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let (client, response) = try await detailSnapshot(for: item, source: source)
         let credits = (response["People"] as? [[String: Any]] ?? []).enumerated().compactMap { index, value -> EmbyCredit? in
             guard let name = (value["Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty else { return nil }
             let id = (value["Id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let image = id.map { id in
-                MediaItem(id: MediaID(sourceID: source.id, localID: id), title: name, resource: nil,
+                MediaItem(id: source.mediaID(localID: id), title: name, resource: nil,
                           embyItemType: "Person",
                           imageURL: client.imageURL(itemID: id, tag: value["PrimaryImageTag"] as? String, width: 200))
             }
@@ -272,7 +283,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         if resolved.embyItemType == "Episode",
            let id = response["SeriesId"] as? String, !id.isEmpty, id != item.id.localID,
            let name = response["SeriesName"] as? String, !name.isEmpty {
-            parentSeries = MediaItem(id: MediaID(sourceID: source.id, localID: id), title: name,
+            parentSeries = MediaItem(id: source.mediaID(localID: id), title: name,
                                      resource: nil, isContainer: true, embyItemID: id, embyItemType: "Series",
                                      imageURL: client.imageURL(itemID: id, tag: response["SeriesPrimaryImageTag"] as? String))
         } else {
@@ -335,7 +346,8 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func seriesSeasonCount(for series: MediaItem, source: MediaSource) async throws -> Int {
-        guard series.id.sourceID == source.id else { throw EmbyError.invalidResponse }
+        guard source.matches(series.id) else { throw SourceIdentityFailure.stale }
+        guard source.matches(series.id) else { throw EmbyError.invalidResponse }
         let client = try await clientProvider(source)
         var query = ["EnableTotalRecordCount": "true"]
         if let userID = source.emby?.userID { query["UserId"] = userID }
@@ -345,6 +357,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func seriesEpisodes(for series: MediaItem, source: MediaSource, limit: Int? = nil) async throws -> [EmbyEpisode] {
+        guard source.matches(series.id) else { throw SourceIdentityFailure.stale }
         let client = try await clientProvider(source)
         let pageLimit = min(100, max(1, limit ?? 100))
         var query = ["Fields": "Overview,MediaStreams,MediaSources,RunTimeTicks", "Limit": String(pageLimit),
@@ -403,6 +416,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func similarTitles(for item: MediaItem, source: MediaSource) async throws -> [MediaItem] {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let client = try await clientProvider(source)
         var query = ["Limit": "20", "Fields": "Genres,PremiereDate,Overview,Status,OfficialRating,CommunityRating,Studios"]
         if let userID = source.emby?.userID { query["UserId"] = userID }
@@ -417,29 +431,34 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     // Public user actions accept the item itself: Movie, Series and Episode all use
     // the same endpoints. Never substitute a media-source/version ID for the item ID.
     func setPlayed(_ played: Bool, for item: MediaItem, source: MediaSource) async throws {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let (client, userID) = try await userActionClient(item, source: source)
         _ = try await client.send("Users/\(userID)/PlayedItems/\(item.id.localID)",
                                   method: played ? "POST" : "DELETE")
     }
 
     func setFavorite(_ favorite: Bool, for item: MediaItem, source: MediaSource) async throws {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let (client, userID) = try await userActionClient(item, source: source)
         _ = try await client.send("Users/\(userID)/FavoriteItems/\(item.id.localID)",
                                   method: favorite ? "POST" : "DELETE")
     }
 
     func clearProgress(for item: MediaItem, source: MediaSource) async throws {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         try await setPlayed(false, for: item, source: source)
     }
 
     private func userActionClient(_ item: MediaItem, source: MediaSource) async throws -> (EmbyAPIClient, String) {
-        guard item.id.sourceID == source.id, !item.id.localID.isEmpty else { throw EmbyError.invalidResponse }
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
+        guard source.matches(item.id), !item.id.localID.isEmpty else { throw EmbyError.invalidResponse }
         guard let userID = source.emby?.userID else { throw EmbyError.missingAccount }
         return (try await clientProvider(source), userID)
     }
 
     // Shared dispatcher used by PlaybackSession's per-item serialized write queue.
     func updatePlaybackRecord(for item: MediaItem, source: MediaSource, change: EmbyPlaybackRecordChange) async throws {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         switch change {
         case .clearProgress: try await clearProgress(for: item, source: source)
         case .setPlayed(let value): try await setPlayed(value, for: item, source: source)
@@ -448,14 +467,16 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func details(for item: MediaItem, source: MediaSource) async throws -> EmbyItemDetails {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let (_, response) = try await detailSnapshot(for: item, source: source)
         return itemDetails(response, item: item, source: source)
     }
 
     /// Shared Movie/Series/Episode detail transport and error context.
     private func detailSnapshot(for item: MediaItem, source: MediaSource) async throws -> (EmbyAPIClient, EmbyJSON) {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         do {
-            guard item.id.sourceID == source.id else { throw EmbyError.invalidResponse }
+            guard source.matches(item.id) else { throw EmbyError.invalidResponse }
             let client = try await clientProvider(source)
             return (client, try await fetchDetailItem(item, source: source, client: client))
         } catch is CancellationError {
@@ -467,6 +488,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     private func fetchDetailItem(_ item: MediaItem, source: MediaSource, client: EmbyAPIClient) async throws -> EmbyJSON {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let id = item.id.localID
         if let userID = source.emby?.userID {
             return try await client.get("Users/\(userID)/Items/\(id)")
@@ -595,6 +617,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func playbackResource(item: MediaItem, source: MediaSource, position: Double) async throws -> EmbyPlaybackResource {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         guard let itemID = item.embyItemID else { throw EmbyError.invalidResponse }
         let client = try await clientProvider(source)
         var payload: [String: Any] = ["MaxStreamingBitrate": 120_000_000,
@@ -638,6 +661,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
 
     func transcodedResource(item: MediaItem, source: MediaSource, position: Double,
                             forceVideoTranscode: Bool = false) async throws -> EmbyTranscodeResult {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         guard let itemID = item.embyItemID, let userID = source.emby?.userID else { throw EmbyError.invalidResponse }
         let client = try await clientProvider(source)
         var payload: [String: Any] = ["UserId": userID, "StartTimeTicks": Int64(max(0, position) * 10_000_000),
@@ -712,7 +736,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                 logoURL = nil
             }
             let played = (value["UserData"] as? [String: Any])?["Played"] as? Bool
-            var item = MediaItem(id: MediaID(sourceID: source.id, localID: id), title: name,
+            var item = MediaItem(id: source.mediaID(localID: id), title: name,
                                  resource: nil,
                                  subtitle: (value["ProductionYear"] as? NSNumber).map { String($0.intValue) },
                                  isContainer: folder || type == "Series" || type == "Season",
@@ -752,6 +776,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func featuredPosterCandidates(for item: MediaItem, source: MediaSource) async -> [URL] {
+        guard source.matches(item.id) else { return [] }
         guard let client = try? await clientProvider(source),
               let response = try? await client.get("Items/\(item.id.localID)/RemoteImages", query: [
                 "Type": "Primary", "IncludeAllLanguages": "true", "Limit": "50"
@@ -767,6 +792,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     }
 
     func featuredLogoData(for item: MediaItem, source: MediaSource) async -> Data? {
+        guard source.matches(item.id) else { return nil }
         guard let client = try? await clientProvider(source),
               !Task.isCancelled else { return nil }
         // The mapped URL includes the server tag and may belong to a parent item.
@@ -795,6 +821,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     func artworkData(for item: MediaItem, source: MediaSource, purpose: EmbyArtworkPurpose,
                      orientation: EmbyImageOrientation = .portrait, allowsRemotePrimary: Bool = false,
                      prefersLandscapeMovieArtwork: Bool = false) async -> Data? {
+        guard source.matches(item.id) else { return nil }
         switch purpose {
         case .logo:
             return await featuredLogoData(for: item, source: source)
@@ -811,6 +838,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     func thumbnailData(for item: MediaItem, source: MediaSource,
                        orientation: EmbyImageOrientation, allowsRemotePrimary: Bool = false,
                        prefersLandscapeMovieArtwork: Bool = false) async -> Data? {
+        guard source.matches(item.id) else { return nil }
         guard let client = try? await clientProvider(source) else { return nil }
         if item.embyItemType == "Person" {
             guard let imageURL = item.imageURL, client.sameOrigin(imageURL) else { return nil }
@@ -824,7 +852,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                 item.imageURL ?? client.imageURL(itemID: item.id.localID, tag: nil)
             ]
             for url in candidates.compactMap({ $0 }) where client.sameOrigin(url) {
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled, source.isAccessCurrent else { return nil }
                 if let data = await fetchThumbnail(url, client: client) { return data }
             }
             return nil
@@ -836,7 +864,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                                                   preferredTypes: types, preferredOrientation: .landscape,
                                                   allowedTypes: Set(types), requiresOrientation: true)
             for url in candidates where client.sameOrigin(url) {
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled, source.isAccessCurrent else { return nil }
                 if let data = await fetchThumbnail(url, client: client) { return data }
             }
         }
@@ -859,10 +887,11 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         }
         if isPosterItem && allowsRemotePrimary {
             for url in await featuredPosterCandidates(for: item, source: source) {
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled, source.isAccessCurrent else { return nil }
                 var request = URLRequest(url: url, timeoutInterval: 8)
                 request.httpShouldHandleCookies = false
-                guard let (data, response) = try? await EmbyNetworkSession.shared.data(for: request),
+                guard source.isAccessCurrent, let (data, response) = try? await EmbyNetworkSession.shared.data(for: request),
+                      source.isAccessCurrent,
                       (response as? HTTPURLResponse)?.statusCode == 200,
                       data.count <= 8 * 1024 * 1024 else { continue }
                 #if canImport(ImageIO)
@@ -876,13 +905,14 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                                           allowedTypes: Set(preferredTypes),
                                           requiresOrientation: item.isContainer && !isPosterItem && orientation == .landscape)
             where client.sameOrigin(image) {
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled, source.isAccessCurrent else { return nil }
             if let data = await fetchThumbnail(image, client: client) { return data }
         }
         return nil
     }
 
     func screenshotURLs(for item: MediaItem, source: MediaSource) async -> [URL] {
+        guard source.matches(item.id) else { return [] }
         guard let client = try? await clientProvider(source) else { return [] }
         let urls = await selectedImages(for: item, source: source, client: client,
                                         preferredTypes: ["Screenshot"], allowedTypes: ["Screenshot"])
@@ -897,6 +927,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
     private func selectedImages(for item: MediaItem, source: MediaSource, client: EmbyAPIClient,
                                 preferredTypes: [String], preferredOrientation: EmbyImageOrientation? = nil,
                                 allowedTypes: Set<String>? = nil, requiresOrientation: Bool = false) async -> [URL] {
+        guard source.matches(item.id) else { return [] }
         let cacheKey = "\(AppCacheStore.scope(for: source))|\(item.id.localID)"
         let images: [EmbyItemImage]
         if let cached = itemImages[cacheKey] {
@@ -915,6 +946,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                       let height = row["Height"] as? Int, height > 0 else { return nil }
                 return EmbyItemImage(type: type, index: index, width: width, height: height)
             }
+            guard source.isAccessCurrent else { return [] }
             itemImages[cacheKey] = images
         }
 
@@ -950,7 +982,9 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
             request.setValue(value, forHTTPHeaderField: name)
         }
         do {
+            try client.requireCurrent()
             let (data, response) = try await EmbyNetworkSession.shared.data(for: request)
+            try client.requireCurrent()
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
             return data
         } catch { return nil }
@@ -978,6 +1012,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
 
 extension EmbyRepository {
     func traktShowIdentity(for show: MediaItem, source: MediaSource) async throws -> TraktMediaIdentity? {
+        guard source.matches(show.id) else { throw SourceIdentityFailure.stale }
         let (_, detail) = try await detailSnapshot(for: show, source: source)
         guard detail["Type"] as? String == "Series" else { return nil }
         let ids = TraktMediaIdentity.supportedIDs(detail["ProviderIds"] as? [String: String] ?? [:])
@@ -986,6 +1021,7 @@ extension EmbyRepository {
     }
 
     func traktIdentity(for item: MediaItem, source: MediaSource) async throws -> TraktMediaIdentity? {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let (client, detail) = try await detailSnapshot(for: item, source: source)
         let type = detail["Type"] as? String
         guard type == "Movie" || type == "Episode" else { return nil }
@@ -994,7 +1030,7 @@ extension EmbyRepository {
         guard type == "Episode", let seriesID = detail["SeriesId"] as? String, !seriesID.isEmpty,
               let season = detail["ParentIndexNumber"] as? Int, season >= 0,
               let episode = detail["IndexNumber"] as? Int, episode > 0 else { return nil }
-        let series = MediaItem(id: MediaID(sourceID: source.id, localID: seriesID), title: "", resource: nil)
+        let series = MediaItem(id: source.mediaID(localID: seriesID), title: "", resource: nil)
         let parent = try await fetchDetailItem(series, source: source, client: client)
         let showIDs = TraktMediaIdentity.supportedIDs(parent["ProviderIds"] as? [String: String] ?? [:])
         guard !showIDs.isEmpty else { return nil }
@@ -1002,13 +1038,14 @@ extension EmbyRepository {
     }
 
     func skipIdentity(for item: MediaItem, source: MediaSource) async throws -> EmbySkipIdentity? {
+        guard source.matches(item.id) else { throw SourceIdentityFailure.stale }
         let (client, detail) = try await detailSnapshot(for: item, source: source)
         let type = detail["Type"] as? String
         if type == "Episode" {
             guard let seriesID = detail["SeriesId"] as? String,
                   let season = detail["ParentIndexNumber"] as? Int,
                   let episode = detail["IndexNumber"] as? Int else { return nil }
-            let series = MediaItem(id: MediaID(sourceID: source.id, localID: seriesID), title: "", resource: nil)
+            let series = MediaItem(id: source.mediaID(localID: seriesID), title: "", resource: nil)
             let parent = try await fetchDetailItem(series, source: source, client: client)
             return EmbySkipIdentity(providers: parent["ProviderIds"] as? [String: String] ?? [:], season: season, episode: episode,
                                     title: parent["Name"] as? String ?? detail["SeriesName"] as? String)

@@ -1,0 +1,334 @@
+import Foundation
+import CryptoKit
+
+enum SourceIdentityFailure: Error { case unbound, stale, invalidIdentity, corrupt, storage, uncertain }
+
+enum EmbyAuthenticationValidation {
+    static func server(_ info: EmbyJSON) throws -> String {
+        guard let id = info["Id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw EmbyError.invalidResponse
+        }
+        return id
+    }
+    static func user(_ result: EmbyJSON, serverID: String) throws -> (EmbyIdentity, String) {
+        guard let token = result["AccessToken"] as? String, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let user = result["User"] as? [String: Any], let userID = user["Id"] as? String else { throw EmbyError.authentication }
+        let identity = try EmbyIdentity(serverID: serverID, userID: userID)
+        for extra in [result["ServerId"] as? String, user["ServerId"] as? String].compactMap({ $0 }) {
+            guard extra == serverID else { throw EmbyError.authentication }
+        }
+        return (identity, token)
+    }
+}
+
+struct EmbyIdentity: Codable, Hashable, Sendable {
+    let serverID: String
+    let userID: String
+
+    init(serverID: String, userID: String) throws {
+        guard !serverID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SourceIdentityFailure.invalidIdentity
+        }
+        self.serverID = serverID; self.userID = userID
+    }
+
+    var namespace: String {
+        // An array encoding preserves opaque IDs, including embedded separators.
+        guard let bytes = try? JSONEncoder().encode(["vesper-records-2", serverID, userID]) else { preconditionFailure("String arrays must encode") }
+        return "emby2-" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct EmbySourceBinding: Codable, Equatable, Sendable {
+    var version = 2
+    let identity: EmbyIdentity?
+    let guestID: UUID?
+    let credentialRevision: UUID
+    let activationID: UUID
+
+    init(identity: EmbyIdentity?) {
+        self.identity = identity
+        guestID = identity == nil ? UUID() : nil
+        credentialRevision = UUID(); activationID = UUID()
+    }
+
+    var namespace: String { identity?.namespace ?? "guest2-\(guestID?.uuidString ?? "invalid")" }
+    var isValid: Bool {
+        version == 2 && ((identity != nil && guestID == nil) || (identity == nil && guestID != nil))
+            && (identity.map { (try? EmbyIdentity(serverID: $0.serverID, userID: $0.userID)) != nil } ?? true)
+    }
+}
+
+/// A process-local capability. Codable sources never serialize or recreate it.
+final class EmbyOperationContext: @unchecked Sendable {
+    let sourceID: UUID
+    let binding: EmbySourceBinding
+    private let lock = NSRecursiveLock()
+    private var valid = true
+
+    init(sourceID: UUID, binding: EmbySourceBinding) { self.sourceID = sourceID; self.binding = binding }
+    var isCurrent: Bool { lock.lock(); defer { lock.unlock() }; return valid }
+    func requireCurrent() throws { if !isCurrent { throw SourceIdentityFailure.stale } }
+    func invalidate() { lock.lock(); valid = false; lock.unlock() }
+    func withCurrentCommit<T>(_ body: () throws -> T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        guard valid else { throw SourceIdentityFailure.stale }
+        return try body()
+    }
+    func matches(_ id: MediaID, personal: Bool = false) -> Bool {
+        isCurrent && id.sourceID == sourceID && id.recordNamespace == binding.namespace
+            && (!personal || binding.identity != nil)
+    }
+}
+
+@MainActor
+final class EmbyIdentityAuthority {
+    private var active: [UUID: EmbyOperationContext] = [:]
+    func activate(sourceID: UUID, binding: EmbySourceBinding) throws -> EmbyOperationContext {
+        guard binding.isValid else { throw SourceIdentityFailure.invalidIdentity }
+        active[sourceID]?.invalidate()
+        let context = EmbyOperationContext(sourceID: sourceID, binding: binding)
+        active[sourceID] = context
+        return context
+    }
+    func context(for source: MediaSource) throws -> EmbyOperationContext {
+        guard let binding = source.embyBinding, let captured = source.operationContext,
+              let current = active[source.id], captured === current, binding == current.binding else {
+            throw SourceIdentityFailure.unbound
+        }
+        try current.requireCurrent()
+        return current
+    }
+    func invalidate(_ id: UUID) { active.removeValue(forKey: id)?.invalidate() }
+}
+
+struct EmbyCredentialRecord: Codable, Equatable, Sendable {
+    var version = 2
+    let sourceID: UUID
+    let binding: EmbySourceBinding
+    let token: String?
+    let deviceID: String
+    let customHeaders: [String: String]
+    var slot: String { "v2/\(sourceID)/\(binding.credentialRevision)" }
+    func matches(_ source: MediaSource) -> Bool {
+        guard version == 2, sourceID == source.id, binding == source.embyBinding, binding.isValid else { return false }
+        if let identity = binding.identity {
+            return identity.serverID == source.emby?.serverID && identity.userID == source.emby?.userID
+                && token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false && !deviceID.isEmpty
+        }
+        return source.emby?.userID == nil && token == nil
+    }
+}
+
+@MainActor
+protocol EmbyCredentialVault {
+    func read(slot: String) throws -> EmbyCredentialRecord?
+    func add(_ credential: EmbyCredentialRecord) throws
+}
+
+@MainActor
+enum BoundEmbyCredentials {
+    static func capture(source: MediaSource, authority: EmbyIdentityAuthority,
+                        vault: any EmbyCredentialVault) throws -> EmbyCredentialRecord {
+        let context = try authority.context(for: source)
+        guard let binding = source.embyBinding,
+              let record = try vault.read(slot: "v2/\(source.id)/\(binding.credentialRevision)"),
+              record.matches(source) else { throw SourceIdentityFailure.unbound }
+        try context.requireCurrent()
+        return record
+    }
+    static func restore(source: MediaSource, authority: EmbyIdentityAuthority,
+                        vault: any EmbyCredentialVault) -> MediaSource {
+        var restored = source
+        restored.operationContext = nil
+        guard let binding = source.embyBinding,
+              let record = try? vault.read(slot: "v2/\(source.id)/\(binding.credentialRevision)"),
+              record.matches(source) else { authority.invalidate(source.id); return restored }
+        restored.operationContext = try? authority.activate(sourceID: source.id, binding: binding)
+        return restored
+    }
+}
+
+/// Used by the production record coordinator. A queued closure never upgrades
+/// its captured source to a later activation, even after an A-B-A transition.
+@MainActor
+final class IdentityMutationQueue {
+    private var pending: [MediaID: (UUID, Task<Void, Error>)] = [:]
+    func enqueue(itemID: MediaID, source: MediaSource,
+                 operation: @escaping @MainActor () async throws -> Void) -> Task<Void, Error> {
+        let previous = pending[itemID]?.1
+        let revision = UUID()
+        let task = Task { [weak self] in
+            if let previous { _ = await previous.result }
+            defer { if self?.pending[itemID]?.0 == revision { self?.pending[itemID] = nil } }
+            try Task.checkCancellation()
+            guard source.permitsPersonalRecord(itemID) else { throw SourceIdentityFailure.stale }
+            try await operation()
+            try source.requireCurrent()
+        }
+        pending[itemID] = (revision, task)
+        return task
+    }
+}
+
+/// A continuation is explicit and contains media data, never credentials.
+/// Only a newly activated lease for the same data identity can consume it.
+struct SourcePlaybackCheckpoint {
+    let sourceID: UUID
+    let namespace: String?
+    let retiredActivation: UUID?
+    let item: MediaItem
+    let queue: [MediaItem]
+    let position: Double
+    let rate: Float
+    let playing: Bool
+    init(source: MediaSource, item: MediaItem, queue: [MediaItem], position: Double, rate: Float, playing: Bool) throws {
+        guard source.permitsPersonalRecord(item.id), position.isFinite, position >= 0 else { throw SourceIdentityFailure.stale }
+        sourceID = source.id; namespace = source.recordNamespace; retiredActivation = source.embyBinding?.activationID
+        self.item = item; self.queue = queue.filter { source.matches($0.id) }
+        self.position = position; self.rate = rate; self.playing = playing
+    }
+    func canResume(with source: MediaSource) -> Bool {
+        source.id == sourceID && source.recordNamespace == namespace && source.permitsPersonalRecord(item.id)
+            && source.embyBinding?.activationID != retiredActivation
+    }
+}
+
+/// The adapter returns raw Data unchanged, and preserves old dictionaries as plist bytes.
+@MainActor
+protocol IdentityValueStorage {
+    func read(_ key: String) throws -> Data?
+    func write(_ data: Data, key: String) throws
+}
+
+@MainActor
+final class DefaultsIdentityStorage: IdentityValueStorage {
+    let defaults: UserDefaults
+    init(_ defaults: UserDefaults) { self.defaults = defaults }
+    func read(_ key: String) throws -> Data? {
+        guard let object = defaults.object(forKey: key) else { return nil }
+        if let bytes = object as? Data { return bytes }
+        return try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0)
+    }
+    func write(_ data: Data, key: String) throws { defaults.set(data, forKey: key) }
+}
+
+struct SourceSnapshot: Codable {
+    var schemaVersion = 2
+    var commitID = UUID()
+    var sources: [MediaSource]
+    var selectedID: UUID?
+}
+
+@MainActor
+final class SourceSnapshotStorage {
+    static let key = "sources.snapshot.v2"
+    private let storage: any IdentityValueStorage
+    init(storage: any IdentityValueStorage) { self.storage = storage }
+    func load() throws -> SourceSnapshot? {
+        guard let bytes = try storage.read(Self.key) else { return nil }
+        let snapshot = try JSONDecoder().decode(SourceSnapshot.self, from: bytes)
+        guard snapshot.schemaVersion == 2,
+              Set(snapshot.sources.map(\.id)).count == snapshot.sources.count else { throw SourceIdentityFailure.corrupt }
+        return snapshot
+    }
+    func commit(_ snapshot: SourceSnapshot) throws {
+        let old = try storage.read(Self.key)
+        let candidate = try JSONEncoder().encode(snapshot)
+        do {
+            try storage.write(candidate, key: Self.key)
+            guard try storage.read(Self.key) == candidate else { throw SourceIdentityFailure.storage }
+        } catch {
+            // A set may have succeeded before the adapter reported an error.
+            let actual: Data?
+            do { actual = try storage.read(Self.key) } catch { throw SourceIdentityFailure.uncertain }
+            if actual == candidate { return }
+            if actual == old { throw SourceIdentityFailure.storage }
+            throw SourceIdentityFailure.uncertain
+        }
+    }
+}
+
+@MainActor
+final class SourceSaveFence {
+    struct Ticket {
+        let sourceID: UUID
+        let attempt: UUID
+        let revision: Int
+        let activation: UUID?
+    }
+    private var revisions: [UUID: Int] = [:]
+    private var attempts: [UUID: UUID] = [:]
+    func begin(_ id: UUID, binding: EmbySourceBinding?) -> Ticket {
+        let attempt = UUID(); attempts[id] = attempt
+        return Ticket(sourceID: id, attempt: attempt, revision: revisions[id, default: 0], activation: binding?.activationID)
+    }
+    func touch(_ id: UUID) { revisions[id, default: 0] += 1; attempts[id] = nil }
+    func require(_ ticket: Ticket, binding: EmbySourceBinding?) throws {
+        guard attempts[ticket.sourceID] == ticket.attempt,
+              revisions[ticket.sourceID, default: 0] == ticket.revision,
+              ticket.activation == binding?.activationID else { throw SourceIdentityFailure.stale }
+    }
+}
+
+/// Shared synchronous commit decision used by the app and fault-injection checks.
+@MainActor
+enum SourceBindingCommit {
+    static func publish(candidate: MediaSource, credential: EmbyCredentialRecord?, current: [MediaSource],
+                        selectedID: UUID?, ticket: SourceSaveFence.Ticket, fence: SourceSaveFence,
+                        vault: any EmbyCredentialVault, snapshots: SourceSnapshotStorage) throws -> SourceSnapshot {
+        try Task.checkCancellation()
+        guard candidate.id == ticket.sourceID, candidate.kind == .emby,
+              candidate.embyBinding?.isValid == true else { throw SourceIdentityFailure.invalidIdentity }
+        let original = current.first { $0.id == candidate.id }
+        try fence.require(ticket, binding: original?.embyBinding)
+        if credential == nil {
+            guard candidate.embyBinding == original?.embyBinding, original?.isAccessCurrent == true else { throw SourceIdentityFailure.unbound }
+        }
+        if let credential {
+            guard credential.matches(candidate) else { throw SourceIdentityFailure.invalidIdentity }
+            try vault.add(credential)
+            guard try vault.read(slot: credential.slot) == credential else { throw SourceIdentityFailure.storage }
+        }
+        try fence.require(ticket, binding: original?.embyBinding)
+        var sources = current
+        if let index = sources.firstIndex(where: { $0.id == candidate.id }) { sources[index] = candidate }
+        else { sources.append(candidate) }
+        let snapshot = SourceSnapshot(sources: sources, selectedID: selectedID ?? candidate.id)
+        try snapshots.commit(snapshot)
+        fence.touch(candidate.id)
+        return snapshot
+    }
+}
+
+extension MediaSource {
+    var recordNamespace: String? { kind == .emby ? embyBinding?.namespace : nil }
+    var hasPersonalIdentity: Bool { kind != .emby || embyBinding?.identity != nil }
+    var isAccessCurrent: Bool {
+        guard kind == .emby else { return true }
+        guard let binding = embyBinding, binding.isValid, let context = operationContext,
+              context.sourceID == id, context.binding == binding, context.isCurrent,
+              let server = emby?.serverID, !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if let identity = binding.identity { return identity.serverID == server && identity.userID == emby?.userID }
+        return emby?.userID == nil
+    }
+    func requireCurrent() throws {
+        guard kind == .emby else { return }
+        guard isAccessCurrent, let operationContext else { throw SourceIdentityFailure.unbound }
+        try operationContext.requireCurrent()
+    }
+    func mediaID(localID: String) -> MediaID {
+        MediaID(sourceID: id, localID: localID, recordNamespace: kind == .emby ? recordNamespace ?? "unbound" : nil)
+    }
+    func matches(_ mediaID: MediaID) -> Bool {
+        mediaID.sourceID == id && mediaID.recordNamespace == recordNamespace && isAccessCurrent
+    }
+    func permitsPersonalRecord(_ mediaID: MediaID) -> Bool { hasPersonalIdentity && matches(mediaID) }
+    func withCurrentCommit<T>(_ body: () throws -> T) throws -> T {
+        if kind != .emby { return try body() }
+        try requireCurrent()
+        guard let operationContext else { throw SourceIdentityFailure.unbound }
+        return try operationContext.withCurrentCommit(body)
+    }
+}

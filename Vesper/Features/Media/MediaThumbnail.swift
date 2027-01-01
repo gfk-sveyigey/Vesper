@@ -268,7 +268,7 @@ final class MediaThumbnailLoader {
     }
 
     func featuredArtwork(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService = MediaSourceServices.artwork) async -> EmbyFeaturedArtwork {
-        guard item.id.sourceID == source.id else { return .init() }
+        guard source.matches(item.id) else { return .init() }
         let scope = AppCacheStore.scope(for: source)
         async let logo = Self.prepareForDisplay(featuredLogo(for: item, source: source, service: service),
                                                cacheKey: "\(scope)|\(item.id.localID)|logo")
@@ -280,27 +280,27 @@ final class MediaThumbnailLoader {
     private func featuredLogo(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService) async -> Data? {
         let key = "featured-logo|\(AppCacheStore.scope(for: source))|\(item.id.localID)"
         let (cached, generation) = await AppCacheStore.shared.image(key: key)
-        if let cached, UIImage(data: cached) != nil { return cached }
+        if source.isAccessCurrent, let cached, UIImage(data: cached) != nil { return cached }
         guard let data = await service.artworkData(for: item, source: source, purpose: .logo, orientation: .landscape, allowsRemotePrimary: false, prefersLandscapeMovieArtwork: false),
-              UIImage(data: data) != nil, !Task.isCancelled else { return nil }
-        await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
+              UIImage(data: data) != nil, source.isAccessCurrent, !Task.isCancelled else { return nil }
+        await AppCacheStore.shared.saveImage(data, key: key, generation: generation, context: source.operationContext)
         return data
     }
 
     private func textlessPoster(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService) async -> Data? {
         let key = "featured-textless|\(AppCacheStore.embyArtworkKey(for: item, source: source))"
         let (cached, generation) = await AppCacheStore.shared.image(key: key)
-        if let cached, UIImage(data: cached) != nil { return cached }
+        if source.isAccessCurrent, let cached, UIImage(data: cached) != nil { return cached }
         for url in await service.featuredPosterCandidates(for: item, source: source) {
-            guard !Task.isCancelled else { return nil }
+            guard source.isAccessCurrent, !Task.isCancelled else { return nil }
             // Provider artwork uses an unauthenticated request.
             var request = URLRequest(url: url, timeoutInterval: 8)
             request.httpShouldHandleCookies = false
             guard let (data, response) = try? await EmbyNetworkSession.shared.data(for: request),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   data.count <= 8 * 1024 * 1024, UIImage(data: data) != nil else { continue }
-            guard !Task.isCancelled else { return nil }
-            await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
+            guard source.isAccessCurrent, !Task.isCancelled else { return nil }
+            await AppCacheStore.shared.saveImage(data, key: key, generation: generation, context: source.operationContext)
             return data
         }
         return nil
@@ -310,29 +310,33 @@ final class MediaThumbnailLoader {
               imageOrientation: EmbyImageOrientation = .portrait,
               allowsRemotePrimary: Bool = true, diagnostics: Bool = false, cacheOnly: Bool = false,
               prefersLandscapeMovieArtwork: Bool = false) async -> Data? {
-        guard item.id.sourceID == source.id, !Task.isCancelled else { return nil }
+        guard source.matches(item.id), !Task.isCancelled else { return nil }
         switch source.kind {
         case .emby:
             let prefersLandscape = prefersLandscapeMovieArtwork && item.embyItemType == "Movie"
             let variant = prefersLandscape ? "|movie-landscape" : ""
             let key = "\(AppCacheStore.embyArtworkKey(for: item, source: source))|\(imageOrientation.rawValue)\(variant)"
             let (data, generation) = await AppCacheStore.shared.image(key: key)
-            if let data, UIImage(data: data) != nil { return data }
-            let requestKey = "\(key)|\(generation)|remote:\(allowsRemotePrimary)"
-            if let pending = pendingEmbyImages[requestKey] { return await pending.value }
-            guard !cacheOnly, !Task.isCancelled else { return nil }
+            if source.isAccessCurrent, let data, UIImage(data: data) != nil { return data }
+            let requestKey = "\(key)|\(generation)|\(source.embyBinding?.activationID.uuidString ?? "device")|remote:\(allowsRemotePrimary)"
+            if let pending = pendingEmbyImages[requestKey] {
+                let data = await pending.value
+                return source.isAccessCurrent ? data : nil
+            }
+            guard source.isAccessCurrent, !cacheOnly, !Task.isCancelled else { return nil }
             let task = Task { () -> Data? in
                 defer { pendingEmbyImages[requestKey] = nil }
                 guard let data = await service.artworkData(for: item, source: source,
                             purpose: item.embyItemType == "Person" ? .avatar : imageOrientation == .landscape ? .thumbnail : .poster,
                             orientation: imageOrientation, allowsRemotePrimary: allowsRemotePrimary,
                             prefersLandscapeMovieArtwork: prefersLandscape),
-                      UIImage(data: data) != nil else { return nil }
-                await AppCacheStore.shared.saveImage(data, key: key, generation: generation)
+                      UIImage(data: data) != nil, source.isAccessCurrent else { return nil }
+                await AppCacheStore.shared.saveImage(data, key: key, generation: generation, context: source.operationContext)
                 return data
             }
             pendingEmbyImages[requestKey] = task
-            return await task.value
+            let data = await task.value
+            return source.isAccessCurrent ? data : nil
         case .photos:
             let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             guard status == .authorized || status == .limited,
@@ -556,7 +560,7 @@ struct MediaThumbnailMenu<Actions: View>: ViewModifier {
                 } else if !showsEmbyFacts && (playback.savedProgress(for: item) > 0
                     || playback.history.contains(where: { $0.mediaID == item.id })) {
                     Button(source.kind == .emby ? "清除本地记录" : "清除播放进度", systemImage: "clock.arrow.circlepath") {
-                        playback.clearSavedProgress(for: item, removeFromHistory: historyEntry != nil)
+                        playback.clearSavedProgress(for: item, removeFromHistory: historyEntry != nil, context: source.operationContext)
                     }
                 }
                 if showsWatchActions || (source.kind == .emby && historyEntry != nil) {

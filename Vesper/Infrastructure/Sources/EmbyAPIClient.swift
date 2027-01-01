@@ -214,7 +214,16 @@ struct EmbyJSON: @unchecked Sendable {
     subscript(_ key: String) -> Any? { values[key] }
 }
 
+enum EmbyClientPurpose: Sendable { case bound, authentication }
+
 struct EmbyAPIClient: Sendable {
+    let operationContext: EmbyOperationContext?
+    let purpose: EmbyClientPurpose
+    private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    func requireCurrent() throws {
+        if let operationContext { try operationContext.requireCurrent() }
+        else if purpose != .authentication { throw SourceIdentityFailure.unbound }
+    }
     let baseURL: URL
     let token: String?
     let deviceID: String
@@ -222,7 +231,10 @@ struct EmbyAPIClient: Sendable {
     let userID: String?
     let customHeaders: [String: String]
 
-    init(configuration: EmbySourceConfiguration, token: String?, deviceID: String) throws {
+    init(configuration: EmbySourceConfiguration, token: String?, deviceID: String, operationContext: EmbyOperationContext? = nil, purpose: EmbyClientPurpose = .bound,
+         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await EmbyNetworkSession.shared.data(for: $0) }) throws {
+        self.transport = transport
+        self.operationContext = operationContext; self.purpose = purpose
         let reserved = ["authorization", "x-emby-token", "x-emby-authorization", "host", "content-length", "connection", "transfer-encoding"]
         guard configuration.customHeaders.allSatisfy({ name, value in
             Self.isSafeHeaderName(name) && Self.isSafeHeaderValue(value) && !reserved.contains(name.lowercased())
@@ -255,6 +267,10 @@ struct EmbyAPIClient: Sendable {
     }
 
     func send(_ path: String, method: String, query: [String: String] = [:], body: EmbyJSON? = nil) async throws -> EmbyJSON {
+        try requireCurrent()
+        if operationContext == nil {
+            guard ["System/Info/Public", "Users/AuthenticateByName", "System/Ext/ServerDomains"].contains(path) else { throw SourceIdentityFailure.unbound }
+        }
         var url = baseURL
         for component in path.split(separator: "/") { url.appendPathComponent(String(component)) }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw EmbyError.invalidAddress }
@@ -269,7 +285,9 @@ struct EmbyAPIClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: body.values)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await EmbyNetworkSession.shared.data(for: request)
+        try requireCurrent()
+        let (data, response) = try await transport(request)
+        try requireCurrent()
         guard let response = response as? HTTPURLResponse else { throw EmbyError.invalidResponse }
         switch response.statusCode {
         case 200..<300: break

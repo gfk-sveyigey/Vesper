@@ -5,10 +5,12 @@ import CryptoKit
 @MainActor
 struct SeriesPlaybackPreferences {
     private let key: String
+    private let context: EmbyOperationContext
 
     init?(source: MediaSource?, seriesID: String?) {
-        guard let source, source.kind == .emby, let seriesID, !seriesID.isEmpty else { return nil }
-        key = "player.series.v1." + Self.digest(MediaSourceCacheIdentity.scope(for: source) + "|" + seriesID)
+        guard let source, source.kind == .emby, source.hasPersonalIdentity, let context = source.operationContext, context.isCurrent, let seriesID, !seriesID.isEmpty else { return nil }
+        self.context = context
+        key = "player.series.v2." + Self.digest(MediaSourceCacheIdentity.scope(for: source) + "|" + seriesID)
     }
 
     init?(source: MediaSource?, episode: MediaItem?) {
@@ -85,7 +87,7 @@ struct SeriesPlaybackPreferences {
     }
 
     var choices: Choices {
-        guard let data = UserDefaults.standard.data(forKey: key),
+        guard context.isCurrent, let data = UserDefaults.standard.data(forKey: key),
               let saved = try? JSONDecoder().decode(Choices.self, from: data) else { return Choices() }
         return saved
     }
@@ -93,6 +95,6 @@ struct SeriesPlaybackPreferences {
     func update(_ change: (inout Choices) -> Void) {
         var value = choices
         change(&value)
-        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
+        if let data = try? JSONEncoder().encode(value) { try? context.withCurrentCommit { UserDefaults.standard.set(data, forKey: key) } }
     }
 }

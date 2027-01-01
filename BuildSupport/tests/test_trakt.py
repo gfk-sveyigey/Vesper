@@ -10,6 +10,17 @@ ROOT = Path(__file__).resolve().parents[2]
 SWIFTC = shutil.which(os.environ.get("SWIFTC", "swiftc"))
 
 
+def identity_units():
+    return [str(ROOT / path) for path in [
+        "Vesper/Infrastructure/Theme/VesperLocalization.swift",
+        "Vesper/Infrastructure/Sources/EmbyAPIClient.swift",
+        "Vesper/Infrastructure/Sources/Models/MediaModels.swift",
+        "Vesper/Infrastructure/Sources/SourceIdentity.swift",
+        "Vesper/Infrastructure/Playback/Models/PlaybackHistoryEntry.swift",
+        "Vesper/Infrastructure/Services/TraktSourceTasks.swift",
+    ]]
+
+
 def production_checks_source():
     source = (ROOT / "Vesper/Infrastructure/Services/TraktAccountStore.swift").read_text()
     values = source[source.index("struct TraktAccountSettings:"):source.index("/// Loading, seeking and decoder replacement")]
@@ -141,7 +152,7 @@ class TraktChecks(unittest.TestCase):
 }
 """)
             subprocess.run([SWIFTC, "-swift-version", "6", "-parse-as-library",
-                            str(unit), "-o", str(binary)], check=True)
+                            *identity_units(), str(unit), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
     def test_watched_mutations_sync_to_trakt_history(self):
@@ -150,7 +161,7 @@ class TraktChecks(unittest.TestCase):
         detail = (ROOT / "Vesper/Features/Media/EmbySeriesDetailView.swift").read_text()
         episode_card = (ROOT / "Vesper/Features/Media/EmbyEpisodeCard.swift").read_text()
         self.assertIn('let endpoint = played ? "sync/history" : "sync/history/remove"', account)
-        self.assertIn('api(endpoint, method: "POST", body: body, revision: revision)', account)
+        self.assertIn('api(endpoint, method: "POST", body: body, revision: revision, sourceOperation: operation)', account)
         self.assertIn('Self.serverErrorMessage(from: data)', account)
         self.assertIn('Trakt HTTP \\(status)', account)
         self.assertIn('private static func serverErrorMessage(from data: Data)', account)
@@ -172,5 +183,5 @@ class TraktChecks(unittest.TestCase):
             binary = Path(directory) / "checks"
             unit.write_text(production_checks_source())
             subprocess.run([SWIFTC, "-swift-version", "6", "-parse-as-library",
-                            str(unit), "-o", str(binary)], check=True)
+                            *identity_units(), str(unit), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

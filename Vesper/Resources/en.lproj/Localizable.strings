@@ -1293,3 +1293,10 @@
 "手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Online comments you select load again on replay. Other episodes in the same Emby season are matched by episode number.";
 "正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Positive offsets delay comments. Removing them stops automatic loading for this video. Comments are hidden in Picture in Picture.";
 "拉伸全屏" = "Stretch to Screen";
+
+"旧版记录（归属未核实）" = "Legacy Records (Unverified Owner)";
+"旧版数据已保留，需重新验证账号。旧记录仅供查看。" = "Your legacy data is preserved. Verify your account again. Legacy records are read-only.";
+"旧版数据已保留，暂无法读取" = "Saved data is preserved but cannot currently be read";
+"另一账号记录" = "Records for Another Account";
+"需要重新验证账号" = "Verify Your Account Again";
+"另有归属未核实的旧进度和标记已保留。" = "Additional legacy progress and watched markers with unverified ownership are preserved.";

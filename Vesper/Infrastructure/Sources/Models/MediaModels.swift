@@ -4,6 +4,7 @@ import Foundation
 struct MediaID: Hashable, Codable, Sendable {
     let sourceID: UUID
     let localID: String
+    var recordNamespace: String? = nil
 }
 
 struct PlayableResource: Hashable, Codable, Sendable {
@@ -56,7 +57,14 @@ struct MediaSource: Identifiable, Codable, Equatable, Sendable {
     let kind: Kind
     var folderBookmark: Data? = nil
     var emby: EmbySourceConfiguration? = nil
-    var cacheIdentity: String { emby.map { "\($0.serverAddress)|\($0.userID ?? "")|\($0.username)" } ?? folderBookmark?.base64EncodedString() ?? "" }
+    var embyBinding: EmbySourceBinding? = nil
+    var operationContext: EmbyOperationContext? = nil
+    private enum CodingKeys: String, CodingKey { case id, name, kind, folderBookmark, emby, embyBinding }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.name == rhs.name && lhs.kind == rhs.kind
+            && lhs.folderBookmark == rhs.folderBookmark && lhs.emby == rhs.emby && lhs.embyBinding == rhs.embyBinding
+    }
+    var cacheIdentity: String { kind == .emby ? "v2|\(recordNamespace ?? "unbound")" : folderBookmark?.base64EncodedString() ?? "" }
 }
 
 enum SourceFailure: Error, Equatable {

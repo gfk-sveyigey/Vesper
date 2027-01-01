@@ -13,8 +13,8 @@ class HistoryArtworkCacheTests(unittest.TestCase):
                         loader.index("detailMetadata(for: entry.item"))
         self.assertIn("resolvedItem = cached.item", loader)
         self.assertIn("posterItem = cached.posterItem", loader)
-        self.assertIn("saveImageMetadata(data, key: cacheKey, generation: generation)", loader)
-        self.assertIn("guard !Task.isCancelled, cached == nil else { return }", loader)
+        self.assertIn("saveImageMetadata(data, key: cacheKey, generation: generation, context: source.operationContext)", loader)
+        self.assertIn("guard !Task.isCancelled, source.isAccessCurrent, cached == nil else { return }", loader)
 
     def test_artwork_bytes_remain_in_the_disk_image_cache(self):
         thumbnail = (ROOT / "Vesper/Features/Media/MediaThumbnail.swift").read_text()
@@ -24,4 +24,4 @@ class HistoryArtworkCacheTests(unittest.TestCase):
         self.assertNotIn("decodedArtwork", thumbnail)
         self.assertIn("trim(category, limit: (category == .images ? 128 : 32) * 1024 * 1024)", cache)
         self.assertIn("func imageMetadata(key: String)", cache)
-        self.assertIn("func saveImageMetadata(_ data: Data, key: String, generation: UUID)", cache)
+        self.assertIn("func saveImageMetadata(_ data: Data, key: String, generation: UUID, context: EmbyOperationContext?", cache)

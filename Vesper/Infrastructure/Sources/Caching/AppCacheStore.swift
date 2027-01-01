@@ -43,11 +43,12 @@ actor AppCacheStore {
             .flatMap { try? JSONDecoder().decode([MediaItem].self, from: $0) }
     }
 
-    func save(_ items: [MediaItem], scope: String, key: String, generation: UUID) {
+    func save(_ items: [MediaItem], scope: String, key: String, generation: UUID, context: EmbyOperationContext? = nil) {
         guard generation == libraryGeneration, items.allSatisfy({ $0.resource == nil }),
               let data = try? JSONEncoder().encode(items) else { return }
         migrateIfNeeded()
-        write(data, key: "items|\(scope)|\(key)", category: .library)
+        if let context { try? context.withCurrentCommit { write(data, key: "items|\(scope)|\(key)", category: .library) } }
+        else { write(data, key: "items|\(scope)|\(key)", category: .library) }
     }
 
     func image(key: String) -> (Data?, UUID) {
@@ -55,9 +56,10 @@ actor AppCacheStore {
         return (read("image|\(key)", category: .images), imageGeneration)
     }
 
-    func saveImage(_ data: Data, key: String, generation: UUID) {
+    func saveImage(_ data: Data, key: String, generation: UUID, context: EmbyOperationContext? = nil) {
         guard generation == imageGeneration else { return }
-        write(data, key: "image|\(key)", category: .images)
+        if let context { try? context.withCurrentCommit { write(data, key: "image|\(key)", category: .images) } }
+        else { write(data, key: "image|\(key)", category: .images) }
     }
 
     func imageMetadata(key: String) -> (Data?, UUID) {
@@ -65,9 +67,10 @@ actor AppCacheStore {
         return (read("image-metadata|\(key)", category: .images), imageGeneration)
     }
 
-    func saveImageMetadata(_ data: Data, key: String, generation: UUID) {
+    func saveImageMetadata(_ data: Data, key: String, generation: UUID, context: EmbyOperationContext? = nil) {
         guard generation == imageGeneration else { return }
-        write(data, key: "image-metadata|\(key)", category: .images)
+        if let context { try? context.withCurrentCommit { write(data, key: "image-metadata|\(key)", category: .images) } }
+        else { write(data, key: "image-metadata|\(key)", category: .images) }
     }
 
     private struct SavedSubtitle: Codable, Sendable {
@@ -102,26 +105,29 @@ actor AppCacheStore {
         return nil
     }
 
-    func rememberSubtitle(_ attachment: SubtitleAttachment?, for key: String, data: Data?, temporaryURL: URL?) {
-        let manager = FileManager.default
-        guard let attachment, !attachment.expired(at: Date()),
-              let contents = data ?? temporaryURL.flatMap({ try? Data(contentsOf: $0) }),
-              !contents.isEmpty, contents.count <= 5 * 1024 * 1024 else {
-            for online in [false, true] { try? manager.removeItem(at: subtitleURL(key, online: online)) }
-            return
+    func rememberSubtitle(_ attachment: SubtitleAttachment?, for key: String, data: Data?, temporaryURL: URL?, context: EmbyOperationContext? = nil) {
+        func commit() {
+            let manager = FileManager.default
+            guard let attachment, !attachment.expired(at: Date()),
+                  let contents = data ?? temporaryURL.flatMap({ try? Data(contentsOf: $0) }),
+                  !contents.isEmpty, contents.count <= 5 * 1024 * 1024 else {
+                for online in [false, true] { try? manager.removeItem(at: subtitleURL(key, online: online)) }
+                return
+            }
+            let url = subtitleURL(key, online: attachment.online)
+            try? manager.removeItem(at: subtitleURL(key, online: !attachment.online))
+            do {
+                let bytes = try PropertyListEncoder().encode(SavedSubtitle(attachment: attachment, data: contents))
+                try manager.createDirectory(at: folder(.subtitles), withIntermediateDirectories: true)
+                try bytes.write(to: url, options: [.atomic, .completeFileProtection])
+                // Reselecting an already loaded track must not extend its download lifetime.
+                try manager.setAttributes([.modificationDate: attachment.created], ofItemAtPath: url.path)
+                pruneSubtitles()
+            } catch {
+                try? manager.removeItem(at: url)
+            }
         }
-        let url = subtitleURL(key, online: attachment.online)
-        try? manager.removeItem(at: subtitleURL(key, online: !attachment.online))
-        do {
-            let bytes = try PropertyListEncoder().encode(SavedSubtitle(attachment: attachment, data: contents))
-            try manager.createDirectory(at: folder(.subtitles), withIntermediateDirectories: true)
-            try bytes.write(to: url, options: [.atomic, .completeFileProtection])
-            // Reselecting an already loaded track must not extend its download lifetime.
-            try manager.setAttributes([.modificationDate: attachment.created], ofItemAtPath: url.path)
-            pruneSubtitles()
-        } catch {
-            try? manager.removeItem(at: url)
-        }
+        if let context { try? context.withCurrentCommit(commit) } else { commit() }
     }
 
     func sizes() -> [AppCacheCategory: Int64] {

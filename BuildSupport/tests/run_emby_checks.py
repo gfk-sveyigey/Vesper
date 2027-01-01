@@ -274,6 +274,8 @@ try:
         subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
                         str(ROOT / 'Vesper/Infrastructure/Theme/VesperLocalization.swift'),
                         str(ROOT / 'Vesper/Infrastructure/Sources/EmbyAPIClient.swift'),
+                        str(ROOT / 'Vesper/Infrastructure/Sources/Models/MediaModels.swift'),
+                        str(ROOT / 'Vesper/Infrastructure/Sources/SourceIdentity.swift'),
                         str(ROOT / 'Tests/EmbyAPIClientChecks.swift'), '-o', binary], check=True)
         subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
         # Compile the real repository and session. Extract only value contracts
@@ -288,9 +290,6 @@ enum AppCacheStore {
     static var runtimeEntries: [String] = []
 }
 """
-        source = (ROOT / 'Vesper/Infrastructure/Services/TraktAccountStore.swift').read_text()
-        start = source.index('struct TraktMediaIdentity:')
-        models += source[start:source.index('\n}', start) + 2] + '\n'
         source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
         models += source[source.index('public struct EngineTrack'):source.index('public struct EngineDiagnosticMetric')]
         models += source[source.index('public struct EngineExternalSubtitle'):source.index('/// Value-only state')]
@@ -308,6 +307,8 @@ enum AppCacheStore {
         units.append(str(Path(temp) / 'Preferences.swift'))
         for name in [
             'Sources/Models/MediaModels.swift',
+            'Sources/SourceIdentity.swift',
+            'Services/TraktSourceTasks.swift',
             'Sources/Contracts/MediaSourceContracts.swift',
             'Sources/Contracts/SeriesCatalogService.swift',
             'Sources/Adapters/Emby/EmbyMediaModels.swift',

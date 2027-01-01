@@ -15,6 +15,14 @@
 
 ## 从详情到播放
 
+配置 UUID 不变；[SourceIdentity](../../Vesper/Infrastructure/Sources/SourceIdentity.swift) 用同一次认证的 public Id 和 User.Id 建立稳定数据 namespace。额外 ServerId 若出现且矛盾会拒绝保存。public ID 是现有认证上下文的一致性标识，不证明恶意服务器的真实性；线路信任策略不在此项修复内。缺失、空身份字段或空 token 拒绝替换旧来源。访客使用独立激活标识，允许浏览和播放，但不写个人记录或 Trakt。
+
+数据 namespace 与凭据 revision / activation 分开。每次重新认证写不可变 Keychain 新槽，旧来源只能取得自己的精确槽；启动也只恢复 snapshot 指向且逐字段匹配的槽。旧版来源需要显式重认证，无匹配槽时停用认证请求，不按 UUID 找最近 token。旧槽保留用于恢复，不复制凭据到偏好或报告。
+
+SourceSaveFence 捕获保存 attempt、配置 revision 与预期 activation；认证/线路发现返回后及同步提交前均检查。SourceBindingCommit 先准备候选槽，再发布单值 sources.snapshot.v2 并读回。写入报错但读回是完整候选时按成功提交处理；读回仍旧值则保留旧状态；无法判断时停用来源并提示恢复。UserDefaults 读回不是 fsync，也不构成跨 Keychain 事务。
+
+provider、HTTP 发送/响应、记录提交、mutation、report/stop/transcode、Trakt 队列及播放器恢复/预载都携带原租约。重新认证会让所有旧租约失效，包括 A→B→A；取消只辅助释放资源。已经发送的请求只能持有旧凭据快照，结果不能发布到新身份。同身份播放先 checkpoint，提交后用新上下文显式重载；旧未发送的停止/清理请求跳过，服务端可能需要超时回收。
+
 `detailSnapshot` 提供详情数据；`playbackResource` 根据当前条目、版本和起播位置取得播放资源。`MediaID`、版本的 `MediaSourceId` 和本次 `PlaySessionId` 作用不同。换版本后要重新确认可用音轨、字幕、时长和外部字幕地址。
 
 原流打不开时，[PlaybackCore](../../Vesper/Infrastructure/Playback/PlaybackCore.swift) 的 `openServerFallback` 最多尝试两轮服务端回退：先请求重封装，再请求 H.264/AAC 转码。需要来源提供转码能力；取消、鉴权失败或网络错误等情况可能提前停止。远端不安全 HTTP 地址和无效时间轴会被拒绝。参见[原片与转码时间](../playback/core.md)。

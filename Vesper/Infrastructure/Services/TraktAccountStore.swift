@@ -225,8 +225,10 @@ final class TraktAccountStore: NSObject, ObservableObject, ASWebAuthenticationPr
     /// Refreshes once on 401 and retries transient failures only when replay is safe.
     /// Adding watch-history entries is intentionally not replayed after ambiguous failures:
     /// Trakt may have accepted the write even if the response was lost.
-    func api(_ path: String, method: String = "GET", body: Data? = nil, revision: UUID) async throws -> Data {
+    func api(_ path: String, method: String = "GET", body: Data? = nil, revision: UUID, sourceOperation: EmbyOperationContext? = nil) async throws -> Data {
+        try sourceOperation?.requireCurrent()
         let originalCredential = try await accessToken(revision: revision)
+        try sourceOperation?.requireCurrent()
         var credential = originalCredential
         var didRefreshCredential = false
         var transientRetries = 0
@@ -234,6 +236,7 @@ final class TraktAccountStore: NSObject, ObservableObject, ASWebAuthenticationPr
 
         while true {
             try Task.checkCancellation()
+            try sourceOperation?.requireCurrent()
             guard accountRevision == revision, isConnected else { throw Failure.disconnected }
 
             var request = URLRequest(url: URL(string: "https://api.trakt.tv/" + path)!)
@@ -248,8 +251,11 @@ final class TraktAccountStore: NSObject, ObservableObject, ASWebAuthenticationPr
             let data: Data
             let response: URLResponse
             do {
+                try sourceOperation?.requireCurrent()
                 (data, response) = try await network.data(for: request)
+                try sourceOperation?.requireCurrent()
             } catch {
+                try sourceOperation?.requireCurrent()
                 guard accountRevision == revision, isConnected else { throw Failure.disconnected }
                 guard transientRetries < Self.maximumTransientRetries,
                       Self.isTransientTransportFailure(error),
@@ -441,80 +447,6 @@ struct TraktToken: Codable, Sendable {
     }
 }
 
-struct TraktMediaIdentity: Sendable, Equatable {
-    let kind: String
-    let ids: [String: String]
-    var season: Int? = nil
-    var episode: Int? = nil
-
-    var apiID: String? {
-        ["trakt", "imdb", "tmdb", "tvdb"].compactMap { ids[$0] }.first
-    }
-
-    static func supportedIDs(_ providers: [String: String]) -> [String: String] {
-        var ids: [String: String] = [:]
-        for (key, value) in providers {
-            let key = key.lowercased()
-            if ["trakt", "tmdb", "tvdb"].contains(key),
-               let number = Int(value), number > 0 { ids[key] = String(number) }
-            if key == "imdb", value.hasPrefix("tt"),
-               value.dropFirst(2).isEmpty == false,
-               value.dropFirst(2).utf8.allSatisfy({ (48...57).contains($0) }) { ids[key] = value }
-        }
-        return ids
-    }
-
-    var jsonIDs: [String: Any] {
-        ids.reduce(into: [:]) { result, entry in
-            if entry.key == "imdb" { result[entry.key] = entry.value }
-            else if let number = Int(entry.value) { result[entry.key] = number }
-        }
-    }
-}
-
-struct TraktEpisodeKey: Hashable, Sendable {
-    let season: Int
-    let episode: Int
-}
-
-struct TraktEpisodePlaybackState: Sendable {
-    var isPlayed: Bool?
-    var progress: Double?
-}
-
-struct TraktScrobbleState {
-    enum Action: String { case start, pause, stop }
-    private(set) var started = false
-    private(set) var playing = false
-    private(set) var stopped = false
-
-    mutating func update(playing: Bool, ended: Bool) -> Action? {
-        guard !stopped else { return nil }
-        if ended { return finish() }
-        if playing {
-            guard !self.playing else { return nil }
-            started = true
-            self.playing = true
-            return .start
-        }
-        guard started, self.playing else { return nil }
-        self.playing = false
-        return .pause
-    }
-
-    mutating func finish() -> Action? {
-        guard started, !stopped else { return nil }
-        stopped = true
-        playing = false
-        return .stop
-    }
-
-    static func progress(position: Double, duration: Double) -> Double? {
-        guard position.isFinite, duration.isFinite, duration > 0 else { return nil }
-        return min(100, max(0, position / duration * 100))
-    }
-}
-
 /// Loading, seeking and decoder replacement are not playback events.
 @MainActor
 final class TraktPlaybackReporter {
@@ -525,16 +457,19 @@ final class TraktPlaybackReporter {
     private var state = TraktScrobbleState()
     private var position: Double = 0
     private var duration: Double = 0
-    private let sender = TraktScrobbleSender()
+    private let sender = TraktScrobbleSender(log: TraktPlaybackReporter.log)
 
     init(account: TraktAccountStore = .shared) { self.account = account }
+
+    private var sourceOperation: EmbyOperationContext?
 
     func update(item: MediaItem?, source: MediaSource?, position: Double, duration: Double,
                 playing: Bool, ended: Bool, ready: Bool) {
         guard account.isConnected, let item, let source, source.kind == .emby,
-              source.id == item.id.sourceID else { reset(); return }
-        if mediaID != item.id || revision != account.accountRevision {
+              source.permitsPersonalRecord(item.id) else { reset(); return }
+        if mediaID != item.id || revision != account.accountRevision || sourceOperation !== source.operationContext {
             finish()
+            sourceOperation = source.operationContext
             mediaID = item.id
             revision = account.accountRevision
             state = TraktScrobbleState()
@@ -561,6 +496,7 @@ final class TraktPlaybackReporter {
     }
 
     private func reset() {
+        sourceOperation = nil
         mediaID = nil
         revision = nil
         identity = nil
@@ -570,92 +506,12 @@ final class TraktPlaybackReporter {
     }
 
     private func enqueue(_ action: TraktScrobbleState.Action, progress: Double) {
-        guard let identity, let revision else { return }
-        sender.enqueue(action, progress: progress, identity: identity, revision: revision, account: account)
+        guard let identity, let revision, let sourceOperation, sourceOperation.isCurrent else { return }
+        sender.enqueue(action, progress: progress, identity: identity, revision: revision, account: account, sourceOperation: sourceOperation)
     }
 
     static func log(_ message: String) {
         AppLog.runtimeEntries.append("\(ISO8601DateFormatter().string(from: Date())) [Trakt] \(message)")
-    }
-}
-
-/// Preserve start/pause/stop order across track changes without blocking the playback actor.
-@MainActor
-private final class TraktScrobbleSender {
-    private var tail: Task<Void, Never>?
-    private var queued = 0
-    private var nextWrite = Date.distantPast
-    private var cachedIdentity: TraktMediaIdentity?
-    private var cachedPayload: [String: Any]?
-    private var cachedRevision: UUID?
-
-
-    func enqueue(_ action: TraktScrobbleState.Action, progress: Double,
-                 identity: Task<TraktMediaIdentity?, Never>, revision: UUID, account: TraktAccountStore) {
-        guard queued < 100 else { TraktPlaybackReporter.log("上报队列已满，跳过事件"); return }
-        queued += 1
-        let previous = tail
-        tail = Task { [self] in
-            await previous?.value
-            defer { queued -= 1; if queued == 0 { tail = nil } }
-            guard account.isConnected, account.accountRevision == revision,
-                  let media = await identity.value else { return }
-            do {
-                let payload = try await payload(media, account: account, revision: revision)
-                var body = payload
-                body["progress"] = progress
-                let data = try JSONSerialization.data(withJSONObject: body)
-                for attempt in 0...2 {
-                    guard account.isConnected, account.accountRevision == revision else { return }
-                    let wait = nextWrite.timeIntervalSinceNow
-                    if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
-                    do {
-                        nextWrite = Date().addingTimeInterval(1.1)
-                        _ = try await account.api("scrobble/" + action.rawValue, method: "POST", body: data, revision: revision)
-                        TraktPlaybackReporter.log("播放事件同步成功：\(action.rawValue)")
-                        return
-                    } catch {
-                        // A 429 was rejected before execution. Do not replay ambiguous POST failures.
-                        guard attempt < 2, let delay = account.retryDelay(for: error) else { throw error }
-                        nextWrite = Date().addingTimeInterval(delay)
-                    }
-                }
-            } catch {
-                TraktPlaybackReporter.log("播放事件同步失败：\(action.rawValue)，本地播放继续（\(account.diagnostic(for: error))）")
-            }
-        }
-    }
-
-    private func payload(_ media: TraktMediaIdentity, account: TraktAccountStore,
-                         revision: UUID) async throws -> [String: Any] {
-        if cachedIdentity == media, cachedRevision == revision, let cachedPayload { return cachedPayload }
-        let result = try await resolvePayload(media, account: account, revision: revision)
-        cachedIdentity = media
-        cachedRevision = revision
-        cachedPayload = result
-        return result
-    }
-
-    private func resolvePayload(_ media: TraktMediaIdentity, account: TraktAccountStore,
-                                revision: UUID) async throws -> [String: Any] {
-        guard let season = media.season, let episode = media.episode else {
-            return [media.kind: ["ids": media.jsonIDs]]
-        }
-        // Series provider IDs must never be sent as episode IDs.
-        guard let key = ["trakt", "imdb", "tmdb", "tvdb"].first(where: { media.ids[$0] != nil }),
-              let id = media.ids[key] else { throw URLError(.cannotParseResponse) }
-        let lookup = try await account.api("search/\(key)/\(id)?type=show", revision: revision)
-        let rows = try JSONSerialization.jsonObject(with: lookup) as? [[String: Any]]
-        guard let row = rows?.first(where: { $0["type"] as? String == "show" }),
-              let show = row["show"] as? [String: Any],
-              let ids = show["ids"] as? [String: Any],
-              let trakt = ids["trakt"] as? Int else { throw URLError(.cannotParseResponse) }
-        let detail = try await account.api("shows/\(trakt)/seasons/\(season)/episodes/\(episode)", revision: revision)
-        guard let object = try JSONSerialization.jsonObject(with: detail) as? [String: Any],
-              let ids = object["ids"] as? [String: Any], ids["trakt"] as? Int != nil else {
-            throw URLError(.cannotParseResponse)
-        }
-        return ["episode": ["ids": ids]]
     }
 }
 
@@ -691,17 +547,19 @@ enum EmbyProgressPriority {
 
 extension TraktAccountStore {
     func setPlayed(_ played: Bool, for item: MediaItem, source: MediaSource) async throws {
+        guard source.permitsPersonalRecord(item.id) else { throw SourceIdentityFailure.stale }
+        let operation = source.operationContext
         guard isConnected, source.kind == .emby else { return }
         let revision = accountRevision
         guard let identity = try await MediaSourceServices.identity.traktIdentity(for: item, source: source) else { return }
-        let payload = try await historyPayload(for: identity, revision: revision)
+        let payload = try await historyPayload(for: identity, revision: revision, sourceOperation: operation)
         let body = try JSONSerialization.data(withJSONObject: payload)
         let endpoint = played ? "sync/history" : "sync/history/remove"
-        _ = try await api(endpoint, method: "POST", body: body, revision: revision)
+        _ = try await api(endpoint, method: "POST", body: body, revision: revision, sourceOperation: operation)
         TraktPlaybackReporter.log("观看状态已同步：\(played ? "已观看" : "未观看")")
     }
 
-    private func historyPayload(for identity: TraktMediaIdentity, revision: UUID) async throws -> [String: Any] {
+    private func historyPayload(for identity: TraktMediaIdentity, revision: UUID, sourceOperation operation: EmbyOperationContext?) async throws -> [String: Any] {
         guard let season = identity.season, let episode = identity.episode else {
             let category = identity.kind == "movie" ? "movies" : "episodes"
             return [category: [["ids": identity.jsonIDs]]]
@@ -710,13 +568,13 @@ extension TraktAccountStore {
         // before submitting watched history to avoid treating the show as watched.
         guard let key = ["trakt", "imdb", "tmdb", "tvdb"].first(where: { identity.ids[$0] != nil }),
               let id = identity.ids[key] else { throw URLError(.cannotParseResponse) }
-        let lookup = try await api("search/\(key)/\(id)?type=show", revision: revision)
+        let lookup = try await api("search/\(key)/\(id)?type=show", revision: revision, sourceOperation: operation)
         let rows = try JSONSerialization.jsonObject(with: lookup) as? [[String: Any]]
         guard let row = rows?.first(where: { $0["type"] as? String == "show" }),
               let show = row["show"] as? [String: Any],
               let ids = show["ids"] as? [String: Any],
               let traktID = ids["trakt"] as? Int else { throw URLError(.cannotParseResponse) }
-        let detail = try await api("shows/\(traktID)/seasons/\(season)/episodes/\(episode)", revision: revision)
+        let detail = try await api("shows/\(traktID)/seasons/\(season)/episodes/\(episode)", revision: revision, sourceOperation: operation)
         guard let object = try JSONSerialization.jsonObject(with: detail) as? [String: Any],
               let ids = object["ids"] as? [String: Any], ids["trakt"] as? Int != nil else {
             throw URLError(.cannotParseResponse)
@@ -725,21 +583,25 @@ extension TraktAccountStore {
     }
 
     func clearPlaybackProgress(for item: MediaItem, source: MediaSource) async throws {
+        guard source.permitsPersonalRecord(item.id) else { throw SourceIdentityFailure.stale }
+        let operation = source.operationContext
         guard isConnected, source.kind == .emby else { return }
         let revision = accountRevision
         guard let identity = try await MediaSourceServices.identity.traktIdentity(for: item, source: source) else { return }
         let category = identity.kind == "movie" ? "movies" : "episodes"
-        let data = try await api("sync/playback/\(category)", revision: revision)
+        let data = try await api("sync/playback/\(category)", revision: revision, sourceOperation: operation)
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
         for id in TraktResumeProgress.playbackIDsToRemove(rows, identity: identity) {
             try Task.checkCancellation()
-            _ = try await api("sync/playback/\(id)", method: "DELETE", revision: revision)
+            _ = try await api("sync/playback/\(id)", method: "DELETE", revision: revision, sourceOperation: operation)
         }
         TraktPlaybackReporter.log("续播记录已从 Trakt 删除")
     }
 
     /// Fetch paused playback progress, not watched-history completion flags.
     func resumePosition(for item: MediaItem, source: MediaSource, duration: Double) async -> Double? {
+        guard source.permitsPersonalRecord(item.id) else { return nil }
+        let operation = source.operationContext
         guard isConnected, duration.isFinite, duration > 0 else { return nil }
         let revision = accountRevision
         do {
@@ -747,13 +609,14 @@ extension TraktAccountStore {
             let category = identity.kind == "movie" ? "movies" : "episodes"
             try Task.checkCancellation()
             // Without pagination parameters Trakt returns the complete paused-progress set.
-            let data = try await api("sync/playback/\(category)", revision: revision)
+            let data = try await api("sync/playback/\(category)", revision: revision, sourceOperation: operation)
             guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
             for row in rows {
                 guard TraktResumeProgress.matches(row: row, identity: identity),
                       let position = TraktResumeProgress.seconds(
                     percent: (row["progress"] as? NSNumber)?.doubleValue, duration: duration
                 ) else { continue }
+                guard operation?.isCurrent == true else { return nil }
                 return position
             }
         } catch {
@@ -765,15 +628,17 @@ extension TraktAccountStore {
     /// Fetch one show's watched flags and the account's paused episode rows,
     /// then return both mapped by season/episode for detail-screen reuse.
     func seriesPlaybackState(for show: MediaItem, source: MediaSource) async -> [TraktEpisodeKey: TraktEpisodePlaybackState] {
+        guard source.permitsPersonalRecord(show.id) else { return [:] }
+        let operation = source.operationContext
         guard isConnected, source.kind == .emby else { return [:] }
         let revision = accountRevision
         do {
             guard let identity = try await MediaSourceServices.identity.traktShowIdentity(for: show, source: source),
                   let showID = identity.apiID else { return [:] }
-            async let watchedData = try? api("shows/\(showID)/progress/watched?specials=true", revision: revision)
-            async let playbackData = try? api("sync/playback/episodes", revision: revision)
+            async let watchedData = try? api("shows/\(showID)/progress/watched?specials=true", revision: revision, sourceOperation: operation)
+            async let playbackData = try? api("sync/playback/episodes", revision: revision, sourceOperation: operation)
             let (watched, playback) = await (watchedData, playbackData)
-            guard accountRevision == revision, isConnected else { return [:] }
+            guard operation?.isCurrent == true, accountRevision == revision, isConnected else { return [:] }
             var result = [TraktEpisodeKey: TraktEpisodePlaybackState]()
             if let watched,
                let object = try? JSONSerialization.jsonObject(with: watched) as? [String: Any] {
@@ -854,3 +719,6 @@ enum TraktResumeProgress {
         return EmbyProgressPriority.validPosition(duration * percent / 100, duration: duration)
     }
 }
+
+// The source sender uses this narrow transport boundary without owning OAuth.
+extension TraktAccountStore: TraktSourceAccount {}

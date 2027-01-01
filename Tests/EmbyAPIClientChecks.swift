@@ -29,7 +29,7 @@ struct EmbyAPIClientChecks {
         precondition(configuration.alternateRouteNames?[EmbyRouteOptions.key(moved)] == "Active")
     }
 
-    static func main() async throws {
+    @MainActor static func main() async throws {
         let defaults = UserDefaults.standard
         let oldEnabled = defaults.object(forKey: EmbyUserAgentPolicy.enabledKey)
         let oldName = defaults.object(forKey: EmbyUserAgentPolicy.nameKey)
@@ -45,9 +45,11 @@ struct EmbyAPIClientChecks {
         let address = CommandLine.arguments[1]
         checkRouteRefresh()
         let configuration = EmbySourceConfiguration(title: "家庭影院", note: "测试备注", serverAddress: address + "/proxy",
-                                                     username: "test", userID: "test-user",
+                                                     username: "test", serverID: "server", userID: "test-user",
                                                      customHeaders: ["X-Test": "present"])
-        let client = try EmbyAPIClient(configuration: configuration, token: "secret +&token", deviceID: "stable-device")
+        let binding = EmbySourceBinding(identity: try EmbyIdentity(serverID: "server", userID: "test-user"))
+        let context = try EmbyIdentityAuthority().activate(sourceID: UUID(), binding: binding)
+        let client = try EmbyAPIClient(configuration: configuration, token: "secret +&token", deviceID: "stable-device", operationContext: context)
         precondition(client.baseURL.path == "/proxy/emby")
         precondition(client.userAgent == "CustomVesper/2.0")
         defaults.set(false, forKey: EmbyUserAgentPolicy.enabledKey)

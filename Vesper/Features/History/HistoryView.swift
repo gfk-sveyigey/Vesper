@@ -9,25 +9,54 @@ struct HistoryView: View {
     private var groups: [HistorySourceGroup] {
         Dictionary(grouping: playback.history.filter {
             $0.hiddenFromHistory != true && (!library.canUsePrivacyMode || library.isPrivacyModeEnabled || !library.isProtected($0.source))
-        }, by: { $0.source.id }).values.map { entries in
+        }, by: { "\($0.source.id)|\($0.mediaID.recordNamespace ?? "device")" }).values.map { entries in
             HistorySourceGroup(source: entries[0].source, entries: entries.sorted { $0.watchedAt > $1.watchedAt })
         }.sorted { left, right in
-            if left.id == library.selectedID { return true }
-            if right.id == library.selectedID { return false }
+            let leftSelected = left.source.id == library.selectedID
+            let rightSelected = right.source.id == library.selectedID
+            if leftSelected != rightSelected { return leftSelected }
             return left.entries[0].watchedAt > right.entries[0].watchedAt
+        }
+    }
+
+    private var visibleLegacy: [PlaybackHistoryEntry] {
+        playback.legacyHistory.filter { entry in
+            entry.hiddenFromHistory != true && (!library.canUsePrivacyMode || library.isPrivacyModeEnabled
+                || (!playback.legacyPrivacyUnknown && !playback.legacyProtected.contains(entry.source.id) && !library.isProtected(entry.source))
+            )
         }
     }
 
     var body: some View {
         let groups = groups
         VesperRootScrollView(title: "记录") {
-            if groups.isEmpty {
+            if groups.isEmpty && visibleLegacy.isEmpty && playback.legacyRecordCount == 0 && !playback.recordsNeedRecovery && !library.storageFailed {
                 VesperCenteredEmptyContent(message: "无记录", symbol: AppSection.history.symbol)
             } else {
                 VStack(alignment: .leading, spacing: 24) {
+                    if !visibleLegacy.isEmpty || (playback.legacyRecordCount > 0 && (!library.canUsePrivacyMode || library.isPrivacyModeEnabled)) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("旧版记录（归属未核实）").font(.headline)
+                            ForEach(Array(visibleLegacy.enumerated()), id: \.offset) { indexed in
+                                let entry = indexed.element
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: entry.title)
+                                    Text(verbatim: entry.source.name).foregroundStyle(.secondary)
+                                    Text(entry.isFullyWatched ? LocalizedStringKey("已观看") : LocalizedStringKey("未观看"))
+                                    ProgressView(value: entry.duration > 0 ? min(1, entry.position / entry.duration) : 0)
+                                }
+                            }
+                            Text("旧版数据已保留，需重新验证账号。旧记录仅供查看。")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if playback.legacyRecordCount > 0 { Text("另有归属未核实的旧进度和标记已保留。").font(.caption) }
+                        }.padding(.horizontal, 20)
+                    }
+                    if playback.recordsNeedRecovery || library.storageFailed {
+                        Text("旧版数据已保留，暂无法读取").foregroundStyle(.secondary).padding()
+                    }
                     ForEach(groups) { group in
                         VStack(alignment: .leading, spacing: 0) {
-                            let source = library.sources.first(where: { $0.id == group.id }) ?? group.source
+                            let source = library.sources.first(where: { $0.id == group.source.id && $0.recordNamespace == group.source.recordNamespace && $0.isAccessCurrent }) ?? group.source
                             Text(verbatim: source.kind == .local ? VesperLocalization.string("本地视频")
                                  : source.kind == .photos ? VesperLocalization.string("相册视频") : source.name)
                                 .font(.system(size: 18, weight: .semibold))
@@ -37,9 +66,16 @@ struct HistoryView: View {
                             ScrollView(.horizontal) {
                                 LazyHStack(spacing: 12) {
                                     ForEach(group.entries) { entry in
-                                        let source = library.sources.first(where: { $0.id == group.id }) ?? group.source
-                                        HistoryMediaCard(source: source, entry: entry, queue: group.entries.map(\.item)) { item in
-                                            path.append(HistoryDetailRoute(source: source, item: item))
+                                        let source = library.sources.first(where: { $0.id == group.source.id && $0.recordNamespace == group.source.recordNamespace && $0.isAccessCurrent }) ?? group.source
+                                        if source.matches(entry.mediaID) {
+                                            HistoryMediaCard(source: source, entry: entry, queue: group.entries.map(\.item)) { item in
+                                                path.append(HistoryDetailRoute(source: source, item: item))
+                                            }
+                                        } else {
+                                            VStack(alignment: .leading) {
+                                                Text(verbatim: entry.title)
+                                                Text("另一账号记录").font(.caption).foregroundStyle(.secondary)
+                                            }.padding()
                                         }
                                     }
                                 }
@@ -78,7 +114,7 @@ private struct HistoryDetailRoute: Hashable {
 private struct HistorySourceGroup: Identifiable {
     let source: MediaSource
     let entries: [PlaybackHistoryEntry]
-    var id: UUID { source.id }
+    var id: String { "\(source.id)|\(source.recordNamespace ?? "device")" }
 }
 
 private struct HistoryArtworkCacheEntry: Codable {
@@ -155,7 +191,7 @@ private struct HistoryMediaCard: View {
                                      artworkItem: posterItem, previewTitle: previewTitle,
                                      openEmbyDetails: { openDetail(item) }) { EmptyView() })
         .accessibilityLabel(Text(verbatim: previewTitle ?? entry.title))
-        .task(id: "\(AppCacheStore.scope(for: source))|\(entry.mediaID.localID)") {
+        .task(id: "\(AppCacheStore.scope(for: source))|\(entry.mediaID.localID)|\(source.embyBinding?.activationID.uuidString ?? "device")") {
             await loadArtworkIdentity()
         }
     }
@@ -163,7 +199,9 @@ private struct HistoryMediaCard: View {
     private func loadArtworkIdentity() async {
         guard source.kind == .emby else { return }
         let cacheKey = "history-artwork|\(AppCacheStore.scope(for: source))|\(entry.mediaID.localID)"
+        guard source.isAccessCurrent, source.matches(entry.mediaID) else { return }
         let (cachedData, generation) = await AppCacheStore.shared.imageMetadata(key: cacheKey)
+        guard source.isAccessCurrent else { return }
         let cached = cachedData.flatMap { try? JSONDecoder().decode(HistoryArtworkCacheEntry.self, from: $0) }
         if let cached {
             resolvedItem = cached.item
@@ -178,12 +216,14 @@ private struct HistoryMediaCard: View {
             if metadata.item.embyItemType == "Episode", let series = metadata.series {
                 let parent = try? await library.seriesCatalog.detailMetadata(for: series, source: source)
                 try Task.checkCancellation()
+                try source.requireCurrent()
                 poster = parent?.item ?? series
                 var seasonCount = poster.embyPresentation?.seasonCount
                 if seasonCount == nil {
                     seasonCount = try? await library.seriesCatalog.seriesSeasonCount(for: series, source: source)
                 }
                 try Task.checkCancellation()
+                try source.requireCurrent()
                 let multipleSeasons = (seasonCount ?? 0) > 1 || (metadata.seasonNumber ?? 0) > 1
                 var episodeParts: [String] = []
                 if let season = metadata.seasonNumber, multipleSeasons || season == 0 {
@@ -199,15 +239,16 @@ private struct HistoryMediaCard: View {
                 poster.embyItemType = "Movie"
             }
             try Task.checkCancellation()
+                try source.requireCurrent()
             let value = HistoryArtworkCacheEntry(item: metadata.item, posterItem: poster, previewTitle: title)
             resolvedItem = value.item
             posterItem = value.posterItem
             previewTitle = value.previewTitle
             if let data = try? JSONEncoder().encode(value) {
-                await AppCacheStore.shared.saveImageMetadata(data, key: cacheKey, generation: generation)
+                await AppCacheStore.shared.saveImageMetadata(data, key: cacheKey, generation: generation, context: source.operationContext)
             }
         } catch {
-            guard !Task.isCancelled, cached == nil else { return }
+            guard !Task.isCancelled, source.isAccessCurrent, cached == nil else { return }
             var fallback = entry.item
             fallback.embyItemType = "Movie"
             posterItem = fallback

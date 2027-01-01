@@ -42,6 +42,10 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 
 ## 真机回归清单
 
+来源身份验收命令为 python3 -m unittest discover -s BuildSupport/tests -p test_source_identity.py -v。它直接编译应用使用的身份、精确凭据槽、保存 fence/commit、迁移/持久化、mutation、checkpoint、Emby 上报会话和 Trakt 发送队列文件；夹具只替换存储、网络及播放器 I/O 契约，不切片复制隔离算法。
+
+使用独立 UserDefaults suite、内存槽及受控 continuation，18 组行为覆盖账号/服务器碰撞、特殊 key、重认证/线路连续、ABA、队列与迟到请求、guest、nil/0/clear、设备迁移、legacy 隐私和提交故障/重启。任一编译或断言失败，以及缺少 swiftc/Combine/CryptoKit，都会失败，不跳过关键检查。dev Actions 在依赖解析与 IPA 构建前运行包含它的 Python 测试发现；原有条件跳过如实记录。此 harness 不代替 iOS 视图、后台/PiP、实际服务器或设备播放验收。
+
 每次选择与改动相关的行。使用可分享的样本和测试账号。记录提交、设备、系统、来源、解码与输出路径、操作、预期和实际表现。
 
 | 范围 | 操作与预期 |

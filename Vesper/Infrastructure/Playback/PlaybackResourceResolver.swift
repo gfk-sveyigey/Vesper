@@ -64,7 +64,7 @@ struct PlaybackResourceResolver {
 
     func resolve(_ item: MediaItem, source: MediaSource, position: Double = 0,
                  discoverLocalSubtitles: Bool = false) async throws -> ResolvedPlaybackResource {
-        guard item.id.sourceID == source.id else { throw PlaybackFailure.missingFile }
+        guard source.matches(item.id) else { throw PlaybackFailure.missingFile }
         switch source.kind {
         case .local:
             let folder = try source.localFolderURL()
@@ -116,6 +116,7 @@ struct PlaybackResourceResolver {
             let playback = try await playbackServices.playbackResource(
                 item: item, source: source, position: position
             )
+            try source.requireCurrent()
             return ResolvedPlaybackResource(url: playback.resource.url, headers: playback.resource.headers,
                                             embyPlaySessionID: playback.sessionID, embyItemID: item.embyItemID,
                                             embyMediaSourceID: playback.mediaSourceID,

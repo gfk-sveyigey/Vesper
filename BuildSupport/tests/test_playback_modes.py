@@ -15,7 +15,8 @@ class PlaybackModeTests(unittest.TestCase):
         self.assertIn('startQueue([], current: item)', SESSION)
         self.assertIn('source?.id.uuidString ?? "external"', SESSION)
         self.assertIn('string(forKey: playbackModeKey) ?? "") ?? .sequential', SESSION)
-        self.assertIn('$0.id.sourceID == current.id.sourceID && !$0.isContainer', SESSION)
+        self.assertIn('$0.id.sourceID == current.id.sourceID && $0.id.recordNamespace == current.id.recordNamespace', SESSION)
+        self.assertIn('&& !$0.isContainer && seen.insert($0.id).inserted', SESSION)
         mode = SESSION.split('func setPlaybackMode(', 1)[1].split('private var nextQueueItem', 1)[0]
         self.assertIn('cancelNextPreparation()', mode)
         self.assertIn('mode.orderedQueue(originalQueue, startingAt: currentItem.id)', mode)
@@ -27,7 +28,7 @@ class PlaybackModeTests(unittest.TestCase):
         self.assertIn('automaticAdvance && carriesSelection && source?.kind == .photos', load)
         self.assertLess(load.index('if repeatedPhoto != nil { resource = nil }'), load.index('tearDownPlayer('))
         self.assertLess(load.index('resolved = repeatedPhoto'), load.index('PlaybackResourceResolver().resolve('))
-        self.assertIn('if !Task.isCancelled, self.generation == token { self.cancelNextPreparation() }', SESSION)
+        self.assertIn('if !Task.isCancelled, self.source?.isAccessCurrent != false, self.generation == token { self.cancelNextPreparation() }', SESSION)
 
     def test_end_preview_and_preload_share_the_target(self):
         advance = SESSION.split('private func advanceAfterPlaybackEnd()', 1)[1].split('private func endEpisodeHandoff', 1)[0]

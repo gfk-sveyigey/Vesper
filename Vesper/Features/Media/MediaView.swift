@@ -1685,14 +1685,14 @@ private struct EmbySeriesBrowserView: View {
                                                              sortBy: field, sortOrder: order,
                                                              scope: scope)
             try Task.checkCancellation()
-            guard loadGeneration == token else { return }
+            guard source.isAccessCurrent, loadGeneration == token else { return }
             if !didLoadFirstPage { items = [] }
             var seen = Set(items.map(\.id))
             items.append(contentsOf: page.filter { seen.insert($0.id).inserted })
             nextOffset += page.count
             reachedEnd = page.count < pageSize
             didLoadFirstPage = true
-            await AppCacheStore.shared.save(items, scope: cacheScope, key: key, generation: generation)
+            await AppCacheStore.shared.save(items, scope: cacheScope, key: key, generation: generation, context: source.operationContext)
         } catch {
             if !Task.isCancelled, loadGeneration == token { errorMessage = error.localizedDescription }
         }

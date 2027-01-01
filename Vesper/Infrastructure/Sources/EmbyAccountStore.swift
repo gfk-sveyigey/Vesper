@@ -9,118 +9,88 @@ struct EmbyAccount: Codable {
 }
 
 @MainActor
-final class EmbyAccountStore {
+final class EmbyAccountStore: EmbyCredentialVault {
     static let shared = EmbyAccountStore()
+    let authority = EmbyIdentityAuthority()
     private init() {}
 
     func prepareAuthentication(source: MediaSource, username: String, password: String) async throws -> (EmbyAuthentication, EmbyAccount) {
         guard let config = source.emby else { throw EmbyError.invalidAddress }
-        let client = try EmbyAPIClient(configuration: config, token: nil, deviceID: deviceID())
-        let publicInfo = try await client.get("System/Info/Public")
-        guard let serverID = publicInfo["Id"] as? String else { throw EmbyError.invalidResponse }
-        let serverName = (publicInfo["ServerName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = try EmbyAPIClient(configuration: config, token: nil, deviceID: deviceID(), purpose: .authentication)
+        let info = try await client.get("System/Info/Public")
+        let serverID = try EmbyAuthenticationValidation.server(info)
+        let name = (info["ServerName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         if username.isEmpty && password.isEmpty {
-            return (EmbyAuthentication(serverID: serverID, userID: nil, serverName: serverName),
-                    EmbyAccount(token: nil, userID: nil, deviceID: deviceID(), customHeaders: config.customHeaders))
+            return (.init(serverID: serverID, userID: nil, serverName: name),
+                    .init(token: nil, userID: nil, deviceID: deviceID(), customHeaders: config.customHeaders))
         }
-        let payload: [String: Any] = ["Username": username, "Pw": password]
-        let result = try await client.send("Users/AuthenticateByName", method: "POST", body: EmbyJSON(payload))
-        guard let token = result["AccessToken"] as? String,
-              let user = result["User"] as? [String: Any],
-              let userID = user["Id"] as? String else { throw EmbyError.authentication }
-        return (EmbyAuthentication(serverID: serverID, userID: userID, serverName: serverName),
-                EmbyAccount(token: token, userID: userID, deviceID: deviceID(), customHeaders: config.customHeaders))
+        let result = try await client.send("Users/AuthenticateByName", method: "POST", body: EmbyJSON(["Username": username, "Pw": password]))
+        let (identity, token) = try EmbyAuthenticationValidation.user(result, serverID: serverID)
+        let userID = identity.userID
+        return (.init(serverID: serverID, userID: userID, serverName: name),
+                .init(token: token, userID: userID, deviceID: deviceID(), customHeaders: config.customHeaders))
     }
 
     func client(for source: MediaSource) throws -> EmbyAPIClient {
-        guard var config = source.emby, let account = account(sourceID: source.id) else { throw EmbyError.missingAccount }
-        config.customHeaders = account.customHeaders
-        config.userID = account.userID
-        return try EmbyAPIClient(configuration: config, token: account.token, deviceID: account.deviceID)
+        let record = try BoundEmbyCredentials.capture(source: source, authority: authority, vault: self)
+        guard let context = source.operationContext, var config = source.emby else { throw EmbyError.missingAccount }
+        config.customHeaders = record.customHeaders
+        config.userID = record.binding.identity?.userID
+        return try EmbyAPIClient(configuration: config, token: record.token, deviceID: record.deviceID, operationContext: context)
     }
 
-    /// Check identity without account credentials before sending a token to this route.
     @discardableResult
     func verifyConnection(for source: MediaSource, onLatency: (Duration) -> Void = { _ in }) async throws -> String? {
-        guard var configuration = source.emby, let expectedServerID = configuration.serverID,
-              !expectedServerID.isEmpty else {
-            throw EmbyError.missingAccount
-        }
-        configuration.customHeaders = [:]
-        let publicClient = try EmbyAPIClient(configuration: configuration, token: nil, deviceID: "route-validation")
+        let client = try client(for: source)
         let start = ContinuousClock.now
-        let info = try await publicClient.get("System/Info/Public")
-        let latency = start.duration(to: .now)
-        guard info["Id"] as? String == expectedServerID else { throw EmbyError.invalidResponse }
-        let name = (info["ServerName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        try Task.checkCancellation()
-        // Publish the round trip as soon as the route's server identity is confirmed.
-        onLatency(latency)
-        guard let account = account(sourceID: source.id) else { throw EmbyError.missingAccount }
-        // A saved guest account has no login session to validate.
-        guard let userID = account.userID, !userID.isEmpty else {
-            guard configuration.userID == nil, configuration.username.isEmpty else { throw EmbyError.authentication }
-            return name
+        let info = try await client.get("System/Info/Public")
+        try source.requireCurrent()
+        guard info["Id"] as? String == source.emby?.serverID else { throw EmbyError.invalidResponse }
+        onLatency(start.duration(to: .now))
+        if let id = source.embyBinding?.identity?.userID {
+            let user = try await client.get("Users/\(id)")
+            try source.requireCurrent()
+            guard user["Id"] as? String == id else { throw EmbyError.authentication }
         }
-        guard let token = account.token, !token.isEmpty, configuration.userID == userID else {
-            throw EmbyError.authentication
-        }
-        configuration.customHeaders = account.customHeaders
-        configuration.userID = userID
-        let client = try EmbyAPIClient(configuration: configuration, token: token, deviceID: account.deviceID)
-        let user = try await client.get("Users/\(userID)")
-        guard user["Id"] as? String == userID else { throw EmbyError.authentication }
-        return name
+        return info["ServerName"] as? String
     }
 
-    func customHeaders(sourceID: UUID) -> [String: String] { account(sourceID: sourceID)?.customHeaders ?? [:] }
-
+    func customHeaders(for source: MediaSource) -> [String: String] { (try? client(for: source).customHeaders) ?? [:] }
     func logout(source: MediaSource) {
-        guard let client = try? client(for: source) else { remove(sourceID: source.id); return }
-        remove(sourceID: source.id)
-        Task { _ = try? await client.send("Sessions/Logout", method: "POST") }
+        // Retained immutable slots support recovery; no late logout can delete a new slot.
+        authority.invalidate(source.id)
+    }
+    func remove(sourceID: UUID) { authority.invalidate(sourceID) }
+
+    func restore(_ sources: [MediaSource]) -> [MediaSource] {
+        sources.map { source in
+            source.kind == .emby ? BoundEmbyCredentials.restore(source: source, authority: authority, vault: self) : source
+        }
     }
 
-    func remove(sourceID: UUID) {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                   kSecAttrService as String: "com.aholic.vesper.emby",
-                                   kSecAttrAccount as String: sourceID.uuidString]
-        SecItemDelete(query as CFDictionary)
+    private func query(_ slot: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aholic.vesper.emby",
+         kSecAttrAccount as String: slot]
     }
-
-    private func account(sourceID: UUID) -> EmbyAccount? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                   kSecAttrService as String: "com.aholic.vesper.emby",
-                                   kSecAttrAccount as String: sourceID.uuidString,
-                                   kSecReturnData as String: true,
-                                   kSecMatchLimit as String: kSecMatchLimitOne]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(EmbyAccount.self, from: data)
+    func read(slot: String) throws -> EmbyCredentialRecord? {
+        var request = query(slot); request[kSecReturnData as String] = true; request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let bytes = value as? Data else { throw SourceIdentityFailure.storage }
+        return try JSONDecoder().decode(EmbyCredentialRecord.self, from: bytes)
     }
-
-    func save(_ account: EmbyAccount, sourceID: UUID) throws {
-        guard let data = try? JSONEncoder().encode(account) else { throw EmbyError.missingAccount }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                   kSecAttrService as String: "com.aholic.vesper.emby",
-                                   kSecAttrAccount as String: sourceID.uuidString]
-        let values: [String: Any] = [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                                    kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-        if status == errSecItemNotFound {
-            guard SecItemAdd(query.merging(values) { _, new in new } as CFDictionary, nil) == errSecSuccess else {
-                throw EmbyError.missingAccount
-            }
-        } else if status != errSecSuccess { throw EmbyError.missingAccount }
+    func add(_ credential: EmbyCredentialRecord) throws {
+        var request = query(credential.slot)
+        request[kSecValueData as String] = try JSONEncoder().encode(credential)
+        request[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(request as CFDictionary, nil)
+        if status == errSecDuplicateItem, try read(slot: credential.slot) == credential { return }
+        guard status == errSecSuccess else { throw SourceIdentityFailure.storage }
     }
-
     private func deviceID() -> String {
         let key = "emby.device.id"
         if let value = UserDefaults.standard.string(forKey: key) { return value }
-        let value = UUID().uuidString
-        UserDefaults.standard.set(value, forKey: key)
-        return value
+        let value = UUID().uuidString; UserDefaults.standard.set(value, forKey: key); return value
     }
 }
-

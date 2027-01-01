@@ -12,9 +12,12 @@ struct EmbyRepositoryChecks {
         let configuration = EmbySourceConfiguration(title: "家庭影院", note: "媒体服务器", serverAddress: CommandLine.arguments[1] + "/proxy",
                                                      username: "test", serverID: "server", userID: "user",
                                                      customHeaders: [:])
-        let client = try EmbyAPIClient(configuration: configuration, token: "secret", deviceID: "stable-device")
+        let binding = EmbySourceBinding(identity: try EmbyIdentity(serverID: "server", userID: "user"))
+        let sourceID = UUID()
+        let context = try EmbyIdentityAuthority().activate(sourceID: sourceID, binding: binding)
+        let source = MediaSource(id: sourceID, name: configuration.title, kind: .emby, emby: configuration, embyBinding: binding, operationContext: context)
+        let client = try EmbyAPIClient(configuration: configuration, token: "secret", deviceID: "stable-device", operationContext: context)
         let repository = EmbyRepository(clientProvider: { _ in client })
-        let source = MediaSource(id: UUID(), name: configuration.title, kind: .emby, emby: configuration)
         let serverRoutes = try await repository.alternateRoutes(for: source)
         precondition(serverRoutes == [
             EmbyServerRoute(name: "Backup B", address: "https://backup-b.example.com"),
@@ -61,7 +64,7 @@ struct EmbyRepositoryChecks {
         } catch EmbyError.invalidResponse { }
 
         for type in ["Movie", "Series", "Episode"] {
-            let target = MediaItem(id: MediaID(sourceID: source.id, localID: "action-" + type),
+            let target = MediaItem(id: source.mediaID(localID: "action-" + type),
                                    title: type, resource: nil, embyItemType: type)
             try await repository.setPlayed(true, for: target, source: source)
             try await repository.setPlayed(false, for: target, source: source)
@@ -94,7 +97,7 @@ struct EmbyRepositoryChecks {
         let logo = await repository.artworkData(for: series, source: source, purpose: .logo)
         let logoImage = try JSONDecoder().decode([String: String].self, from: logo ?? Data())
         precondition(logoImage["image"] == "default-logo")
-        let noLogoItem = MediaItem(id: MediaID(sourceID: source.id, localID: "no-logo"),
+        let noLogoItem = MediaItem(id: source.mediaID(localID: "no-logo"),
                                    title: "No Logo", resource: nil, embyItemID: "no-logo", embyItemType: "Series")
         let missingLogo = await repository.artworkData(for: noLogoItem, source: source, purpose: .logo)
         precondition(missingLogo == nil)
@@ -168,7 +171,7 @@ struct EmbyRepositoryChecks {
         let portraitThumbnail = await repository.artworkData(for: item, source: source, purpose: .poster, orientation: .portrait)
         let portraitImage = try JSONDecoder().decode([String: String].self, from: portraitThumbnail ?? Data())
         precondition(portraitImage["image"] == "movie-default-primary")
-        let ratioNeutralItem = MediaItem(id: MediaID(sourceID: source.id, localID: "ratio-neutral"),
+        let ratioNeutralItem = MediaItem(id: source.mediaID(localID: "ratio-neutral"),
                                          title: "Neutral Ratio", resource: nil,
                                          embyItemType: "Movie")
         let ratioNeutralThumbnail = await repository.thumbnailData(for: ratioNeutralItem, source: source, orientation: .square)

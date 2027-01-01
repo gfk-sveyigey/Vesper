@@ -61,6 +61,9 @@ jobs:
           }
           plutil -lint Info.plist
 
+      - name: Verify source identity isolation (production Swift)
+        run: python3 -m unittest discover -s BuildSupport/tests -v
+
       - name: Resolve Swift packages
         run: |
           set -e

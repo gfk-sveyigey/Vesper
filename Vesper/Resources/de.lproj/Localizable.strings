@@ -1293,3 +1293,10 @@
 "手动选过在线弹幕后，重播时自动加载。Emby 同季其他集按集号匹配。" = "Ausgewählte Online-Kommentare werden bei erneuter Wiedergabe geladen. Innerhalb einer Emby-Staffel erfolgt die Zuordnung nach Folgennummer.";
 "正偏移表示延后显示。移除后，此视频不再自动加载弹幕。画中画不显示弹幕。" = "Positive Werte verzögern die Anzeige. Nach dem Entfernen werden Kommentare für dieses Video nicht mehr automatisch geladen. Im Bild-in-Bild-Modus sind sie ausgeblendet.";
 "拉伸全屏" = "Auf Bildschirm strecken";
+
+"旧版记录（归属未核实）" = "Alte Einträge (Zuordnung ungeprüft)";
+"旧版数据已保留，需重新验证账号。旧记录仅供查看。" = "Alte Daten bleiben erhalten. Bestätige dein Konto erneut. Alte Einträge sind schreibgeschützt.";
+"旧版数据已保留，暂无法读取" = "Gespeicherte Daten bleiben erhalten, können derzeit aber nicht gelesen werden";
+"另一账号记录" = "Einträge eines anderen Kontos";
+"需要重新验证账号" = "Konto erneut bestätigen";
+"另有归属未核实的旧进度和标记已保留。" = "Weitere alte Fortschritte und Gesehen-Markierungen mit ungeprüfter Zuordnung bleiben erhalten.";

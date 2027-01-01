@@ -60,5 +60,9 @@ precondition(cache.subtitle(for: "a") == nil)
             path = Path(directory) / 'main.swift'
             path.write_text(source)
             executable = Path(directory) / 'test'
-            subprocess.run(['swiftc', str(path), '-o', str(executable)], check=True)
+            identity_units = [str(INFRA / name) for name in [
+                'Theme/VesperLocalization.swift', 'Sources/EmbyAPIClient.swift',
+                'Sources/Models/MediaModels.swift', 'Sources/SourceIdentity.swift',
+            ]]
+            subprocess.run(['swiftc', *identity_units, str(path), '-o', str(executable)], check=True)
             subprocess.run([str(executable), str(Path(directory) / 'cache')], check=True)

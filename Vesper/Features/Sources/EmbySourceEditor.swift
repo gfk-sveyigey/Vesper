@@ -290,7 +290,7 @@ struct EmbySourceEditor: View {
             configuration.allowServerTranscoding = allowTranscoding
             configuration.strmDirectPlayback = strmDirectPlayback
             configuration.iconData = iconData
-            let newPassword = source != nil && password.isEmpty && configuration.username == previous?.username ? nil : password
+            let newPassword = source?.embyBinding != nil && source?.isAccessCurrent == true && password.isEmpty && configuration.username == previous?.username ? nil : password
             do {
                 try await library.saveEmby(source?.id, configuration: configuration, password: newPassword)
                 dismiss()

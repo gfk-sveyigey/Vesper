@@ -21,7 +21,7 @@ struct TraktPlaybackStatusService: PlaybackStatusService {
     var isConnected: Bool { trakt.isConnected }
 
     func canSetPlayed(for source: MediaSource) -> Bool {
-        source.kind != .emby || source.emby?.userID != nil || trakt.isConnected
+        source.kind != .emby || (source.isAccessCurrent && source.hasPersonalIdentity && (source.emby?.userID != nil || trakt.isConnected))
     }
 
     func seriesState(for series: MediaItem, source: MediaSource) async -> [TraktEpisodeKey: TraktEpisodePlaybackState] {
@@ -87,14 +87,9 @@ struct EmbyTraktPlaybackRecordService: PlaybackRecordService {
 /// mutations. PlaybackSession remains responsible for optimistic UI state.
 @MainActor
 final class PlaybackRecordCoordinator {
-    private struct PendingWrite {
-        let id: UUID
-        let task: Task<Void, Error>
-    }
-
     private let service: any PlaybackRecordService
     private let embyService: any EmbyPlaybackRecordService
-    private var writes: [MediaID: PendingWrite] = [:]
+    private let mutationQueue = IdentityMutationQueue()
 
     init(service: any PlaybackRecordService = EmbyTraktPlaybackRecordService(),
          embyService: any EmbyPlaybackRecordService = EmbyRepositoryPlaybackRecordService()) {
@@ -106,17 +101,10 @@ final class PlaybackRecordCoordinator {
     /// update independently. This keeps remote ordering out of UI state code.
     func enqueue(_ change: EmbyPlaybackRecordChange, for item: MediaItem,
                  source: MediaSource, log: @escaping @MainActor @Sendable (String) -> Void) -> Task<Void, Error> {
-        let previous = writes[item.id]?.task
-        let writeID = UUID()
         let service = self.embyService
-        let task = Task { [weak self] in
-            if let previous { _ = await previous.result }
-            defer {
-                if let self, self.writes[item.id]?.id == writeID {
-                    self.writes.removeValue(forKey: item.id)
-                }
-            }
+        return mutationQueue.enqueue(itemID: item.id, source: source) {
             do {
+                guard source.permitsPersonalRecord(item.id) else { throw SourceIdentityFailure.stale }
                 try await service.update(change, for: item, source: source)
             } catch is CancellationError {
                 throw CancellationError()
@@ -133,15 +121,17 @@ final class PlaybackRecordCoordinator {
                 throw failure
             }
         }
-        writes[item.id] = PendingWrite(id: writeID, task: task)
-        return task
     }
 
     func clearTraktProgress(for item: MediaItem, source: MediaSource) async throws {
+        guard source.permitsPersonalRecord(item.id) else { throw SourceIdentityFailure.stale }
         try await service.clearTraktProgress(for: item, source: source)
+        try source.requireCurrent()
     }
 
     func setTraktPlayed(_ played: Bool, for item: MediaItem, source: MediaSource) async throws {
+        guard source.permitsPersonalRecord(item.id) else { throw SourceIdentityFailure.stale }
         try await service.setTraktPlayed(played, for: item, source: source)
+        try source.requireCurrent()
     }
 }
