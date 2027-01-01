@@ -11,7 +11,7 @@ struct PlaybackLicensesView: View {
         OpenSourceDependency(name: "FFmpeg", version: "FFmpegBuild 4.5.0", license: "LGPL-2.1-or-later", resource: "FFmpeg-LICENSE", url: URL(string: "https://ffmpeg.org/legal.html")!),
         OpenSourceDependency(name: "dav1d", version: "FFmpegBuild 4.5.0", license: "BSD-2-Clause", resource: "dav1d-LICENSE", url: URL(string: "https://code.videolan.org/videolan/dav1d/-/blob/master/COPYING")!),
         OpenSourceDependency(name: "zimg", version: "FFmpegBuild 4.5.0", license: "WTFPL-2.0", resource: "zimg-LICENSE", url: URL(string: "https://github.com/sekrit-twc/zimg/blob/master/COPYING")!),
-        OpenSourceDependency(name: "zvbi", version: "FFmpegBuild 4.5.0", license: "LGPL-2.1 + MIT", resource: "zvbi-LICENSE", url: URL(string: "https://github.com/zapping-vbi/zvbi/blob/master/COPYING")!),
+        OpenSourceDependency(name: "zvbi", version: "FFmpegBuild 4.5.0", license: "LGPL-2.1 + MIT", resource: "zvbi-LICENSE", url: URL(string: "https://github.com/superuser404notfound/FFmpegBuild/blob/d9f4c57787f3a1283a306ae31b60cbfaaffe26d6/LICENSES/README.md")!),
         OpenSourceDependency(name: "LibDovi", version: "2.4.0", license: "MIT (libdovi MIT option)", resource: "LibDovi-LICENSE", url: URL(string: "https://github.com/superuser404notfound/LibDovi/tree/2.4.0")!),
     ]
 

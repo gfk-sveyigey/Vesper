@@ -1,4 +1,4 @@
-libzvbi 0.2.46 as packaged by FFmpegBuild 4.5.0
+libzvbi 0.2.47 as packaged by FFmpegBuild 4.5.0
 Library: LGPL-2.0-or-later, conveyed under LGPL-2.1. ure.c: MIT.
 See upstream LICENSES/README.md and build.sh for the excluded GPL files and LGPL stubs.
 

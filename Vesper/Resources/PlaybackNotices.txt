@@ -20,6 +20,6 @@ SwiftPM source: https://github.com/superuser404notfound/FFmpegBuild-SPM/tree/4.5
 SwiftPM revision: 804de5f59c7eb51a49aeb2e1188919974cbc7b05
 FFmpeg binary build revision: d9f4c57787f3a1283a306ae31b60cbfaaffe26d6
 LibDovi revision: 3d77238a9be6d07d1a27c1b6bc8080e10bb3cbf7
-libzvbi 0.2.46 is conveyed under LGPL-2.1 with the MIT ure.c notice;
+libzvbi 0.2.47 is conveyed under LGPL-2.1 with the MIT ure.c notice;
 upstream excludes its three GPL sources and supplies LGPL stubs (see build.sh).
 The bundled zvbi-LICENSE.txt includes both applicable texts.
