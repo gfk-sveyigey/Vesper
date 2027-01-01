@@ -643,7 +643,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         }
         var headers = client.playbackHeaders()
         if let required = media["RequiredHttpHeaders"] as? [String: String] {
-            for (name, value) in required where !["authorization", "x-emby-token", "x-emby-authorization", "host", "user-agent"].contains(name.lowercased()) {
+            for (name, value) in required where ["accept", "range"].contains(name.lowercased()) {
                 headers[name] = value
             }
         }
@@ -680,7 +680,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
               let url = try? client.resolveMediaURL(stream, includeToken: true) else { throw EmbyError.invalidResponse }
         var headers = client.playbackHeaders()
         if let required = media["RequiredHttpHeaders"] as? [String: String] {
-            for (name, value) in required where !["authorization", "x-emby-token", "x-emby-authorization", "host", "user-agent"].contains(name.lowercased()) {
+            for (name, value) in required where ["accept", "range"].contains(name.lowercased()) {
                 headers[name] = value
             }
         }
@@ -987,7 +987,7 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
         }
         do {
             try client.requireCurrent()
-            let (data, response) = try await EmbyNetworkSession.shared.data(for: request)
+            let (data, response) = try await client.data(for: request)
             try client.requireCurrent()
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
             return data

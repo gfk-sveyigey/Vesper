@@ -6,6 +6,117 @@ import UIKit
 import FoundationNetworking
 #endif
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Exact logical service scope. No discovery result can create an authorization.
+struct EmbyEndpoint: Codable, Hashable, Sendable {
+    let scheme: String
+    let host: String
+    let port: Int
+    let servicePath: String
+
+    init(_ address: String) throws {
+        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !raw.contains("\\"),
+              raw.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value != 127 }),
+              let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), let parsed = parts.url,
+              let host = Self.canonicalHost(parsed.host),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              (1...65535).contains(parts.port ?? (scheme == "https" ? 443 : 80)) else { throw EmbyError.invalidAddress }
+        self.scheme = scheme; self.host = host
+        port = parts.port ?? (scheme == "https" ? 443 : 80)
+        let path = try Self.checkedPath(parts)
+        servicePath = path.hasSuffix("/emby") ? path : path + "/emby"
+        // Hostnames require actual connection binding, which this slice does not provide.
+        if scheme == "http", !Self.isPrivateLiteral(host) { throw EmbyError.insecureRemoteHTTP }
+    }
+
+    var url: URL {
+        var parts = URLComponents()
+        parts.scheme = scheme; parts.host = host.contains(":") ? "[\(host)]" : host
+        parts.port = port == (scheme == "https" ? 443 : 80) ? nil : port
+        parts.path = servicePath
+        // All fields originate in the throwing parser; decoding is rechecked by matches.
+        return parts.url ?? URL(string: "about:blank")!
+    }
+    func contains(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              parts.scheme?.lowercased() == scheme, Self.canonicalHost(url.host) == host,
+              (parts.port ?? (scheme == "https" ? 443 : 80)) == port,
+              let path = try? Self.checkedPath(parts) else { return false }
+        return path == servicePath || path.hasPrefix(servicePath + "/")
+    }
+    fileprivate static func checkedPath(_ parts: URLComponents) throws -> String {
+        let encoded = parts.percentEncodedPath.lowercased()
+        guard !encoded.contains("%2f"), !encoded.contains("%5c"), !encoded.contains("%25"),
+              !parts.path.contains("\\"), !parts.path.contains("//"),
+              parts.path.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
+              !parts.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw EmbyError.invalidAddress }
+        return parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty ? "" :
+            "/" + parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+    private static func canonicalHost(_ input: String?) -> String? {
+        guard let input else { return nil }
+        let host = input.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !host.isEmpty, !host.contains("%"), !host.contains("\\") else { return nil }
+        var v4 = in_addr(), v6 = in6_addr()
+        var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            guard inet_ntop(AF_INET, &v4, &text, socklen_t(INET6_ADDRSTRLEN)) != nil else { return nil }
+            return String(cString: text)
+        }
+        if inet_pton(AF_INET6, host, &v6) == 1 {
+            guard inet_ntop(AF_INET6, &v6, &text, socklen_t(INET6_ADDRSTRLEN)) != nil else { return nil }
+            return String(cString: text)
+        }
+        // Reject ambiguous numeric forms rather than interpreting them as DNS names.
+        guard !host.contains(":"), !host.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
+        return host
+    }
+    static func isPrivateLiteral(_ input: String) -> Bool {
+        let host = input.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        var v4 = in_addr(), v6 = in6_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 {
+            let b = withUnsafeBytes(of: v4) { Array($0) }
+            return b[0] == 10 || b[0] == 127 || b[0] == 192 && b[1] == 168
+                || b[0] == 172 && (16...31).contains(b[1]) || b[0] == 169 && b[1] == 254
+        }
+        guard inet_pton(AF_INET6, host, &v6) == 1 else { return false }
+        let b = withUnsafeBytes(of: v6) { Array($0) }
+        if b.prefix(15).allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }
+        return b[0] & 0xfe == 0xfc || b[0] == 0xfe && b[1] & 0xc0 == 0x80
+    }
+}
+
+/// One active endpoint is granted at a time. Returning to a candidate requires consent again.
+struct EmbyRouteAuthorization: Codable, Equatable, Sendable {
+    var version = 1
+    var id = UUID()
+    let endpoint: EmbyEndpoint
+    let serverID: String
+    let namespace: String
+    func matches(_ configuration: EmbySourceConfiguration, binding: EmbySourceBinding) -> Bool {
+        version == 1 && endpoint == (try? EmbyEndpoint(configuration.serverAddress))
+            && serverID == configuration.serverID && namespace == binding.namespace
+    }
+}
+
+/// An explicit UI action captures the displayed endpoint and the separately allowed proxy input.
+struct EmbyEndpointConsent: Sendable {
+    let endpoint: EmbyEndpoint
+    let proxyHeaders: [String: String]
+    let expectedActivation: UUID?
+    init(address: String, expectedActivation: UUID? = nil, proxyHeaders: [String: String] = [:]) throws {
+        endpoint = try EmbyEndpoint(address); self.proxyHeaders = proxyHeaders; self.expectedActivation = expectedActivation
+    }
+}
+
 struct EmbySourceConfiguration: Codable, Equatable, Sendable {
     var title: String
     var note: String
@@ -19,6 +130,7 @@ struct EmbySourceConfiguration: Codable, Equatable, Sendable {
     var primaryRouteAddress: String? = nil
     var alternateRouteNames: [String: String]? = nil
     var serverRouteAddresses: [String]? = nil
+    var routeAuthorization: EmbyRouteAuthorization? = nil
 
     var primaryRoute: String { primaryRouteAddress ?? serverAddress }
 
@@ -40,48 +152,8 @@ struct EmbySourceConfiguration: Codable, Equatable, Sendable {
     var strmDirectPlayback: Bool? = nil
 
     mutating func replaceServerRoutes(_ routes: [EmbyServerRoute]) {
-        let main = primaryRoute
-        let mainKey = EmbyRouteOptions.key(main)
-        let activeKey = EmbyRouteOptions.key(serverAddress)
-        let oldServerKeys = Set((serverRouteAddresses ?? []).map(EmbyRouteOptions.key))
-        var manual = backupRoutes.filter { !oldServerKeys.contains(EmbyRouteOptions.key($0)) }
-        var names = alternateRouteNames ?? [:]
-        var fetched = routes
-        if activeKey != mainKey {
-            let activeName = names[activeKey]
-            let matches = fetched.filter { $0.name == activeName }
-            let manualKeys = Set(manual.map(EmbyRouteOptions.key)).subtracting([activeKey, mainKey])
-            let replacement = matches.count == 1 ? matches.first : nil
-            let address = replacement.flatMap { route -> String? in
-                let key = EmbyRouteOptions.key(route.address)
-                return key == mainKey || manualKeys.contains(key) ? nil : route.address
-            } ?? serverAddress
-            let addressKey = EmbyRouteOptions.key(address)
-            fetched.removeAll { route in
-                let key = EmbyRouteOptions.key(route.address)
-                return key == activeKey || key == addressKey
-            }
-            if let index = manual.firstIndex(where: { EmbyRouteOptions.key($0) == activeKey }) {
-                manual[index] = address
-            } else {
-                fetched.insert(.init(name: activeName ?? "", address: address), at: 0)
-            }
-            names[addressKey] = activeName
-            serverAddress = address
-        }
-        primaryRouteAddress = main
-        let manualKeys = Set(manual.map(EmbyRouteOptions.key))
-        let serverRoutes = fetched.filter {
-            let key = EmbyRouteOptions.key($0.address)
-            return key != mainKey && !manualKeys.contains(key)
-        }
-        serverRouteAddresses = EmbyRouteOptions.unique(serverRoutes.map(\.address))
-        alternateAddresses = EmbyRouteOptions.unique([main] + manual + (serverRouteAddresses ?? []))
-        for route in serverRoutes where !route.name.isEmpty {
-            names[EmbyRouteOptions.key(route.address)] = route.name
-        }
-        let availableKeys = Set((alternateAddresses ?? []).map(EmbyRouteOptions.key))
-        alternateRouteNames = names.filter { availableKeys.contains($0.key) }
+        // Discovery can only add candidates. In particular a matching label cannot move active.
+        mergeServerRoutes(routes)
     }
 
     mutating func mergeServerRoutes(_ routes: [EmbyServerRoute]) {
@@ -131,14 +203,7 @@ struct EmbyRouteDraft: Identifiable, Equatable {
 
 enum EmbyRouteOptions {
     static func key(_ address: String) -> String {
-        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let configuration = EmbySourceConfiguration(title: "", note: "", serverAddress: value, username: "")
-        guard let url = try? EmbyAPIClient(configuration: configuration, token: nil, deviceID: "validation").baseURL,
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return value }
-        components.host = components.host?.lowercased()
-        components.scheme = components.scheme?.lowercased()
-        if components.scheme == "https" && components.port == 443 || components.scheme == "http" && components.port == 80 { components.port = nil }
-        return (components.string ?? value).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        (try? EmbyEndpoint(address).url.absoluteString) ?? "invalid:" + address
     }
     static func unique(_ addresses: [String]) -> [String] {
         var seen = Set<String>()
@@ -190,14 +255,15 @@ enum EmbyUserAgentPolicy {
 }
 
 enum EmbyError: LocalizedError {
-    case invalidAddress, invalidResponse, invalidHeader, insecureRemoteHTTP, authentication, forbidden, notFound, server(Int), missingAccount
+    case invalidAddress, invalidResponse, invalidHeader, insecureRemoteHTTP, authentication, forbidden, notFound, server(Int), missingAccount, routeConsentRequired
 
     var errorDescription: String? {
         switch self {
+        case .routeConsentRequired: VesperLocalization.string("请在切换线路中确认此地址可使用当前账号；代理请求头需单独输入并允许。")
         case .invalidAddress: VesperLocalization.string("Emby 服务器地址无效。")
         case .invalidResponse: VesperLocalization.string("Emby 服务器返回的数据无法识别。")
         case .invalidHeader: VesperLocalization.string("自定义 UA 或请求头无效，或试图覆盖 Vesper 管理的认证请求头。")
-        case .insecureRemoteHTTP: VesperLocalization.string("远程 Emby 服务器必须使用 HTTPS；HTTP 仅允许局域网地址。")
+        case .insecureRemoteHTTP: VesperLocalization.string("HTTP 仅允许私网 IP 地址；主机名请使用 HTTPS 或改用私网 IP。")
         case .authentication: VesperLocalization.string("Emby 登录失败，请检查服务器、用户名和密码。")
         case .forbidden: VesperLocalization.string("当前 Emby 用户没有访问此内容的权限。")
         case .notFound: VesperLocalization.string("Emby 媒体不存在或已被移除。")
@@ -214,15 +280,24 @@ struct EmbyJSON: @unchecked Sendable {
     subscript(_ key: String) -> Any? { values[key] }
 }
 
-enum EmbyClientPurpose: Sendable { case bound, authentication }
+enum EmbyClientPurpose: Sendable { case bound, publicProbe, freshLogin, routeValidation }
 
 struct EmbyAPIClient: Sendable {
     let operationContext: EmbyOperationContext?
     let purpose: EmbyClientPurpose
+    let endpoint: EmbyEndpoint
+    let attempt: EmbyRouteAttempt?
+    private let routeAuthorization: EmbyRouteAuthorization?
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     func requireCurrent() throws {
+        try attempt?.requireCurrent()
         if let operationContext { try operationContext.requireCurrent() }
-        else if purpose != .authentication { throw SourceIdentityFailure.unbound }
+        if purpose != .bound && operationContext == nil && attempt == nil { throw SourceIdentityFailure.unbound }
+        if purpose == .bound {
+            guard let operationContext else { throw SourceIdentityFailure.unbound }
+            guard let routeAuthorization, routeAuthorization.endpoint == endpoint,
+                  routeAuthorization.namespace == operationContext.binding.namespace else { throw EmbyError.routeConsentRequired }
+        }
     }
     let baseURL: URL
     let token: String?
@@ -231,28 +306,33 @@ struct EmbyAPIClient: Sendable {
     let userID: String?
     let customHeaders: [String: String]
 
-    init(configuration: EmbySourceConfiguration, token: String?, deviceID: String, operationContext: EmbyOperationContext? = nil, purpose: EmbyClientPurpose = .bound,
-         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await EmbyNetworkSession.shared.data(for: $0) }) throws {
-        self.transport = transport
-        self.operationContext = operationContext; self.purpose = purpose
+    init(configuration: EmbySourceConfiguration, token: String?, deviceID: String, operationContext: EmbyOperationContext? = nil, purpose: EmbyClientPurpose = .bound, attempt: EmbyRouteAttempt? = nil,
+         transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil) throws {
+        self.operationContext = operationContext; self.purpose = purpose; self.attempt = attempt
+        routeAuthorization = configuration.routeAuthorization
         let reserved = ["authorization", "x-emby-token", "x-emby-authorization", "host", "content-length", "connection", "transfer-encoding"]
         guard configuration.customHeaders.allSatisfy({ name, value in
             Self.isSafeHeaderName(name) && Self.isSafeHeaderValue(value) && !reserved.contains(name.lowercased())
         }) else { throw EmbyError.invalidHeader }
-        guard let input = URL(string: configuration.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)),
-              var components = URLComponents(url: input, resolvingAgainstBaseURL: false),
-              ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
-              components.host != nil, components.user == nil, components.password == nil else { throw EmbyError.invalidAddress }
-        if components.scheme?.lowercased() == "http", !Self.isLocalHost(components.host ?? "") {
-            throw EmbyError.insecureRemoteHTTP
+        let endpoint = try EmbyEndpoint(configuration.serverAddress)
+        self.endpoint = endpoint; self.baseURL = endpoint.url
+        self.transport = transport ?? { request in
+            let admission: @Sendable () throws -> Void = {
+                try operationContext?.requireCurrent(); try attempt?.requireCurrent()
+                if purpose == .bound && operationContext == nil { throw SourceIdentityFailure.unbound }
+            }
+            try admission()
+            return try await EmbyNetworkSession.shared.data(for: request,
+                delegate: EmbyRedirectGuard(endpoint: endpoint, admission: admission))
         }
-        let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if !trimmedPath.split(separator: "/").contains("emby") {
-            components.path = "/" + [trimmedPath, "emby"].filter { !$0.isEmpty }.joined(separator: "/")
+        if purpose == .bound, let operationContext {
+            guard configuration.routeAuthorization?.matches(configuration, binding: operationContext.binding) == true else {
+                throw EmbyError.routeConsentRequired
+            }
         }
-        components.query = nil; components.fragment = nil
-        guard let baseURL = components.url else { throw EmbyError.invalidAddress }
-        self.baseURL = baseURL
+        if purpose == .publicProbe || purpose == .freshLogin {
+            guard token == nil, configuration.userID == nil else { throw SourceIdentityFailure.unbound }
+        }
         self.token = token
         self.deviceID = deviceID
         self.userID = configuration.userID
@@ -268,14 +348,21 @@ struct EmbyAPIClient: Sendable {
 
     func send(_ path: String, method: String, query: [String: String] = [:], body: EmbyJSON? = nil) async throws -> EmbyJSON {
         try requireCurrent()
-        if operationContext == nil {
-            guard ["System/Info/Public", "Users/AuthenticateByName", "System/Ext/ServerDomains"].contains(path) else { throw SourceIdentityFailure.unbound }
+        switch purpose {
+        case .publicProbe:
+            guard path == "System/Info/Public", method == "GET" else { throw SourceIdentityFailure.unbound }
+        case .freshLogin:
+            guard path == "System/Info/Public" && method == "GET" || path == "Users/AuthenticateByName" && method == "POST" else { throw SourceIdentityFailure.unbound }
+        case .routeValidation:
+            guard let userID, path == "Users/\(userID)", method == "GET" else { throw SourceIdentityFailure.unbound }
+        case .bound:
+            guard path != "Users/AuthenticateByName" else { throw SourceIdentityFailure.unbound }
         }
         var url = baseURL
         for component in path.split(separator: "/") { url.appendPathComponent(String(component)) }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw EmbyError.invalidAddress }
         components.queryItems = query.isEmpty ? nil : query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        guard let requestURL = components.url else { throw EmbyError.invalidAddress }
+        guard let requestURL = components.url, endpoint.contains(requestURL) else { throw EmbyError.invalidAddress }
         var request = URLRequest(url: requestURL, timeoutInterval: 30)
         request.httpMethod = method
         for (name, value) in requestHeaders(accept: "application/json", kind: .api) {
@@ -286,7 +373,7 @@ struct EmbyAPIClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         try requireCurrent()
-        let (data, response) = try await transport(request)
+        let (data, response) = try await data(for: request)
         try requireCurrent()
         guard let response = response as? HTTPURLResponse else { throw EmbyError.invalidResponse }
         switch response.statusCode {
@@ -302,6 +389,20 @@ struct EmbyAPIClient: Sendable {
             throw EmbyError.invalidResponse
         }
         return EmbyJSON(object)
+    }
+
+    /// The same transport gate is used by JSON and application-owned artwork requests.
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try requireCurrent()
+        guard let url = request.url, endpoint.contains(url) else { throw EmbyError.invalidAddress }
+        var scoped = request
+        if var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.queryItems = parts.queryItems?.filter { !["api_key", "x-emby-token", "access_token", "token"].contains($0.name.lowercased()) }
+            scoped.url = parts.url
+        }
+        let result = try await transport(scoped)
+        try requireCurrent()
+        return result
     }
 
     /// Shared API/image identity; transport headers are managed by URLSession.
@@ -346,18 +447,20 @@ struct EmbyAPIClient: Sendable {
     }
 
     func mediaURL(_ path: String, query: [String: String] = [:], includeToken: Bool = true) throws -> URL {
+        try requireCurrent()
         var url = baseURL
         for component in path.split(separator: "/") { url.appendPathComponent(String(component)) }
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw EmbyError.invalidAddress }
         parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         if includeToken, let token { parts.queryItems?.append(URLQueryItem(name: "api_key", value: token)) }
-        guard let result = parts.url else { throw EmbyError.invalidAddress }
-        return result
+        guard let result = parts.url, endpoint.contains(result) else { throw EmbyError.invalidAddress }
+        return try addingToken(to: result, includeToken: includeToken)
     }
 
     func resolveMediaURL(_ path: String, includeToken: Bool = false) throws -> URL {
+        try requireCurrent()
         guard let parsed = URLComponents(string: path),
-              !parsed.path.split(separator: "/").contains(".."), parsed.user == nil, parsed.password == nil else { throw EmbyError.invalidAddress }
+              (try? EmbyEndpoint.checkedPath(parsed)) != nil, parsed.user == nil, parsed.password == nil else { throw EmbyError.invalidAddress }
         if parsed.host != nil, parsed.scheme == nil { throw EmbyError.invalidAddress }
         if parsed.scheme != nil {
             guard let url = parsed.url, sameOrigin(url) else { throw EmbyError.invalidAddress }
@@ -373,15 +476,11 @@ struct EmbyAPIClient: Sendable {
         for component in relative.split(separator: "/") { url.appendPathComponent(String(component)) }
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw EmbyError.invalidAddress }
         parts.queryItems = parsed.queryItems
-        guard let result = parts.url else { throw EmbyError.invalidAddress }
+        guard let result = parts.url, endpoint.contains(result) else { throw EmbyError.invalidAddress }
         return try addingToken(to: result, includeToken: includeToken)
     }
 
-    func sameOrigin(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == baseURL.scheme?.lowercased()
-            && url.host?.lowercased() == baseURL.host?.lowercased()
-            && (url.port ?? (url.scheme == "https" ? 443 : 80)) == (baseURL.port ?? (baseURL.scheme == "https" ? 443 : 80))
-    }
+    func sameOrigin(_ url: URL) -> Bool { endpoint.contains(url) }
 
     static func redacted(_ message: String) -> String {
         message.replacingOccurrences(of: #"(?i)((?:api_key|x-emby-token|access_token)=)[^&\s\"<>]+"#,
@@ -390,27 +489,17 @@ struct EmbyAPIClient: Sendable {
 
     private func addingToken(to url: URL, includeToken: Bool) throws -> URL {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw EmbyError.invalidAddress }
+        try requireCurrent()
         var query = parts.queryItems ?? []
-        if includeToken, let token, !query.contains(where: { ["api_key", "x-emby-token"].contains($0.name.lowercased()) }) {
+        query.removeAll { ["api_key", "x-emby-token", "access_token", "token"].contains($0.name.lowercased()) }
+        if includeToken, let token {
             query.append(URLQueryItem(name: "api_key", value: token))
         }
         parts.queryItems = query
-        guard let result = parts.url else { throw EmbyError.invalidAddress }
+        guard let result = parts.url, endpoint.contains(result) else { throw EmbyError.invalidAddress }
         return result
     }
 
-    private static func isLocalHost(_ input: String) -> Bool {
-        let host = input.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if ["localhost", "::1"].contains(host) || host.hasSuffix(".local") || host.hasSuffix(".lan")
-            || host.hasSuffix(".home") || host.hasSuffix(".internal") { return true }
-        let octets = host.split(separator: ".").compactMap { UInt8($0) }
-        if octets.count == 4 {
-            return octets[0] == 10 || octets[0] == 127 || octets[0] == 192 && octets[1] == 168
-                || octets[0] == 172 && (16...31).contains(octets[1])
-                || octets[0] == 169 && octets[1] == 254
-        }
-        return host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80:")
-    }
     private static func isSafeHeaderName(_ value: String) -> Bool {
         let allowed = Set("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8)
         return !value.isEmpty && value.utf8.allSatisfy { allowed.contains($0) }
@@ -426,6 +515,8 @@ final class EmbyNetworkSession: NSObject, URLSessionTaskDelegate, Sendable {
         let configuration = URLSessionConfiguration.default
         // Vesper manages metadata and artwork explicitly so they can be cleared by category.
         configuration.urlCache = nil
+        configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
         return URLSession(configuration: configuration, delegate: EmbyNetworkSession(), delegateQueue: nil)
     }()
 
@@ -442,3 +533,26 @@ final class EmbyNetworkSession: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
+
+/// Per-task redirect decisions retain the original scope and retirement check.
+private final class EmbyRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    let endpoint: EmbyEndpoint
+    let admission: @Sendable () throws -> Void
+    init(endpoint: EmbyEndpoint, admission: @escaping @Sendable () throws -> Void) {
+        self.endpoint = endpoint; self.admission = admission
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        do {
+            try admission()
+            guard let target = request.url, endpoint.contains(target),
+                  ["GET", "HEAD"].contains(task.originalRequest?.httpMethod ?? "GET"),
+                  let parts = URLComponents(url: target, resolvingAgainstBaseURL: false),
+                  !(parts.queryItems ?? []).contains(where: { ["api_key", "x-emby-token", "access_token", "token"].contains($0.name.lowercased()) }) else {
+                completionHandler(nil); return
+            }
+            completionHandler(request)
+        } catch { completionHandler(nil) }
+    }
+}

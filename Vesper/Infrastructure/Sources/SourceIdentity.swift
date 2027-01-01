@@ -55,6 +55,12 @@ struct EmbySourceBinding: Codable, Equatable, Sendable {
         credentialRevision = UUID(); activationID = UUID()
     }
 
+    private init(identity: EmbyIdentity?, guestID: UUID?) {
+        self.identity = identity; self.guestID = guestID
+        credentialRevision = UUID(); activationID = UUID()
+    }
+    func renewingActivation() -> EmbySourceBinding { .init(identity: identity, guestID: guestID) }
+
     var namespace: String { identity?.namespace ?? "guest2-\(guestID?.uuidString ?? "invalid")" }
     var isValid: Bool {
         version == 2 && ((identity != nil && guestID == nil) || (identity == nil && guestID != nil))
@@ -112,6 +118,8 @@ struct EmbyCredentialRecord: Codable, Equatable, Sendable {
     let token: String?
     let deviceID: String
     let customHeaders: [String: String]
+    var endpoint: EmbyEndpoint? = nil
+    var routeAuthorizationID: UUID? = nil
     var slot: String { "v2/\(sourceID)/\(binding.credentialRevision)" }
     func matches(_ source: MediaSource) -> Bool {
         guard version == 2, sourceID == source.id, binding == source.embyBinding, binding.isValid else { return false }
@@ -223,11 +231,14 @@ struct SourceSnapshot: Codable, Equatable {
     var commitID = UUID()
     var sources: [MediaSource]
     var selectedID: UUID?
+    var routeMigrationDigest: String? = nil
 }
 
 @MainActor
 final class SourceSnapshotStorage {
     static let key = "sources.snapshot.v2"
+    static let routeOriginalKey = "sources.routePolicy.original.v1"
+    private struct RouteOriginal: Codable { let key: String; let bytes: Data; let digest: String }
     private let storage: any IdentityValueStorage
     init(storage: any IdentityValueStorage) { self.storage = storage }
     func load() throws -> SourceSnapshot? {
@@ -235,13 +246,41 @@ final class SourceSnapshotStorage {
         let snapshot = try JSONDecoder().decode(SourceSnapshot.self, from: bytes)
         guard snapshot.schemaVersion == 2,
               Set(snapshot.sources.map(\.id)).count == snapshot.sources.count else { throw SourceIdentityFailure.corrupt }
+        if let digest = snapshot.routeMigrationDigest { try validateRouteOriginal(digest) }
         return snapshot
     }
-    func commit(_ snapshot: SourceSnapshot) throws {
-        guard snapshot.schemaVersion == 2, Set(snapshot.sources.map(\.id)).count == snapshot.sources.count else {
+    private func digest(_ bytes: Data) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
+    private func validateRouteOriginal(_ expected: String) throws {
+        if expected == "no-original" { return }
+        guard let bytes = try storage.read(Self.routeOriginalKey),
+              let original = try? JSONDecoder().decode(RouteOriginal.self, from: bytes),
+              original.digest == expected, digest(original.bytes) == expected else { throw SourceIdentityFailure.corrupt }
+    }
+    private func prepareRouteOriginal(_ old: Data?) throws -> String {
+        if let old, let current = try? JSONDecoder().decode(SourceSnapshot.self, from: old),
+           let expected = current.routeMigrationDigest { try validateRouteOriginal(expected); return expected }
+        let key = old == nil ? "sources.snapshot.v1" : Self.key
+        guard let originalBytes = try old ?? storage.read(key) else { return "no-original" }
+        let original = RouteOriginal(key: key, bytes: originalBytes, digest: digest(originalBytes))
+        if let bytes = try storage.read(Self.routeOriginalKey) {
+            guard let existing = try? JSONDecoder().decode(RouteOriginal.self, from: bytes),
+                  existing.key == key, existing.bytes == originalBytes, existing.digest == original.digest else { throw SourceIdentityFailure.corrupt }
+        } else {
+            let bytes = try JSONEncoder().encode(original)
+            do { try storage.write(bytes, key: Self.routeOriginalKey) }
+            catch { guard try storage.read(Self.routeOriginalKey) == bytes else { throw SourceIdentityFailure.storage } }
+            guard try storage.read(Self.routeOriginalKey) == bytes else { throw SourceIdentityFailure.storage }
+        }
+        return original.digest
+    }
+    @discardableResult
+    func commit(_ input: SourceSnapshot) throws -> SourceSnapshot {
+        guard input.schemaVersion == 2, Set(input.sources.map(\.id)).count == input.sources.count else {
             throw SourceIdentityFailure.corrupt
         }
         let old = try storage.read(Self.key)
+        var snapshot = input
+        snapshot.routeMigrationDigest = try prepareRouteOriginal(old)
         let candidate = try JSONEncoder().encode(snapshot)
         func containsCandidate(_ bytes: Data?) -> Bool {
             guard let bytes, let actual = try? JSONDecoder().decode(SourceSnapshot.self, from: bytes),
@@ -255,10 +294,22 @@ final class SourceSnapshotStorage {
             // A set may have succeeded before the adapter reported an error.
             let actual: Data?
             do { actual = try storage.read(Self.key) } catch { throw SourceIdentityFailure.uncertain }
-            if containsCandidate(actual) { return }
+            if containsCandidate(actual) { return snapshot }
             if actual == old { throw SourceIdentityFailure.storage }
             throw SourceIdentityFailure.uncertain
         }
+        return snapshot
+    }
+}
+
+/// Cancellation only saves resources. Invalidating this ticket rejects later request admission.
+final class EmbyRouteAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+    func invalidate() { lock.lock(); valid = false; lock.unlock() }
+    func requireCurrent() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard valid else { throw SourceIdentityFailure.stale }
     }
 }
 
@@ -269,15 +320,20 @@ final class SourceSaveFence {
         let attempt: UUID
         let revision: Int
         let activation: UUID?
+        let lease: EmbyRouteAttempt
     }
     private var revisions: [UUID: Int] = [:]
     private var attempts: [UUID: UUID] = [:]
+    private var leases: [UUID: EmbyRouteAttempt] = [:]
     func begin(_ id: UUID, binding: EmbySourceBinding?) -> Ticket {
+        leases[id]?.invalidate()
+        let lease = EmbyRouteAttempt(); leases[id] = lease
         let attempt = UUID(); attempts[id] = attempt
-        return Ticket(sourceID: id, attempt: attempt, revision: revisions[id, default: 0], activation: binding?.activationID)
+        return Ticket(sourceID: id, attempt: attempt, revision: revisions[id, default: 0], activation: binding?.activationID, lease: lease)
     }
-    func touch(_ id: UUID) { revisions[id, default: 0] += 1; attempts[id] = nil }
+    func touch(_ id: UUID) { leases.removeValue(forKey: id)?.invalidate(); revisions[id, default: 0] += 1; attempts[id] = nil }
     func require(_ ticket: Ticket, binding: EmbySourceBinding?) throws {
+        try ticket.lease.requireCurrent()
         guard attempts[ticket.sourceID] == ticket.attempt,
               revisions[ticket.sourceID, default: 0] == ticket.revision,
               ticket.activation == binding?.activationID else { throw SourceIdentityFailure.stale }
@@ -296,10 +352,15 @@ enum SourceBindingCommit {
         let original = current.first { $0.id == candidate.id }
         try fence.require(ticket, binding: original?.embyBinding)
         if credential == nil {
-            guard candidate.embyBinding == original?.embyBinding, original?.isAccessCurrent == true else { throw SourceIdentityFailure.unbound }
+            guard candidate.embyBinding == original?.embyBinding, original?.isAccessCurrent == true,
+                  candidate.emby?.serverAddress == original?.emby?.serverAddress,
+                  candidate.emby?.routeAuthorization == original?.emby?.routeAuthorization else { throw SourceIdentityFailure.unbound }
         }
         if let credential {
-            guard credential.matches(candidate) else { throw SourceIdentityFailure.invalidIdentity }
+            guard credential.matches(candidate), let config = candidate.emby,
+                  config.routeAuthorization?.matches(config, binding: credential.binding) == true,
+                  credential.endpoint == config.routeAuthorization?.endpoint,
+                  credential.routeAuthorizationID == config.routeAuthorization?.id else { throw SourceIdentityFailure.invalidIdentity }
             try vault.add(credential)
             guard try vault.read(slot: credential.slot) == credential else { throw SourceIdentityFailure.storage }
         }
@@ -308,9 +369,9 @@ enum SourceBindingCommit {
         if let index = sources.firstIndex(where: { $0.id == candidate.id }) { sources[index] = candidate }
         else { sources.append(candidate) }
         let snapshot = SourceSnapshot(sources: sources, selectedID: selectedID ?? candidate.id)
-        try snapshots.commit(snapshot)
+        let committed = try snapshots.commit(snapshot)
         fence.touch(candidate.id)
-        return snapshot
+        return committed
     }
 }
 

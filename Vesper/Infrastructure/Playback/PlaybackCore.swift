@@ -767,18 +767,7 @@ struct PlaybackTrackRestoration {
     func stopPiP() { driver?.stopPiP() }
     func setPiPActive(_ active: Bool) { driver?.setPiPActive(active) }
 
-    private static func isPrivateNetworkHost(_ input: String) -> Bool {
-        let host = input.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if ["localhost", "::1"].contains(host) || host.hasSuffix(".local") || host.hasSuffix(".lan")
-            || host.hasSuffix(".home") || host.hasSuffix(".internal") { return true }
-        let octets = host.split(separator: ".").compactMap { UInt8($0) }
-        if octets.count == 4 {
-            return octets[0] == 10 || octets[0] == 127 || octets[0] == 192 && octets[1] == 168
-                || octets[0] == 172 && (16...31).contains(octets[1])
-                || octets[0] == 169 && octets[1] == 254
-        }
-        return host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80:")
-    }
+    private static func isPrivateNetworkHost(_ input: String) -> Bool { EmbyEndpoint.isPrivateLiteral(input) }
 }
 
 /// Sample the active network for each Emby load, including server fallback.

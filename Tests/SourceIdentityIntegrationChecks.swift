@@ -7,6 +7,11 @@ import Foundation
     var authGate: Gate?
     var probeGate: Gate?
     var inventoryGate: Gate?
+    var publicGate: Gate?
+    var userGate: Gate?
+    var domainsGate: Gate?
+    var routes: [[String: String]] = []
+    var rejectedUserHosts: Set<String> = []
     var missingAuthentication = false
     var imageIndex = 1
 
@@ -18,6 +23,7 @@ import Foundation
         var pause: Gate?
         if path.hasSuffix("System/Info/Public") {
             bytes = try JSONSerialization.data(withJSONObject: ["Id": server, "ServerName": "Synthetic server"])
+            pause = publicGate; publicGate = nil
         } else if path.hasSuffix("Users/AuthenticateByName") {
             let form = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
             let user = form["Username"]!, password = form["Pw"]!
@@ -25,13 +31,17 @@ import Foundation
                 ["AccessToken": "synthetic-\(server)-\(user)-\(password)", "User": ["Id": user], "ServerId": server]
             bytes = try JSONSerialization.data(withJSONObject: result)
             pause = authGate; authGate = nil
+        } else if path.hasSuffix("System/Ext/ServerDomains") {
+            bytes = try JSONSerialization.data(withJSONObject: ["ok": true, "data": routes])
+            pause = domainsGate; domainsGate = nil
         } else if path.hasSuffix("IdentityProbe") {
             bytes = Data("{}".utf8); pause = probeGate; probeGate = nil
         } else if path.hasSuffix("/Images") {
             bytes = try JSONSerialization.data(withJSONObject: [["ImageType": "Screenshot", "ImageIndex": imageIndex,
                                                                "Width": 1920, "Height": 1080]])
         } else if path.contains("/Users/"), !path.contains("/Items"), !path.hasSuffix("/Views") {
-            bytes = try JSONSerialization.data(withJSONObject: ["Id": url.lastPathComponent])
+            bytes = try JSONSerialization.data(withJSONObject: ["Id": rejectedUserHosts.contains(url.host!) ? "wrong-user" : url.lastPathComponent])
+            pause = userGate; userGate = nil
         } else {
             bytes = Data("{\"Items\":[],\"TotalRecordCount\":0}".utf8)
         }
@@ -52,7 +62,7 @@ import Foundation
     let http: IdentityHTTP
     let vault: MemoryVault
     let storage: any IdentityValueStorage
-    let cache: AppCacheStore
+    var cache: AppCacheStore
     var accounts: EmbyAccountStore
     var repository: EmbyRepository
     var library: SourceLibrary
@@ -85,6 +95,7 @@ import Foundation
     func restart() {
         for source in library.sources { accounts.authority.invalidate(source.id) }
         let http = self.http
+        cache = AppCacheStore(directory: root, legacyDirectory: nil)
         let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { try await http.response($0) })
         self.accounts = accounts
         repository = EmbyRepository(clientProvider: { try accounts.client(for: $0) },
@@ -115,7 +126,9 @@ import Foundation
     @discardableResult
     func save(_ server: String = "S1", _ user: String = "U1", password: String = "one") async throws -> MediaSource {
         let id = library.sources.first { $0.kind == .emby }?.id
-        try await library.saveEmby(id, configuration: configuration(server, user), password: password)
+        let config = configuration(server, user)
+        let consent = try EmbyEndpointConsent(address: config.primaryRoute, expectedActivation: library.sources.first { $0.id == id }?.embyBinding?.activationID, proxyHeaders: config.customHeaders)
+        try await library.saveEmby(id, configuration: config, password: password, consent: consent)
         return library.sources.first { $0.kind == .emby }!
     }
     func play(_ source: MediaSource, played: Bool = false) {
@@ -147,6 +160,8 @@ extension SourceIdentityChecks {
         var route = f.library.embyConfiguration(for: fresh.id)!
         route.title = "Delay nickname"; route.serverAddress = "https://s1-backup.fixture.invalid"; route.primaryRouteAddress = nil
         try await f.library.saveEmby(fresh.id, configuration: route, password: nil)
+        try check(f.library.sources[0].emby?.serverAddress == fresh.emby?.serverAddress, "Editing a route is only a candidate")
+        try await f.library.switchEmbyRoute(fresh.id, address: route.serverAddress, consent: .init(address: route.serverAddress, expectedActivation: f.library.sources[0].embyBinding?.activationID))
         let routed = f.library.sources[0], delays = PlaybackSubtitleDelayStore(defaults: f.defaults)
         try check(delays.value(for: item(routed).id, source: routed) == 1
             && !delays.save(59, for: item(original).id, source: original), "Real nickname/route retain delay; stale activation cannot rewrite it")
@@ -199,6 +214,8 @@ extension SourceIdentityChecks {
         var renamed = f.library.embyConfiguration(for: a2.id)!
         renamed.title = "Renamed"; renamed.serverAddress = "https://s1-backup.fixture.invalid"; renamed.primaryRouteAddress = nil
         try await f.library.saveEmby(a2.id, configuration: renamed, password: nil)
+        try check(f.library.sources[0].emby?.serverAddress == a2.emby?.serverAddress, "Nickname/route edit does not authorize a target")
+        try await f.library.switchEmbyRoute(a2.id, address: renamed.serverAddress, consent: .init(address: renamed.serverAddress, expectedActivation: f.library.sources[0].embyBinding?.activationID))
         let current = f.library.sources[0]
         try check(current.name == "Renamed" && current.recordNamespace == a.recordNamespace && f.records.localPlayed(for: item(current).id) == true
                   && f.records.storedProgress(for: item(current).id) == 1, "Real nickname/same-server route verification retains progress and watched state")
@@ -212,16 +229,16 @@ extension SourceIdentityChecks {
             let f = IdentityIntegrationFixture(); defer { f.close() }
             let a = try await f.save(), gate = Gate()
             f.http.authGate = gate
-            let delayed = Task { try await f.library.saveEmby(a.id, configuration: f.configuration(), password: "late") }
+            let delayed = Task { try await f.library.saveEmby(a.id, configuration: f.configuration(), password: "late", consent: .init(address: f.configuration().primaryRoute, expectedActivation: a.embyBinding?.activationID, proxyHeaders: f.configuration().customHeaders)) }
             await gate.waitForEntry()
             switch change {
             case "newer", "ABA":
                 _ = try await f.save("S1", "U2")
                 if change == "ABA" { _ = try await f.save(password: "new-current") }
             case "delete": f.library.remove(a.id)
-            case "route": f.library.switchEmbyRoute(a.id, address: "https://s1-backup.fixture.invalid")
+            case "route": try await f.library.switchEmbyRoute(a.id, address: "https://s1-backup.fixture.invalid", consent: .init(address: "https://s1-backup.fixture.invalid", expectedActivation: f.library.sources[0].embyBinding?.activationID))
             case "cancel": delayed.cancel()
-            default: try await f.library.saveEmby(nil, configuration: f.configuration("S2", "U2"), password: "other")
+            default: try await f.library.saveEmby(nil, configuration: f.configuration("S2", "U2"), password: "other", consent: .init(address: f.configuration("S2", "U2").primaryRoute, proxyHeaders: f.configuration("S2", "U2").customHeaders))
             }
             let before = try SourceSnapshotStorage(storage: f.storage).load()
             gate.open()
@@ -343,7 +360,7 @@ extension SourceIdentityChecks {
         try check(guest2.recordNamespace != guest.recordNamespace && !guest.isAccessCurrent, "Real guest activation never shares a previous guest nonce")
         let (legacyValues, _, _, emby) = try legacyFixture(), legacy = IdentityIntegrationFixture(storage: legacyValues)
         defer { legacy.close() }
-        try await legacy.library.saveEmby(emby.id, configuration: legacy.configuration(), password: "new-auth")
+        try await legacy.library.saveEmby(emby.id, configuration: legacy.configuration(), password: "new-auth", consent: .init(address: legacy.configuration().primaryRoute, proxyHeaders: legacy.configuration().customHeaders))
         let authenticated = legacy.library.sources.first { $0.id == emby.id }!
         try check(legacy.records.legacyHistory.count == 1 && legacy.records.storedProgress(for: item(authenticated).id) == nil,
                   "Real legacy reauthentication cannot claim old Emby progress/history")

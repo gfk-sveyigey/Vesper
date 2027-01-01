@@ -9,11 +9,13 @@ struct EmbyRepositoryChecks {
         UserDefaults.standard.set(true, forKey: EmbyUserAgentPolicy.enabledKey)
         UserDefaults.standard.set("CustomVesper", forKey: EmbyUserAgentPolicy.nameKey)
         UserDefaults.standard.set("2.0", forKey: EmbyUserAgentPolicy.versionKey)
-        let configuration = EmbySourceConfiguration(title: "家庭影院", note: "媒体服务器", serverAddress: CommandLine.arguments[1] + "/proxy",
+        var configuration = EmbySourceConfiguration(title: "家庭影院", note: "媒体服务器", serverAddress: CommandLine.arguments[1] + "/proxy",
                                                      username: "test", serverID: "server", userID: "user",
                                                      customHeaders: [:])
         let binding = EmbySourceBinding(identity: try EmbyIdentity(serverID: "server", userID: "user"))
         let sourceID = UUID()
+        configuration.routeAuthorization = EmbyRouteAuthorization(endpoint: try EmbyEndpoint(configuration.serverAddress),
+            serverID: configuration.serverID!, namespace: binding.namespace)
         let context = try EmbyIdentityAuthority().activate(sourceID: sourceID, binding: binding)
         let source = MediaSource(id: sourceID, name: configuration.title, kind: .emby, emby: configuration, embyBinding: binding, operationContext: context)
         let client = try EmbyAPIClient(configuration: configuration, token: "secret", deviceID: "stable-device", operationContext: context)
@@ -129,6 +131,8 @@ struct EmbyRepositoryChecks {
         guestConfiguration.username = ""
         let guestID = UUID()
         let guestBinding = EmbySourceBinding(identity: nil)
+        guestConfiguration.routeAuthorization = EmbyRouteAuthorization(endpoint: try EmbyEndpoint(guestConfiguration.serverAddress),
+            serverID: guestConfiguration.serverID!, namespace: guestBinding.namespace)
         let guestContext = try EmbyIdentityAuthority().activate(sourceID: guestID, binding: guestBinding)
         let guestSource = MediaSource(id: guestID, name: "Guest", kind: .emby, emby: guestConfiguration,
                                       embyBinding: guestBinding, operationContext: guestContext)

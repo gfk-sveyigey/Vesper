@@ -19,13 +19,13 @@ struct EmbyAPIClientChecks {
 
         configuration.replaceServerRoutes([.init(name: "Different", address: active)])
         precondition(configuration.serverAddress == active)
-        precondition(configuration.backupRoutes == [manual, active])
+        precondition(configuration.backupRoutes == [manual, active, stale])
         precondition(configuration.alternateRouteNames?[EmbyRouteOptions.key(active)] == "Active")
 
         configuration.replaceServerRoutes([.init(name: "Active", address: moved)])
-        precondition(configuration.serverAddress == moved)
+        precondition(configuration.serverAddress == active)
         precondition(configuration.primaryRoute == primary)
-        precondition(configuration.backupRoutes == [manual, moved])
+        precondition(configuration.backupRoutes == [manual, active, stale, moved])
         precondition(configuration.alternateRouteNames?[EmbyRouteOptions.key(moved)] == "Active")
     }
 
@@ -44,10 +44,12 @@ struct EmbyAPIClientChecks {
         defaults.set("2.0", forKey: EmbyUserAgentPolicy.versionKey)
         let address = CommandLine.arguments[1]
         checkRouteRefresh()
-        let configuration = EmbySourceConfiguration(title: "家庭影院", note: "测试备注", serverAddress: address + "/proxy",
+        var configuration = EmbySourceConfiguration(title: "家庭影院", note: "测试备注", serverAddress: address + "/proxy",
                                                      username: "test", serverID: "server", userID: "test-user",
                                                      customHeaders: ["X-Test": "present"])
         let binding = EmbySourceBinding(identity: try EmbyIdentity(serverID: "server", userID: "test-user"))
+        configuration.routeAuthorization = EmbyRouteAuthorization(endpoint: try EmbyEndpoint(configuration.serverAddress),
+            serverID: configuration.serverID!, namespace: binding.namespace)
         let context = try EmbyIdentityAuthority().activate(sourceID: UUID(), binding: binding)
         let client = try EmbyAPIClient(configuration: configuration, token: "secret +&token", deviceID: "stable-device", operationContext: context)
         precondition(client.baseURL.path == "/proxy/emby")
@@ -66,6 +68,12 @@ struct EmbyAPIClientChecks {
             preconditionFailure("A bound client without an operation context must fail closed")
         } catch SourceIdentityFailure.unbound { }
         defaults.set(true, forKey: EmbyUserAgentPolicy.enabledKey)
+        let redirected = try await client.get("Redirect/allowed")
+        precondition(redirected["term"] as? String == "redirect-allowed")
+        for destination in ["prefix", "host", "query"] {
+            do { _ = try await client.get("Redirect/\(destination)"); preconditionFailure("Redirect left granted scope") }
+            catch EmbyError.server(302) { }
+        }
         let imageHeaders = client.requestHeaders(accept: "image/*,*/*;q=0.8")
         precondition(imageHeaders["Accept"] == "image/*,*/*;q=0.8")
         precondition(imageHeaders["X-Emby-Token"] == "secret +&token")
@@ -97,8 +105,13 @@ struct EmbyAPIClientChecks {
         let post = try await client.send("Echo", method: "POST", body: EmbyJSON(["PositionTicks": Int64(123456789012)]))
         precondition((post["PositionTicks"] as? NSNumber)?.int64Value == 123456789012)
         _ = try await client.send("Empty", method: "POST")
-        let auth = try await client.send("Users/AuthenticateByName", method: "POST",
-                                         body: EmbyJSON(["Username": "alice", "Pw": "pw"]))
+        var loginConfiguration = configuration
+        loginConfiguration.userID = nil; loginConfiguration.customHeaders = [:]; loginConfiguration.routeAuthorization = nil
+        let loginAttempt = EmbyRouteAttempt()
+        let loginClient = try EmbyAPIClient(configuration: loginConfiguration, token: nil, deviceID: "stable-device",
+                                             purpose: .freshLogin, attempt: loginAttempt)
+        let auth = try await loginClient.send("Users/AuthenticateByName", method: "POST",
+                                              body: EmbyJSON(["Username": "alice", "Pw": "pw"]))
         precondition(auth["AccessToken"] as? String == "issued-token")
         try await client.delete("Empty", query: ["DeviceId": "D", "PlaySessionId": "P"])
         let items = try await client.get("Array")

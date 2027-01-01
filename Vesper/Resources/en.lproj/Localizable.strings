@@ -1300,3 +1300,17 @@
 "另一账号记录" = "Records for Another Account";
 "需要重新验证账号" = "Verify Your Account Again";
 "另有归属未核实的旧进度和标记已保留。" = "Additional legacy progress and watched markers with unverified ownership are preserved.";
+
+/* Exact endpoint authorization */
+"请在切换线路中确认此地址可使用当前账号；代理请求头需单独输入并允许。" = "Confirm this address in Switch Route before allowing the current account. Enter and allow proxy headers separately.";
+"HTTP 仅允许私网 IP 地址；主机名请使用 HTTPS 或改用私网 IP。" = "HTTP requires a private IP address. For hostnames, use HTTPS or a private IP.";
+"编辑地址仅添加候选线路；在切换线路中授权并验证后才会使用。" = "Editing an address adds a candidate. Authorize and verify it in Switch Route before use.";
+"线路授权" = "Route Permission";
+"仅允许此精确地址使用所示账号。服务器提供的其他线路仍需单独确认。" = "Only this exact address may use the displayed account. Other server-provided routes need separate confirmation.";
+"单独允许发送本次输入的代理请求头" = "Separately allow the proxy header entered here";
+"请求头名称" = "Header name";
+"请求头内容" = "Header value";
+"访客连接" = "Connect as Guest";
+"授权并登录" = "Authorize and Sign In";
+"允许此地址使用当前账号" = "Allow This Address to Use Current Account";
+"访客" = "Guest";

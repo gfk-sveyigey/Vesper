@@ -95,11 +95,12 @@ final class SourceLibrary: ObservableObject {
         return connectionStatuses[source.id]?[EmbyRouteOptions.key(address ?? configuration.serverAddress)] ?? .normal
     }
 
-    /// Feedback only: verification never blocks or rolls back the selected route.
+    /// Health feedback for an already committed endpoint; it never authorizes candidates.
     func verifyEmbyConnection(_ id: UUID) {
         if canUsePrivacyMode, !isPrivacyModeEnabled,
            let source = sources.first(where: { $0.id == id }), isProtected(source) { return }
-        guard let source = sources.first(where: { $0.id == id }), source.isAccessCurrent, let configuration = source.emby else { return }
+        guard let source = sources.first(where: { $0.id == id }), source.isAccessCurrent, let configuration = source.emby,
+              configuration.routeAuthorization != nil else { return }
         connectionChecks[id]?.cancel()
         connectionStatuses[id] = connectionStatuses[id]?.mapValues { $0 == .checking ? .normal : $0 }
         let generation = UUID()
@@ -240,63 +241,65 @@ final class SourceLibrary: ObservableObject {
         return configuration
     }
 
-    func saveEmby(_ id: UUID?, configuration: EmbySourceConfiguration, password: String?) async throws {
+    func saveEmby(_ id: UUID?, configuration: EmbySourceConfiguration, password: String?,
+                  consent: EmbyEndpointConsent? = nil) async throws {
         guard !sourceStorageBlocked else { throw SourceIdentityFailure.corrupt }
         let original = id.flatMap { id in sources.first { $0.id == id && $0.kind == .emby } }
         guard id == nil || original != nil else { throw SourceIdentityFailure.stale }
         let sourceID = id ?? UUID()
         let ticket = saveFence.begin(sourceID, binding: original?.embyBinding)
+        defer { ticket.lease.invalidate() }
         let checkSave = {
             try self.saveFence.require(ticket, binding: self.sources.first { $0.id == sourceID }?.embyBinding)
             try Task.checkCancellation()
         }
         var candidate = original ?? MediaSource(id: sourceID, name: configuration.title, kind: .emby)
         var validated = configuration
-        let preferredAddress = configuration.serverAddress
-        validated.serverAddress = configuration.primaryRoute
-        candidate.emby = validated
-        let accounts = self.accounts
-        let serverName: String?
         let credential: EmbyCredentialRecord?
         if let password {
-            let (auth, account) = try await accounts.prepareAuthentication(source: candidate, username: validated.username, password: password)
+            guard let consent, consent.expectedActivation == original?.embyBinding?.activationID,
+                  try EmbyEndpoint(configuration.primaryRoute) == consent.endpoint else { throw EmbyError.routeConsentRequired }
+            validated.serverAddress = consent.endpoint.url.absoluteString
+            validated.userID = nil; validated.customHeaders = [:]; validated.routeAuthorization = nil
+            candidate.emby = validated
+            let (auth, account) = try await accounts.prepareAuthentication(source: candidate, username: validated.username,
+                password: password, consent: consent, attempt: ticket.lease)
             try checkSave()
             validated.serverID = auth.serverID; validated.userID = auth.userID
             let identity = try auth.userID.map { try EmbyIdentity(serverID: auth.serverID, userID: $0) }
             let binding = EmbySourceBinding(identity: identity)
             candidate.embyBinding = binding; candidate.operationContext = nil
+            let grant = EmbyRouteAuthorization(endpoint: consent.endpoint, serverID: auth.serverID, namespace: binding.namespace)
+            validated.routeAuthorization = grant
             credential = EmbyCredentialRecord(sourceID: sourceID, binding: binding, token: account.token,
-                                              deviceID: account.deviceID, customHeaders: account.customHeaders)
-            serverName = auth.serverName
+                deviceID: account.deviceID, customHeaders: account.customHeaders, endpoint: consent.endpoint, routeAuthorizationID: grant.id)
+            if validated.title.isEmpty { validated.title = auth.serverName ?? consent.endpoint.host }
         } else {
-            guard original?.isAccessCurrent == true, validated.username == original?.emby?.username else { throw EmbyError.authentication }
-            serverName = try await accounts.verifyConnection(for: candidate)
-            try checkSave()
+            guard let original, original.isAccessCurrent,
+                  validated.username == original.emby?.username else { throw EmbyError.authentication }
+            // Saving addresses edits candidates. It cannot replace the active endpoint or its grant.
+            validated.alternateAddresses = EmbyRouteOptions.unique((validated.alternateAddresses ?? [])
+                + [configuration.serverAddress, original.emby!.serverAddress])
+            validated.serverAddress = original.emby!.serverAddress
+            validated.serverID = original.emby?.serverID; validated.userID = original.emby?.userID
+            validated.routeAuthorization = original.emby?.routeAuthorization
             credential = nil
         }
-        if validated.title.isEmpty {
-            validated.title = serverName.flatMap { $0.isEmpty ? nil : $0 } ?? URLComponents(string: validated.primaryRoute)?.host ?? "Emby"
-        }
-        if validated.fetchAlternateAddresses == true {
-            do {
-                let client: EmbyAPIClient
-                if let credential {
-                    client = try accounts.authenticationClient(configuration: validated, token: credential.token,
-                                                               deviceID: credential.deviceID)
-                } else { client = try accounts.client(for: candidate) }
-                let routes = try await EmbyRepository.alternateRoutes(client: client, primaryRoute: validated.primaryRoute)
-                try checkSave()
-                validated.mergeServerRoutes(routes)
-            } catch is CancellationError { throw CancellationError() }
-            catch { try checkSave() } // Optional discovery never authorizes a stale save.
-        }
-        try checkSave()
-        if (original == nil || original?.emby?.serverID == validated.serverID),
-           let preferred = validated.backupRoutes.first(where: { EmbyRouteOptions.key($0) == EmbyRouteOptions.key(preferredAddress) }) {
-            validated.primaryRouteAddress = validated.primaryRoute; validated.serverAddress = preferred
-        }
+        if validated.title.isEmpty { validated.title = original?.name ?? "Emby" }
         validated.customHeaders = [:]
         candidate.name = validated.title; candidate.emby = validated
+        try checkSave()
+        try publishEmby(candidate, credential: credential, original: original, ticket: ticket)
+        // Discovery uses only the committed, authorized source. Its failure does not undo login.
+        if validated.fetchAlternateAddresses == true {
+            try? await refreshEmbyRoutes(sourceID)
+        }
+    }
+
+    private func publishEmby(_ value: MediaSource, credential: EmbyCredentialRecord?, original: MediaSource?,
+                             ticket: SourceSaveFence.Ticket) throws {
+        var candidate = value
+        let sourceID = candidate.id
         if credential != nil { try willCommitSourceChange?(original, candidate) }
         let snapshot: SourceSnapshot
         do {
@@ -330,55 +333,46 @@ final class SourceLibrary: ObservableObject {
 
     func updateEmbyRoutes(_ id: UUID, routes: [EmbyRouteDraft]) throws {
         saveFence.touch(id)
+        guard !sourceStorageBlocked else { throw SourceIdentityFailure.corrupt }
         guard let index = sources.firstIndex(where: { $0.id == id }),
-              var configuration = sources[index].emby,
-              let primary = routes.first,
-              routes.allSatisfy({ isValidEmbyRoute($0.address) }) else {
-            throw EmbyError.invalidAddress
-        }
-        let oldAddress = configuration.serverAddress
-        let oldAddressKey = EmbyRouteOptions.key(oldAddress)
-        let activeRoute = routes.first(where: { EmbyRouteOptions.key($0.address) == oldAddressKey })
-            ?? (oldAddressKey == EmbyRouteOptions.key(configuration.primaryRoute) ? routes.first : nil)
-        guard let activeRoute else { throw EmbyError.invalidAddress }
+              var configuration = sources[index].emby, let primary = routes.first,
+              routes.allSatisfy({ (try? EmbyEndpoint($0.address)) != nil }) else { throw EmbyError.invalidAddress }
+        // Keep the active address, including when its row was edited into a new candidate.
         configuration.primaryRouteAddress = primary.address
-        configuration.serverAddress = activeRoute.address
-        configuration.alternateAddresses = EmbyRouteOptions.unique(routes.map(\.address))
+        configuration.alternateAddresses = EmbyRouteOptions.unique(routes.map(\.address) + [configuration.serverAddress])
         configuration.serverRouteAddresses = routes.filter(\.fromServer).map(\.address)
-        configuration.alternateRouteNames = Dictionary(
-            routes.filter { !$0.name.isEmpty }.map { (EmbyRouteOptions.key($0.address), $0.name) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        sources[index].emby = configuration
-        persist()
-        if oldAddressKey != EmbyRouteOptions.key(configuration.serverAddress) {
-            verifyEmbyConnection(id)
-            if selectedID == id { reload() }
-        }
+        configuration.alternateRouteNames = Dictionary(routes.filter { !$0.name.isEmpty }.map {
+            (EmbyRouteOptions.key($0.address), $0.name)
+        }, uniquingKeysWith: { first, _ in first })
+        var updated = sources; updated[index].emby = configuration
+        try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID))
+        sources = updated
     }
 
-    private func isValidEmbyRoute(_ address: String) -> Bool {
-        (try? EmbyAPIClient(configuration: .init(title: "", note: "", serverAddress: address, username: ""),
-                            token: nil, deviceID: "route-validation")) != nil
-    }
-
-    /// Route selection is immediate; verification only updates its status icon.
-    func switchEmbyRoute(_ id: UUID, address: String) {
-        saveFence.touch(id)
-        guard let index = sources.firstIndex(where: { $0.id == id && $0.kind == .emby }),
-              var configuration = sources[index].emby else { return }
-        guard EmbyRouteOptions.key(address) != EmbyRouteOptions.key(configuration.serverAddress) else {
-            verifyEmbyConnection(id)
-            return
-        }
-        let orderedRoutes = [configuration.primaryRoute] + configuration.backupRoutes
+    /// Explicit consent, public consistency, exact account validation, durable commit, then activation.
+    func switchEmbyRoute(_ id: UUID, address: String, consent: EmbyEndpointConsent? = nil) async throws {
+        guard !sourceStorageBlocked else { throw SourceIdentityFailure.corrupt }
+        guard let consent, try EmbyEndpoint(address) == consent.endpoint else { throw EmbyError.routeConsentRequired }
+        guard let original = sources.first(where: { $0.id == id && $0.kind == .emby }),
+              var configuration = original.emby, let binding = original.embyBinding else { throw EmbyError.missingAccount }
+        guard consent.expectedActivation == binding.activationID else { throw SourceIdentityFailure.stale }
+        let ticket = saveFence.begin(id, binding: binding)
+        defer { ticket.lease.invalidate() }
+        let (_, record) = try await accounts.prepareRouteAuthorization(source: original, consent: consent, attempt: ticket.lease)
+        try saveFence.require(ticket, binding: sources.first { $0.id == id }?.embyBinding)
+        try Task.checkCancellation()
+        let nextBinding = binding.renewingActivation()
+        guard let serverID = configuration.serverID else { throw EmbyError.missingAccount }
+        let grant = EmbyRouteAuthorization(endpoint: consent.endpoint, serverID: serverID, namespace: nextBinding.namespace)
         configuration.primaryRouteAddress = configuration.primaryRoute
-        configuration.serverAddress = address
-        configuration.alternateAddresses = EmbyRouteOptions.unique(orderedRoutes)
-        sources[index].emby = configuration
-        verifyEmbyConnection(id)
-        persist()
-        if selectedID == id { reload() }
+        configuration.alternateAddresses = EmbyRouteOptions.unique([configuration.primaryRoute] + configuration.backupRoutes + [address])
+        configuration.serverAddress = consent.endpoint.url.absoluteString
+        configuration.routeAuthorization = grant; configuration.customHeaders = [:]
+        var candidate = original
+        candidate.emby = configuration; candidate.embyBinding = nextBinding; candidate.operationContext = nil
+        let credential = EmbyCredentialRecord(sourceID: id, binding: nextBinding, token: record.token,
+            deviceID: record.deviceID, customHeaders: consent.proxyHeaders, endpoint: consent.endpoint, routeAuthorizationID: grant.id)
+        try publishEmby(candidate, credential: credential, original: original, ticket: ticket)
     }
 
     func refreshEmbyRoutes(_ id: UUID) async throws {
@@ -396,15 +390,11 @@ final class SourceLibrary: ObservableObject {
               configuration.primaryRoute == original.primaryRoute,
               configuration.serverID == original.serverID,
               configuration.userID == original.userID else { return }
-        let oldAddress = configuration.serverAddress
         configuration.replaceServerRoutes(routes)
+        var updated = sources; updated[index].emby = configuration
+        try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID))
         saveFence.touch(id)
-        sources[index].emby = configuration
-        persist()
-        if oldAddress != configuration.serverAddress {
-            verifyEmbyConnection(id)
-            if selectedID == id { reload() }
-        }
+        sources = updated
     }
 
     func remove(_ id: UUID) {

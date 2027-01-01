@@ -15,7 +15,7 @@
 
 ## 从详情到播放
 
-配置 UUID 不变；[SourceIdentity](../../Vesper/Infrastructure/Sources/SourceIdentity.swift) 用同一次认证的 public Id 和 User.Id 建立稳定数据 namespace。额外 ServerId 若出现且矛盾会拒绝保存。public ID 是现有认证上下文的一致性标识，不证明恶意服务器的真实性；线路信任策略不在此项修复内。缺失、空身份字段或空 token 拒绝替换旧来源。访客使用独立激活标识，允许浏览和播放，但不写个人记录或 Trakt。
+配置 UUID 不变；[SourceIdentity](../../Vesper/Infrastructure/Sources/SourceIdentity.swift) 用同一次认证的 public Id 和 User.Id 建立稳定数据 namespace。额外 ServerId 若出现且矛盾会拒绝保存。public ID 是现有认证上下文的一致性标识，不证明恶意服务器的真实性，也不能代替线路授权。缺失、空身份字段或空 token 拒绝替换旧来源。访客使用独立激活标识，允许浏览和播放，但不写个人记录或 Trakt。
 
 数据 namespace 与凭据 revision / activation 分开。每次重新认证写不可变 Keychain 新槽，旧来源只能取得自己的精确槽；启动也只恢复 snapshot 指向且逐字段匹配的槽。旧版来源需要显式重认证，无匹配槽时停用认证请求，不按 UUID 找最近 token。旧槽保留用于恢复，不复制凭据到偏好或报告。
 
@@ -41,3 +41,19 @@ provider、HTTP 发送/响应、记录提交、mutation、report/stop/transcode�
 | 换集后服务器仍显示旧播放 | 旧会话是否结束、停止报告和转码清理顺序 |
 
 本地模拟服务的运行方式见[回归测试](../engineering/testing.md)。真实服务器、代理、权限和网络中断需要独立验证。
+
+## 精确线路授权与切换
+
+来源只持有一个已明确授权的 active endpoint。EmbyEndpoint 按协议、规范化主机、有效端口与服务前缀形成精确范围；不同代理前缀分别确认。配置地址不接受 query、fragment、userinfo、控制字符、点段或编码分隔符。私网 HTTP 通过 inet_pton 的实际 IPv4/IPv6 分类，不能根据 fc/fd 字符串或 .local 等后缀放行。此切片尚无 HTTP hostname 实际连接绑定，因此保留旧文字但要求 HTTPS 或私网 IP；IPv6 zone 与 mapped IPv4 也尚不支持。
+
+来源页和媒体页的线路菜单共用 EmbyEndpointAuthorizationSheet。用户确认精确地址和账号后，EmbyEndpointConsent 捕获当时 activation；单独开启的代理头只能来自本次输入。新登录只发送本次密码与该输入；空用户/空密码的「访客连接」是单独明确动作，密码失败不转访客。线路编辑与 ServerDomains 发现仅更新候选，同名刷新不改变 active、授权或 Keychain。
+
+AccountStore 的两阶段切线先用无账号 token/UserId 的 PublicInfo 检查 serverID；匹配后才以捕获的精确槽 token 验原 User.Id。旧端点自定义头不随切线复制。PublicInfo 可使用用户单独允许的本次代理输入。失败保留旧 active；成功走 SourceBindingCommit 的槽准备、单值 snapshot 读回，之后才轮换 activation/credentialRevision 与发布，稳定 namespace 不变。guest 切线保留 guestID。每次再选候选均重新确认，本切片不保存多端点 grant 或自动切回。
+
+SourceSaveFence 的进程内 lease 在真实客户端发送前、响应后和保存前检查；新尝试、编辑和删除使旧 ticket 失效，A→B→A 也不能复活。退役指拒绝新的应用请求准入，不能撤回已发送字节或 OS 已准入 I/O。健康检查只针对已授权的 active。可选发现移到登录可靠提交后，失败不会回滚成功登录。
+
+旧 v2 来源缺 routeAuthorization 时保留身份、精确槽、来源和记录，网络 client 提示用户在「切换线路」中确认一个地址；不会批量认领候选。SourceSnapshotStorage 第一次重写旧来源前把完整原 Data、原 key 和 SHA256 放到不可变 sources.routePolicy.original.v1，并读回确认；新 snapshot 用 routeMigrationDigest 引用。备份失败不提交；提交不明停用网络，原字节及孤儿槽保留用于恢复。它延续既有 UserDefaults 读回限制，不承诺 fsync 或跨 Keychain 事务。
+
+应用 JSON 和有账号头的图片共用 client.data 的准入和精确范围；缓存 URL 不能授权，返回媒体认证 query 从捕获 token 重建，返回 RequiredHttpHeaders 仅接受 Accept/Range。应用 URLSession 禁共享 cookie/credential store，逐 task redirect 检查原前缀与退役，允许同范围 GET/HEAD，拒 POST 重放、跨范围与返回认证 query。现有外部无账号海报发送和部分下载入口尚需更完整 router 验证。
+
+**剩余边界：** 资源根 URL 校验与应用请求门禁不覆盖 Aether 内部 redirect、HLS playlist/segment/key、重试、原生 AVPlayer/PiP 或 OS 请求。官方 8.1.0 升级没有提供全后端逐请求授权能力；未接自建补丁、custom IO 或播放代理。既有原流、HLS、PiP 路径保留。第二项整体仍未完成，不能以本切片或构建通过宣称这些路径安全验收通过。

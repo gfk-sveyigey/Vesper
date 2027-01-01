@@ -14,40 +14,63 @@ final class EmbyAccountStore: EmbyCredentialVault {
     let authority = EmbyIdentityAuthority()
     private let vault: any EmbyCredentialVault
     private let defaults: UserDefaults
-    private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private let transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))?
 
     init(vault: any EmbyCredentialVault = EmbyKeychainVault(), defaults: UserDefaults = .standard,
-         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await EmbyNetworkSession.shared.data(for: $0) }) {
+         transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil) {
         self.vault = vault; self.defaults = defaults; self.transport = transport
     }
 
-    func authenticationClient(configuration: EmbySourceConfiguration, token: String?, deviceID: String) throws -> EmbyAPIClient {
-        try EmbyAPIClient(configuration: configuration, token: token, deviceID: deviceID,
-                          purpose: .authentication, transport: transport)
-    }
-
-    func prepareAuthentication(source: MediaSource, username: String, password: String) async throws -> (EmbyAuthentication, EmbyAccount) {
-        guard var config = source.emby else { throw EmbyError.invalidAddress }
-        // Authentication must not inherit the previously configured account header.
-        config.userID = nil
-        let client = try authenticationClient(configuration: config, token: nil, deviceID: deviceID())
+    func prepareAuthentication(source: MediaSource, username: String, password: String,
+                               consent: EmbyEndpointConsent, attempt: EmbyRouteAttempt) async throws -> (EmbyAuthentication, EmbyAccount) {
+        guard var config = source.emby, try EmbyEndpoint(config.serverAddress) == consent.endpoint else { throw EmbyError.routeConsentRequired }
+        config.userID = nil; config.customHeaders = consent.proxyHeaders
+        let client = try EmbyAPIClient(configuration: config, token: nil, deviceID: deviceID(),
+                                       purpose: .freshLogin, attempt: attempt, transport: transport)
         let info = try await client.get("System/Info/Public")
         let serverID = try EmbyAuthenticationValidation.server(info)
         let name = (info["ServerName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         if username.isEmpty && password.isEmpty {
             return (.init(serverID: serverID, userID: nil, serverName: name),
-                    .init(token: nil, userID: nil, deviceID: deviceID(), customHeaders: config.customHeaders))
+                    .init(token: nil, userID: nil, deviceID: deviceID(), customHeaders: consent.proxyHeaders))
         }
         let result = try await client.send("Users/AuthenticateByName", method: "POST", body: EmbyJSON(["Username": username, "Pw": password]))
         let (identity, token) = try EmbyAuthenticationValidation.user(result, serverID: serverID)
-        let userID = identity.userID
-        return (.init(serverID: serverID, userID: userID, serverName: name),
-                .init(token: token, userID: userID, deviceID: deviceID(), customHeaders: config.customHeaders))
+        return (.init(serverID: serverID, userID: identity.userID, serverName: name),
+                .init(token: token, userID: identity.userID, deviceID: deviceID(), customHeaders: consent.proxyHeaders))
+    }
+
+    /// The public consistency check never contains the captured account token or UserId.
+    func prepareRouteAuthorization(source: MediaSource, consent: EmbyEndpointConsent,
+                                   attempt: EmbyRouteAttempt) async throws -> (String?, EmbyCredentialRecord) {
+        guard consent.expectedActivation == source.embyBinding?.activationID else { throw SourceIdentityFailure.stale }
+        let record = try BoundEmbyCredentials.capture(source: source, authority: authority, vault: self)
+        guard var config = source.emby else { throw EmbyError.missingAccount }
+        config.serverAddress = consent.endpoint.url.absoluteString
+        config.customHeaders = consent.proxyHeaders; config.userID = nil
+        let probe = try EmbyAPIClient(configuration: config, token: nil, deviceID: record.deviceID,
+                                     purpose: .publicProbe, attempt: attempt, transport: transport)
+        let info = try await probe.get("System/Info/Public")
+        try source.requireCurrent(); try attempt.requireCurrent()
+        guard try EmbyAuthenticationValidation.server(info) == source.emby?.serverID else { throw EmbyError.invalidResponse }
+        if let id = record.binding.identity?.userID {
+            config.userID = id
+            let validator = try EmbyAPIClient(configuration: config, token: record.token, deviceID: record.deviceID,
+                                             operationContext: source.operationContext, purpose: .routeValidation,
+                                             attempt: attempt, transport: transport)
+            let user = try await validator.get("Users/\(id)")
+            try source.requireCurrent(); try attempt.requireCurrent()
+            guard user["Id"] as? String == id,
+                  user["ServerId"] == nil || user["ServerId"] as? String == source.emby?.serverID else { throw EmbyError.authentication }
+        }
+        return (info["ServerName"] as? String, record)
     }
 
     func client(for source: MediaSource) throws -> EmbyAPIClient {
         let record = try BoundEmbyCredentials.capture(source: source, authority: authority, vault: self)
-        guard let context = source.operationContext, var config = source.emby else { throw EmbyError.missingAccount }
+        guard let context = source.operationContext, var config = source.emby,
+              let grant = config.routeAuthorization, grant.matches(config, binding: record.binding),
+              record.endpoint == grant.endpoint, record.routeAuthorizationID == grant.id else { throw EmbyError.routeConsentRequired }
         config.customHeaders = record.customHeaders
         config.userID = record.binding.identity?.userID
         return try EmbyAPIClient(configuration: config, token: record.token, deviceID: record.deviceID,
@@ -57,8 +80,12 @@ final class EmbyAccountStore: EmbyCredentialVault {
     @discardableResult
     func verifyConnection(for source: MediaSource, onLatency: (Duration) -> Void = { _ in }) async throws -> String? {
         let client = try client(for: source)
+        guard var config = source.emby else { throw EmbyError.missingAccount }
+        config.userID = nil; config.customHeaders = client.customHeaders
+        let probe = try EmbyAPIClient(configuration: config, token: nil, deviceID: client.deviceID,
+                                     operationContext: source.operationContext, purpose: .publicProbe, transport: transport)
         let start = ContinuousClock.now
-        let info = try await client.get("System/Info/Public")
+        let info = try await probe.get("System/Info/Public")
         try source.requireCurrent()
         guard info["Id"] as? String == source.emby?.serverID else { throw EmbyError.invalidResponse }
         onLatency(start.duration(to: .now))

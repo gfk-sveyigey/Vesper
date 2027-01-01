@@ -168,6 +168,7 @@ struct MediaView: View {
     @State private var hidesCarouselInformation = false
     @State private var carouselCrossfade = CarouselDetailCrossfade()
     @State private var localNetworkDenied = false
+    @State private var routeAuthorization: EmbyRouteAuthorizationRequest?
 
     var body: some View {
         Group {
@@ -303,6 +304,11 @@ struct MediaView: View {
         .modifier(ConditionalMediaRefresh(enabled: library.selectedSource?.kind != .emby) { [library] in
             library.reload()
         })
+        .sheet(item: $routeAuthorization) { request in
+            EmbyEndpointAuthorizationSheet(address: request.address, account: request.account, expectedActivation: request.expectedActivation) { consent in
+                try await library.switchEmbyRoute(request.sourceID, address: request.address, consent: consent)
+            }
+        }
         .alert("无法访问本地网络", isPresented: $localNetworkDenied) {
             Button("取消", role: .cancel) {}
             Button("前往设置") {
@@ -838,7 +844,7 @@ struct MediaView: View {
             == EmbyRouteOptions.key(address)
 
         return Button {
-            library.switchEmbyRoute(source.id, address: address)
+            routeAuthorization = .init(sourceID: source.id, address: address, account: source.emby?.username ?? "", expectedActivation: source.embyBinding?.activationID)
         } label: {
             Label { Text(verbatim: title) } icon: {
                 menuSymbol("checkmark", visible: isSelected)
@@ -878,7 +884,7 @@ struct MediaView: View {
                 }
             }
             if let source = library.selectedSource, let configuration = source.emby,
-               !configuration.backupRoutes.isEmpty {
+               (!configuration.backupRoutes.isEmpty || configuration.routeAuthorization == nil) {
                 Section {
                     Menu {
                         routeMenuItem(source, address: configuration.primaryRoute,

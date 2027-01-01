@@ -70,3 +70,11 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 ## 文档变更
 
 从 README 和索引逐级检查相对链接、源码路径、命令、语言键与对应测试。归档需保留入口和历史标识。纯文档修改不触发开发构建；文档与应用代码一起提交时按工作流的路径规则判断。
+
+## 线路授权应用切片
+
+同一 mandatory SourceIdentity runner 在原 25 组身份检查之后执行 9 组 ROUTE_AUTHORIZATION_BEHAVIORS，编译 Tests/EmbyRouteAuthorizationChecks.swift；这两组摘要分别计数。旧线路连续性夹具改为先保存候选、再走真实显式授权，原记录和退休断言保留。transport 在判断路径和模拟状态前无条件记录每条 URLRequest，不能用测试路由器代替生产拒绝。
+
+九组依次覆盖精确 endpoint/IP 分类、恶意同名发现与迟到刷新、无许可零请求及两阶段合法同服、server/user 不匹配、迟到 PublicInfo、迟到 Users 与 ABA、槽/保存/未知结果与冷重建、旧 v2 原字节备份与单端点恢复、明确新登录失败及 HTTP guest。它们是生产 Foundation 链验证，不能代替 SwiftUI 设备操作、TLS/DNS 实连或 Aether 内部媒体请求验证。HTTP hostname 实际绑定、完整 redirect/handoff/TLS矩阵及设备播放仍为未验收范围。
+
+依赖升级后 Actions 解析 Package.resolved，运行 BuildSupport/verify_playback_dependencies.py 核对完整官方 revision/包身份并保留证据。仍须核对最终 SHA 的 app 编译、实际嵌入和 IPA 本体 SHA256；声明组合或源码检查不能代替这些结果。

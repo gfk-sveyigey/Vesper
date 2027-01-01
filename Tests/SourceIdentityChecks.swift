@@ -63,10 +63,14 @@ enum CheckFailure: Error { case assertion(String), injected }
     func candidate(_ server: String = "S1", _ user: String? = "U1") throws -> (MediaSource, EmbyCredentialRecord) {
         let identity = try user.map { try EmbyIdentity(serverID: server, userID: $0) }
         let binding = EmbySourceBinding(identity: identity)
-        let configuration = EmbySourceConfiguration(title: "Same nickname", note: "", serverAddress: "https://fixture.invalid", username: "same", serverID: server, userID: user)
+        var configuration = EmbySourceConfiguration(title: "Same nickname", note: "", serverAddress: "https://fixture.invalid", username: "same", serverID: server, userID: user)
+        let endpoint = try EmbyEndpoint(configuration.serverAddress)
+        let grant = EmbyRouteAuthorization(endpoint: endpoint, serverID: server, namespace: binding.namespace)
+        configuration.routeAuthorization = grant // This isolated identity fixture explicitly grants only its endpoint.
         let source = MediaSource(id: id, name: configuration.title, kind: .emby, emby: configuration, embyBinding: binding)
         return (source, EmbyCredentialRecord(sourceID: id, binding: binding, token: user == nil ? nil : UUID().uuidString,
-                                            deviceID: "synthetic-device", customHeaders: ["X-Fixture": UUID().uuidString]))
+                                            deviceID: "synthetic-device", customHeaders: ["X-Fixture": UUID().uuidString],
+                                            endpoint: endpoint, routeAuthorizationID: grant.id))
     }
     func activate(_ server: String = "S1", _ user: String? = "U1") throws -> MediaSource {
         var (source, record) = try candidate(server, user)
@@ -115,6 +119,7 @@ enum CheckFailure: Error { case assertion(String), injected }
             FileHandle.standardOutput.write(Data(("PASS " + name + "\n").utf8))
         }
         FileHandle.standardOutput.write(Data("SOURCE_IDENTITY_BEHAVIORS passed=25 failed=0 skipped=0\n".utf8))
+        try await runRouteAuthorizationChecks()
     }
 
     @MainActor static func item(_ source: MediaSource, _ localID: String = "same:item|/:雪") -> MediaItem {

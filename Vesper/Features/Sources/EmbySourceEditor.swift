@@ -67,6 +67,7 @@ struct EmbySourceEditor: View {
     @State private var showingPhotoPicker = false
     @State private var showingIconLibrary = false
     @State private var iconSelectionRevision = 0
+    @State private var pendingLogin: EmbyLoginRequest?
     @State private var saving = false
     @State private var didLoad = false
     @State private var errorMessage: String?
@@ -113,6 +114,14 @@ struct EmbySourceEditor: View {
                 } else {
                     routes.append(updated)
                 }
+            }
+        }
+        .sheet(item: $pendingLogin) { request in
+            EmbyEndpointAuthorizationSheet(address: request.configuration.primaryRoute,
+                account: request.configuration.username, expectedActivation: request.expectedActivation, isLogin: true) { consent in
+                try await library.saveEmby(source?.id, configuration: request.configuration,
+                                           password: request.password, consent: consent)
+                dismiss()
             }
         }
         .alert("无法保存来源", isPresented: Binding(
@@ -275,7 +284,7 @@ struct EmbySourceEditor: View {
                 serverAddress: previous?.serverAddress ?? primary.address,
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                 serverID: previous?.serverID, userID: previous?.userID,
-                customHeaders: previous?.customHeaders ?? [:]
+                customHeaders: [:]
             )
             configuration.primaryRouteAddress = primary.address
             configuration.alternateAddresses = routes.map(\.address)
@@ -291,8 +300,12 @@ struct EmbySourceEditor: View {
             configuration.strmDirectPlayback = strmDirectPlayback
             configuration.iconData = iconData
             let newPassword = source?.embyBinding != nil && source?.isAccessCurrent == true && password.isEmpty && configuration.username == previous?.username ? nil : password
+            if let newPassword {
+                pendingLogin = EmbyLoginRequest(configuration: configuration, password: newPassword, expectedActivation: source?.embyBinding?.activationID)
+                return
+            }
             do {
-                try await library.saveEmby(source?.id, configuration: configuration, password: newPassword)
+                try await library.saveEmby(source?.id, configuration: configuration, password: nil)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription
@@ -401,5 +414,77 @@ struct EmbyRouteEditor: View {
         draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         save(draft)
         dismiss()
+    }
+}
+
+private struct EmbyLoginRequest: Identifiable {
+    let id = UUID()
+    let configuration: EmbySourceConfiguration
+    let password: String
+    let expectedActivation: UUID?
+}
+
+struct EmbyRouteAuthorizationRequest: Identifiable {
+    let id = UUID()
+    let sourceID: UUID
+    let address: String
+    let account: String
+    let expectedActivation: UUID?
+}
+
+/// Both route menus and fresh login use this explicit endpoint/credential action.
+struct EmbyEndpointAuthorizationSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let address: String
+    let account: String
+    var expectedActivation: UUID? = nil
+    var isLogin = false
+    let authorize: (EmbyEndpointConsent) async throws -> Void
+    @State private var allowProxyHeaders = false
+    @State private var headerName = ""
+    @State private var headerValue = ""
+    @State private var saving = false
+    @State private var errorMessage: String?
+    private var displayedAddress: String { (try? EmbyEndpoint(address).url.absoluteString) ?? address }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("线路授权") {
+                    Text(verbatim: displayedAddress).textSelection(.enabled)
+                    Text(verbatim: account.isEmpty ? VesperLocalization.string("访客") : account)
+                    Text("仅允许此精确地址使用所示账号。服务器提供的其他线路仍需单独确认。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    Toggle("单独允许发送本次输入的代理请求头", isOn: $allowProxyHeaders)
+                    if allowProxyHeaders {
+                        TextField("请求头名称", text: $headerName).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("请求头内容", text: $headerValue).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                }
+                Section {
+                    Button(LocalizedStringKey(isLogin ? (account.isEmpty ? "访客连接" : "授权并登录") : "允许此地址使用当前账号")) {
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do {
+                                let headers = allowProxyHeaders ? [headerName: headerValue] : [:]
+                                let consent = try EmbyEndpointConsent(address: address, expectedActivation: expectedActivation, proxyHeaders: headers)
+                                try await authorize(consent)
+                                dismiss()
+                            } catch { errorMessage = error.localizedDescription }
+                        }
+                    }
+                    if saving { ProgressView() }
+                    if let errorMessage { Text(verbatim: errorMessage).foregroundStyle(.red) }
+                }
+            }
+            .disabled(saving)
+            .navigationTitle("线路授权")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("关闭", systemImage: "xmark") { dismiss() } } }
+        }
+        .interactiveDismissDisabled(saving)
     }
 }

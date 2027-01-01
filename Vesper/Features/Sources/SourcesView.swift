@@ -39,6 +39,7 @@ struct SourcesView: View {
     @State private var sourceManagement: SourceManagementRequest?
     @State private var refreshingRoutes: Set<UUID> = []
     @State private var showingOrder = false
+    @State private var routeAuthorization: EmbyRouteAuthorizationRequest?
 
     var body: some View {
         VesperRootScrollView(title: "来源") {
@@ -73,14 +74,14 @@ struct SourcesView: View {
                                 }
                                 let primary = configuration.primaryRoute
                                 let backups = configuration.backupRoutes
-                                if !backups.isEmpty {
+                                if !backups.isEmpty || configuration.routeAuthorization == nil {
                                     Menu("切换线路", systemImage: "arrow.left.arrow.right") {
                                         ForEach([primary] + backups, id: \.self) { address in
                                             let key = EmbyRouteOptions.key(address)
                                             let name = address == primary ? VesperLocalization.string("主线路") :
                                                 configuration.alternateRouteNames?[key] ?? URLComponents(string: address)?.host ?? address
                                             Button {
-                                                library.switchEmbyRoute(source.id, address: address)
+                                                routeAuthorization = .init(sourceID: source.id, address: address, account: configuration.username, expectedActivation: source.embyBinding?.activationID)
                                             } label: {
                                                 Label {
                                                     Text(verbatim: name)
@@ -145,6 +146,11 @@ struct SourcesView: View {
         }
         .onChange(of: isShowingEmbyEditor || editingEmby != nil || sourceManagement != nil || showingOrder, initial: true) { _, presentsEditor in
             headerVisibilityChanged(!presentsEditor)
+        }
+        .sheet(item: $routeAuthorization) { request in
+            EmbyEndpointAuthorizationSheet(address: request.address, account: request.account, expectedActivation: request.expectedActivation) { consent in
+                try await library.switchEmbyRoute(request.sourceID, address: request.address, consent: consent)
+            }
         }
         .sheet(isPresented: $isShowingEmbyEditor) { EmbySourceEditor(source: nil) }
         .sheet(item: $editingEmby) { request in
@@ -415,7 +421,7 @@ private struct SourceRouteManagementSheet: View {
                     Button("添加线路", systemImage: "plus") { editingRoute = EmbyRouteDraft() }
                 }
                 Section {
-                    Text("当前使用中的线路不能删除；可编辑其地址，线路名称保持不变。")
+                    Text("编辑地址仅添加候选线路；在切换线路中授权并验证后才会使用。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -435,7 +441,6 @@ private struct SourceRouteManagementSheet: View {
                     var saved = updated
                     if EmbyRouteOptions.key(route.address) == activeKey {
                         saved.name = route.name
-                        saved.fromServer = route.fromServer
                     }
                     if let index = routes.firstIndex(where: { $0.id == saved.id }) {
                         routes[index] = saved

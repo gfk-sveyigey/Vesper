@@ -45,6 +45,7 @@ EPISODE_PLAYED_OPERATIONS = []
 ACTION_REQUESTS = []
 DETAIL_REQUESTS = []
 ARTWORK_REQUESTS = []
+RAW_ROUTE_REQUESTS = []
 
 
 class FixtureServer(ThreadingHTTPServer):
@@ -64,7 +65,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        RAW_ROUTE_REQUESTS.append((self.command, self.path, dict(self.headers)))
         path = urlsplit(self.path)
+        if path.path.startswith('/proxy/emby/Redirect/'):
+            kind = path.path.rsplit('/', 1)[1]
+            location = {'allowed': '/proxy/emby/Echo?term=redirect-allowed',
+                        'prefix': '/outside/redirect-sink',
+                        'host': f'http://localhost:{self.server.server_port}/proxy/emby/Echo?term=redirect-forbidden',
+                        'query': '/proxy/emby/Echo?api_key=untrusted-redirect'}.get(kind)
+            assert location is not None
+            self.send_response(302); self.send_header('Location', location); self.end_headers(); return
+        if path.path == '/outside/redirect-sink':
+            self.respond({'unexpected': 'cross-prefix'}); return
         if '/Images/' in path.path or path.path.endswith('/Images'):
             ARTWORK_REQUESTS.append(path.path)
         if '/Images/' in path.path:
@@ -266,6 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                       'term': parse_qs(path.query).get('term', [''])[0]})
 
     def do_POST(self):
+        RAW_ROUTE_REQUESTS.append((self.command, self.path, dict(self.headers)))
         if '/action-' in self.path:
             length = int(self.headers.get('Content-Length', '0'))
             # URLSession may explicitly frame a bodyless action with Content-Length: 0.
@@ -374,6 +387,9 @@ enum AppCacheStore {
                             *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)
             subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
             server.require_no_handler_errors()
+        assert not any('/outside/redirect-sink' in path or 'redirect-forbidden' in path or 'api_key=untrusted-redirect' in path for _, path, _ in RAW_ROUTE_REQUESTS)
+        allowed = [(method, path, headers) for method, path, headers in RAW_ROUTE_REQUESTS if 'term=redirect-allowed' in path]
+        assert len(allowed) == 1 and allowed[0][0] == 'GET' and allowed[0][2].get('X-Emby-Token') == 'secret +&token'
         assert len(ACTION_REQUESTS) == 15
         for kind in ['Movie', 'Series', 'Episode']:
             item = 'action-' + kind

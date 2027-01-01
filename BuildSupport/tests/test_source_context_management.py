@@ -20,20 +20,19 @@ class SourceContextManagementTests(unittest.TestCase):
         self.assertIn('if started, reportStop { enqueue(action: "stopped") }', emby)
         self.assertIn("if reportStop, let action = state.finish(),", trakt)
 
-    def test_emby_save_treats_route_discovery_as_optional_after_verification(self):
+    def test_emby_save_discovers_only_after_authorized_commit(self):
         source = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
-        save = source.split("func saveEmby(", 1)[1].split("func updateEmbyIcon(", 1)[0]
-        verification, discovery_and_save = save.split("if validated.fetchAlternateAddresses == true", 1)
-        discovery, commit = discovery_and_save.split("let snapshot: SourceSnapshot", 1)
+        save = source.split("func saveEmby(", 1)[1].split("private func publishEmby", 1)[0]
+        verification, discovery = save.split("if validated.fetchAlternateAddresses == true", 1)
         self.assertIn("try await accounts.prepareAuthentication(", verification)
-        self.assertIn("try await accounts.verifyConnection(for: candidate)", verification)
-        self.assertNotIn("catch", verification)
-        self.assertIn("validated.mergeServerRoutes(routes)", discovery.split("} catch", 1)[0])
-        self.assertIn("catch is CancellationError", discovery)
-        self.assertIn("try checkSave()", discovery.split("catch {", 1)[1])
-        self.assertIn("SourceBindingCommit.publish(", commit)
+        self.assertIn("try publishEmby(", verification)
+        self.assertIn("validated.serverAddress = original.emby!.serverAddress", verification)
+        self.assertNotIn("authenticationClient", save)
+        self.assertIn("try? await refreshEmbyRoutes(sourceID)", discovery)
         refresh = source.split("func refreshEmbyRoutes(", 1)[1].split("func remove(", 1)[0]
         self.assertIn("try await repository.alternateRoutes(for: source)", refresh)
+        self.assertIn("try saveFence.require(", refresh)
+        self.assertIn("try snapshots.commit(", refresh)
 
     def test_icon_and_route_actions_use_independent_sheets(self):
         sources = (ROOT / "Vesper/Features/Sources/SourcesView.swift").read_text()
@@ -44,12 +43,21 @@ class SourceContextManagementTests(unittest.TestCase):
         self.assertNotIn("entry: .icon", sources)
         self.assertNotIn("entry: .routes", sources)
 
-    def test_active_route_is_retained_and_retested_after_address_change(self):
+    def test_route_edits_preserve_active_until_explicit_saved_switch(self):
         source = (ROOT / "Vesper/Infrastructure/Sources/SourceLibrary.swift").read_text()
         update = source.split("func updateEmbyRoutes", 1)[1].split("func switchEmbyRoute", 1)[0]
-        self.assertIn("guard let activeRoute", update)
-        self.assertIn("configuration.serverAddress = activeRoute.address", update)
-        self.assertIn("verifyEmbyConnection(id)", update)
+        self.assertIn("+ [configuration.serverAddress]", update)
+        self.assertNotIn("configuration.serverAddress =", update)
+        self.assertIn("try snapshots.commit(", update)
+        self.assertNotIn("verifyEmbyConnection(id)", update)
+        switch = source.split("func switchEmbyRoute", 1)[1].split("func refreshEmbyRoutes", 1)[0]
+        self.assertIn("prepareRouteAuthorization", switch)
+        self.assertIn("binding.renewingActivation()", switch)
+        self.assertIn("try publishEmby(", switch)
+        for file in ["Sources/SourcesView.swift", "Media/MediaView.swift"]:
+            ui = (ROOT / "Vesper/Features" / file).read_text()
+            self.assertIn("EmbyEndpointAuthorizationSheet", ui)
+            self.assertIn("consent: consent", ui)
 
     def test_route_switch_menus_share_icon_and_reserve_unselected_checkmark_space(self):
         sources = (ROOT / "Vesper/Features/Sources/SourcesView.swift").read_text()

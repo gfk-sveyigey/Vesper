@@ -36,6 +36,7 @@ class SourceIdentityChecks(unittest.TestCase):
             "Tests/SourceIdentityTestSupport.swift",
             "Tests/SourceIdentityChecks.swift",
             "Tests/SourceIdentityIntegrationChecks.swift",
+            "Tests/EmbyRouteAuthorizationChecks.swift",
         ]
         with tempfile.TemporaryDirectory(prefix="vesper-identity-") as temporary:
             binary = str(Path(temporary) / "checks")
@@ -49,3 +50,4 @@ class SourceIdentityChecks(unittest.TestCase):
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("SOURCE_IDENTITY_BEHAVIORS passed=25 failed=0 skipped=0", result.stdout)
+            self.assertIn("ROUTE_AUTHORIZATION_BEHAVIORS passed=9 failed=0 skipped=0", result.stdout)

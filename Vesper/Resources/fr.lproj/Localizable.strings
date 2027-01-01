@@ -1300,3 +1300,17 @@
 "另一账号记录" = "Enregistrements d’un autre compte";
 "需要重新验证账号" = "Vérifiez à nouveau votre compte";
 "另有归属未核实的旧进度和标记已保留。" = "D’autres progressions et marqueurs de visionnage anciens sans propriétaire vérifié sont conservés.";
+
+/* Exact endpoint authorization */
+"请在切换线路中确认此地址可使用当前账号；代理请求头需单独输入并允许。" = "Confirmez cette adresse dans Changer de route pour autoriser le compte actuel. Saisissez et autorisez séparément les en-têtes du proxy.";
+"HTTP 仅允许私网 IP 地址；主机名请使用 HTTPS 或改用私网 IP。" = "HTTP nécessite une IP privée. Pour un nom de serveur, utilisez HTTPS ou une IP privée.";
+"编辑地址仅添加候选线路；在切换线路中授权并验证后才会使用。" = "Modifier une adresse ajoute une route candidate. Autorisez-la et vérifiez-la dans Changer de route avant utilisation.";
+"线路授权" = "Autorisation de route";
+"仅允许此精确地址使用所示账号。服务器提供的其他线路仍需单独确认。" = "Seule cette adresse exacte peut utiliser le compte affiché. Les autres routes du serveur nécessitent une confirmation distincte.";
+"单独允许发送本次输入的代理请求头" = "Autoriser séparément cet en-tête de proxy saisi ici";
+"请求头名称" = "Nom de l’en-tête";
+"请求头内容" = "Valeur de l’en-tête";
+"访客连接" = "Connexion invité";
+"授权并登录" = "Autoriser et se connecter";
+"允许此地址使用当前账号" = "Autoriser cette adresse pour le compte actuel";
+"访客" = "Invité";
