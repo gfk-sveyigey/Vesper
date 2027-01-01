@@ -282,13 +282,13 @@ final class PlaybackSession: NSObject, ObservableObject, @preconcurrency AVPictu
         identityContinuation = nil
         guard let old, source?.id == old.id, let item = currentItem else { return }
         try old.requireCurrent()
+        if old.permitsPersonalRecord(item.id), duration.isFinite, duration > 0, currentTime.isFinite {
+            guard recordStore.persistence.saveProgress(for: item.id, position: currentTime, duration: duration,
+                                                       context: old.operationContext) else { throw SourceIdentityFailure.storage }
+            recordPlaybackHistory()
+            guard !recordStore.persistence.lastWriteFailed else { throw SourceIdentityFailure.storage }
+        }
         if old.recordNamespace == next.recordNamespace, old.hasPersonalIdentity {
-            if duration.isFinite, duration > 0, currentTime.isFinite {
-                guard recordStore.persistence.saveProgress(for: item.id, position: currentTime, duration: duration,
-                                                           context: old.operationContext) else { throw SourceIdentityFailure.storage }
-                recordPlaybackHistory()
-                guard !recordStore.persistence.lastWriteFailed else { throw SourceIdentityFailure.storage }
-            }
             identityContinuation = try SourcePlaybackCheckpoint(source: old, item: item, queue: queue,
                 position: max(0, currentTime.isFinite ? currentTime : 0), rate: playbackRate, playing: isPlaying)
         }

@@ -214,7 +214,7 @@ final class DefaultsIdentityStorage: IdentityValueStorage {
     func write(_ data: Data, key: String) throws { defaults.set(data, forKey: key) }
 }
 
-struct SourceSnapshot: Codable {
+struct SourceSnapshot: Codable, Equatable {
     var schemaVersion = 2
     var commitID = UUID()
     var sources: [MediaSource]
@@ -234,16 +234,24 @@ final class SourceSnapshotStorage {
         return snapshot
     }
     func commit(_ snapshot: SourceSnapshot) throws {
+        guard snapshot.schemaVersion == 2, Set(snapshot.sources.map(\.id)).count == snapshot.sources.count else {
+            throw SourceIdentityFailure.corrupt
+        }
         let old = try storage.read(Self.key)
         let candidate = try JSONEncoder().encode(snapshot)
+        func containsCandidate(_ bytes: Data?) -> Bool {
+            guard let bytes, let actual = try? JSONDecoder().decode(SourceSnapshot.self, from: bytes),
+                  actual.commitID == snapshot.commitID else { return false }
+            return actual == snapshot
+        }
         do {
             try storage.write(candidate, key: Self.key)
-            guard try storage.read(Self.key) == candidate else { throw SourceIdentityFailure.storage }
+            guard containsCandidate(try storage.read(Self.key)) else { throw SourceIdentityFailure.storage }
         } catch {
             // A set may have succeeded before the adapter reported an error.
             let actual: Data?
             do { actual = try storage.read(Self.key) } catch { throw SourceIdentityFailure.uncertain }
-            if actual == candidate { return }
+            if containsCandidate(actual) { return }
             if actual == old { throw SourceIdentityFailure.storage }
             throw SourceIdentityFailure.uncertain
         }

@@ -15,7 +15,9 @@ final class EmbyAccountStore: EmbyCredentialVault {
     private init() {}
 
     func prepareAuthentication(source: MediaSource, username: String, password: String) async throws -> (EmbyAuthentication, EmbyAccount) {
-        guard let config = source.emby else { throw EmbyError.invalidAddress }
+        guard var config = source.emby else { throw EmbyError.invalidAddress }
+        // Authentication must not inherit the previously configured account header.
+        config.userID = nil
         let client = try EmbyAPIClient(configuration: config, token: nil, deviceID: deviceID(), purpose: .authentication)
         let info = try await client.get("System/Info/Public")
         let serverID = try EmbyAuthenticationValidation.server(info)

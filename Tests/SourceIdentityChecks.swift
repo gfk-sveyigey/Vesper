@@ -298,6 +298,16 @@ private enum CheckFailure: Error { case assertion(String), injected }
         try check(try snapshots.load()?.commitID == committed.commitID, "Reported postwrite failure resolves to committed candidate")
         let restored = BoundEmbyCredentials.restore(source: committed.sources[0], authority: EmbyIdentityAuthority(), vault: f.vault)
         try check(restored.isAccessCurrent && restored.embyBinding == b.embyBinding, "Cold snapshot selects exact complete new slot")
+        values.afterWrite = { key, bytes in
+            if key == SourceSnapshotStorage.key {
+                let object = try JSONSerialization.jsonObject(with: bytes)
+                values.values[key] = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .prettyPrinted])
+                throw CheckFailure.injected
+            }
+        }
+        let reencoded = SourceSnapshot(sources: [b], selectedID: b.id)
+        try snapshots.commit(reencoded)
+        try check(try snapshots.load()?.commitID == reencoded.commitID, "CommitID plus complete snapshot resolves reencoded readback")
     }
 
     @MainActor static func uncertainSources() async throws {

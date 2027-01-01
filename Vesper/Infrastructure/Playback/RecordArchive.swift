@@ -46,7 +46,9 @@ struct RecordEnvelope: Codable {
     var migrationComplete = false
 
     func validate() throws {
-        guard schemaVersion == 2 else { throw SourceIdentityFailure.corrupt }
+        guard schemaVersion == 2, Set(history.map(\.mediaID)).count == history.count,
+              progress.values.allSatisfy({ $0.isFinite && $0 >= 0 }),
+              durations.values.allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw SourceIdentityFailure.corrupt }
         for input in legacy.values {
             let checked = LegacyRecordInput(input.bytes, unreadable: input.state == "unreadable")
             guard ["absent", "present", "unreadable"].contains(input.state), checked.digest == input.digest,
@@ -54,6 +56,7 @@ struct RecordEnvelope: Codable {
         }
         for entry in history {
             guard entry.mediaID.sourceID == entry.source.id,
+                  entry.position.isFinite, entry.position >= 0, entry.duration.isFinite, entry.duration >= 0,
                   entry.mediaID.recordNamespace == entry.source.recordNamespace,
                   entry.source.kind != .emby || (entry.source.embyBinding?.isValid == true && entry.source.embyBinding?.identity != nil && entry.source.embyBinding?.identity?.namespace == entry.mediaID.recordNamespace && entry.source.embyBinding?.identity?.serverID == entry.source.emby?.serverID && entry.source.embyBinding?.identity?.userID == entry.source.emby?.userID && namespaceOwnership[entry.mediaID.recordNamespace ?? ""] == entry.source.embyBinding?.identity) else { throw SourceIdentityFailure.corrupt }
         }
@@ -162,6 +165,7 @@ final class PlaybackRecordArchive {
         }
         if let bytes = inputs["player.history.v1"] {
             if let entries = try? JSONDecoder().decode([PlaybackHistoryEntry].self, from: bytes) {
+                let counts = Dictionary(grouping: entries, by: \.mediaID).mapValues(\.count)
                 // A reused UUID with conflicting source evidence cannot authorize
                 // even a device progress dictionary whose own key has no kind.
                 for entry in entries where devices[entry.mediaID.sourceID] != nil {
@@ -171,7 +175,8 @@ final class PlaybackRecordArchive {
                 }
                 for entry in entries {
                     if entry.mediaID.recordNamespace == nil, devices[entry.source.id] == entry.source.kind,
-                       entry.source.id == entry.mediaID.sourceID { result.history.append(entry) }
+                       entry.source.id == entry.mediaID.sourceID, counts[entry.mediaID] == 1,
+                       entry.position.isFinite, entry.position >= 0, entry.duration.isFinite, entry.duration >= 0 { result.history.append(entry) }
                     else { result.legacyHistory.append(entry) }
                 }
             } else { result.legacy["player.history.v1"] = LegacyRecordInput(bytes, unreadable: true); healthy = false }
