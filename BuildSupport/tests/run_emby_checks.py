@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import traceback
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,6 +44,20 @@ EPISODE_USER_DATA = {'PlaybackPositionTicks': 300000000, 'Played': False, 'IsFav
 EPISODE_PLAYED_OPERATIONS = []
 ACTION_REQUESTS = []
 DETAIL_REQUESTS = []
+ARTWORK_REQUESTS = []
+
+
+class FixtureServer(ThreadingHTTPServer):
+    def __init__(self, *args, **kwargs):
+        self.handler_errors = []
+        super().__init__(*args, **kwargs)
+
+    def handle_error(self, request, client_address):
+        self.handler_errors.append(traceback.format_exc())
+        super().handle_error(request, client_address)
+
+    def require_no_handler_errors(self):
+        assert not self.handler_errors, '\n'.join(self.handler_errors)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -50,6 +65,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path)
+        if '/Images/' in path.path or path.path.endswith('/Images'):
+            ARTWORK_REQUESTS.append(path.path)
+        if '/Images/' in path.path:
+            assert self.headers.get('User-Agent') == 'CustomVesper/2.0'
+            assert self.headers.get('Accept') == 'image/*,*/*;q=0.8'
+            assert self.headers.get('Authorization', '').startswith('Emby UserId="user"')
+            assert self.headers.get('X-Emby-Token') == 'secret'
+            assert 'api_key' not in parse_qs(path.query)
         if path.path == '/proxy/emby/System/Ext/ServerDomains':
             self.respond({'ok': True, 'data': [
                 {'name': 'Primary', 'url': f'http://127.0.0.1:{self.server.server_port}/proxy'},
@@ -106,12 +129,23 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'image': 'library-thumb-landscape'}); return
         if path.path == '/proxy/emby/Items/movie/Images/Thumb/0':
             self.respond({'image': 'movie-thumb'}); return
-        if path.path == '/proxy/emby/Items/episode/Images/Thumb/0':
+        if path.path in ('/proxy/emby/Items/episode/Images/Thumb',
+                         '/proxy/emby/Items/episode/Images/Thumb/0'):
+            if path.path.endswith('/Thumb'):
+                assert parse_qs(path.query)['tag'] == ['episode-thumb']
             self.respond({'image': 'episode-thumb'}); return
-        if path.path == '/proxy/emby/Items/episode/Images/Primary/0':
+        if path.path in ('/proxy/emby/Items/episode/Images/Primary',
+                         '/proxy/emby/Items/episode/Images/Primary/0'):
             self.respond({'image': 'episode-primary'}); return
-        if path.path in ('/proxy/emby/Items/next-season/Images/Thumb/0',
-                         '/proxy/emby/Items/next-season/Images/Primary/0'):
+        if path.path == '/proxy/emby/Items/primary-only/Images/Primary':
+            self.respond({'image': 'episode-primary-only'}); return
+        if path.path in ('/proxy/emby/Items/primary-only/Images/Thumb',
+                         '/proxy/emby/Items/next-season/Images/Thumb',
+                         '/proxy/emby/Items/next-season/Images/Primary',
+                         '/proxy/emby/Items/next-season/Images/Thumb/0',
+                         '/proxy/emby/Items/next-season/Images/Primary/0',
+                         '/proxy/emby/Items/ratio-neutral/Images/Primary'):
+            # Explicit misses exercise Thumb -> Primary and default -> indexed fallbacks.
             self.send_response(404); self.end_headers(); return
         if path.path == '/proxy/emby/Items/series/Images/Primary/0':
             self.respond({'image': 'series'}); return
@@ -279,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
 
 def main():
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = FixtureServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         with tempfile.TemporaryDirectory(prefix='vesper-emby-checks-') as temp:
@@ -291,6 +325,7 @@ def main():
                             str(ROOT / 'Vesper/Infrastructure/Sources/SourceIdentity.swift'),
                             str(ROOT / 'Tests/EmbyAPIClientChecks.swift'), '-o', binary], check=True)
             subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
+            server.require_no_handler_errors()
             # Compile the real repository and session. Extract only value contracts
             # from their iOS files; platform/keychain implementations are not tested here.
             models = """
@@ -338,6 +373,7 @@ enum AppCacheStore {
             subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
                             *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)
             subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
+            server.require_no_handler_errors()
         assert len(ACTION_REQUESTS) == 15
         for kind in ['Movie', 'Series', 'Episode']:
             item = 'action-' + kind
@@ -352,8 +388,24 @@ enum AppCacheStore {
         assert [path for path, _ in DETAIL_REQUESTS] == [
             '/proxy/emby/Users/user/Items/series', '/proxy/emby/Items'
         ]
+        assert ARTWORK_REQUESTS == [
+            '/proxy/emby/Items/library/Images/Primary',
+            '/proxy/emby/Items/series/Images/Logo',
+            '/proxy/emby/Items/episode/Images/Thumb',
+            '/proxy/emby/Items/primary-only/Images/Thumb',
+            '/proxy/emby/Items/primary-only/Images/Primary',
+            '/proxy/emby/Items/next-season/Images/Thumb',
+            '/proxy/emby/Items/next-season/Images/Primary',
+            '/proxy/emby/Items/movie/Images/Primary',
+            '/proxy/emby/Items/movie/Images/Primary',
+            '/proxy/emby/Items/ratio-neutral/Images/Primary',
+            '/proxy/emby/Items/ratio-neutral/Images',
+            '/proxy/emby/Items/ratio-neutral/Images/Primary/0',
+        ], ARTWORK_REQUESTS
+        print('EMBY_HTTP_CONTRACTS api=passed repository_session=passed actions=15 detail_routes=2 artwork_requests=12 handler_errors=0')
     finally:
         server.shutdown()
+        server.server_close()
 
 
 if __name__ == '__main__':

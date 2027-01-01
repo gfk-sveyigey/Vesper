@@ -75,7 +75,7 @@ struct EmbyRepositoryChecks {
         let libraries = try await repository.mediaLibraries(for: source)
         precondition(libraries.map(\.id.localID) == ["library", "sets", "lists"] && libraries.allSatisfy(\.isContainer))
         let libraryThumbnail = await repository.thumbnailData(for: libraries[0], source: source, orientation: .landscape)
-        let libraryImage = try JSONDecoder().decode([String: String].self, from: libraryThumbnail ?? Data())
+        let libraryImage = try imageMarker(libraryThumbnail, check: "library default Primary")
         precondition(libraryImage["image"] == "library-default-primary")
         let favorites = try await repository.items(for: source, parentID: nil, startIndex: 21,
                                                    limit: 21, scope: .favorites)
@@ -95,7 +95,7 @@ struct EmbyRepositoryChecks {
         let posterCandidates = await repository.featuredPosterCandidates(for: series, source: source)
         precondition(posterCandidates.map(\.lastPathComponent) == ["titled.jpg", "textless.jpg"])
         let logo = await repository.artworkData(for: series, source: source, purpose: .logo)
-        let logoImage = try JSONDecoder().decode([String: String].self, from: logo ?? Data())
+        let logoImage = try imageMarker(logo, check: "series default Logo")
         precondition(logoImage["image"] == "default-logo")
         let noLogoItem = MediaItem(id: source.mediaID(localID: "no-logo"),
                                    title: "No Logo", resource: nil, embyItemID: "no-logo", embyItemType: "Series")
@@ -150,8 +150,13 @@ struct EmbyRepositoryChecks {
         precondition(episode.item.embyPresentation?.overview == "Episode synopsis")
         precondition(episode.is4K && episode.dolbyVision && episode.dolbyAtmos)
         let episodeThumbnail = await repository.artworkData(for: episode.item, source: source, purpose: .thumbnail, orientation: .landscape)
-        let episodeImage = try JSONDecoder().decode([String: String].self, from: episodeThumbnail ?? Data())
+        let episodeImage = try imageMarker(episodeThumbnail, check: "episode tagged default Thumb")
         precondition(episodeImage["image"] == "episode-thumb")
+        let primaryOnly = MediaItem(id: source.mediaID(localID: "primary-only"), title: "Primary only",
+                                    resource: nil, embyItemType: "Episode")
+        let primaryFallback = await repository.thumbnailData(for: primaryOnly, source: source, orientation: .landscape)
+        let primaryImage = try imageMarker(primaryFallback, check: "episode Thumb 404 then default Primary")
+        precondition(primaryImage["image"] == "episode-primary-only")
         let unnamedEpisode = seriesEpisodes[1].item
         precondition(unnamedEpisode.title.isEmpty && unnamedEpisode.isPlayed == true)
         let missingEpisodeThumbnail = await repository.thumbnailData(for: unnamedEpisode, source: source,
@@ -183,17 +188,17 @@ struct EmbyRepositoryChecks {
         var item = items[0]
         precondition(item.fallbackImageURL?.path == "/proxy/emby/Items/series/Images/Primary")
         let thumbnail = await repository.thumbnailData(for: item, source: source, orientation: .landscape)
-        let movieImage = try JSONDecoder().decode([String: String].self, from: thumbnail ?? Data())
+        let movieImage = try imageMarker(thumbnail, check: "movie landscape default Primary")
         precondition(movieImage["image"] == "movie-default-primary")
         precondition(thumbnail != nil)
         let portraitThumbnail = await repository.artworkData(for: item, source: source, purpose: .poster, orientation: .portrait)
-        let portraitImage = try JSONDecoder().decode([String: String].self, from: portraitThumbnail ?? Data())
+        let portraitImage = try imageMarker(portraitThumbnail, check: "movie portrait default Primary")
         precondition(portraitImage["image"] == "movie-default-primary")
         let ratioNeutralItem = MediaItem(id: source.mediaID(localID: "ratio-neutral"),
                                          title: "Neutral Ratio", resource: nil,
                                          embyItemType: "Movie")
         let ratioNeutralThumbnail = await repository.thumbnailData(for: ratioNeutralItem, source: source, orientation: .square)
-        let ratioNeutralImage = try JSONDecoder().decode([String: String].self, from: ratioNeutralThumbnail ?? Data())
+        let ratioNeutralImage = try imageMarker(ratioNeutralThumbnail, check: "default Primary 404 then indexed portrait")
         precondition(ratioNeutralImage["image"] == "ratio-neutral-portrait")
         precondition(item.id.sourceID == source.id && item.id.localID == "movie")
         precondition(item.resumePosition == 30 && item.duration == 600)
@@ -280,6 +285,15 @@ struct EmbyRepositoryChecks {
         })
         print("Emby repository/session checks passed: hierarchy, versions, resume, sidecars, transcode timeline, throttling, ordered reports and scoped cleanup.")
     }
+
+    private enum CheckFailure: Error { case missingArtwork(String) }
+
+    private static func imageMarker(_ data: Data?, check: String) throws -> [String: String] {
+        FileHandle.standardOutput.write(Data("CHECK Emby artwork: \(check)\n".utf8))
+        guard let data, !data.isEmpty else { throw CheckFailure.missingArtwork(check) }
+        return try JSONDecoder().decode([String: String].self, from: data)
+    }
+
     private static func checkVersionMatching() {
         typealias Format = EmbyVersionMatcher.Format
         let current = Format(container: "mkv", videoCodec: "hevc", dynamicRange: "DV",

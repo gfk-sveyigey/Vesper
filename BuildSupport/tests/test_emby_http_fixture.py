@@ -1,6 +1,5 @@
-"""Keep the Emby loopback fixture compatible with bodyless URLSession actions."""
+"""Exercise Emby fixture request and response contracts over loopback HTTP."""
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
 import json
 import threading
 import unittest
@@ -17,7 +16,7 @@ class EmbyHTTPFixtureTests(unittest.TestCase):
         body = json.dumps(value).encode()
         cases = [(None, b'', None), ('0', b'', None), (str(len(body)), body, value)]
         with patch.object(run_emby_checks, 'ACTION_REQUESTS', []) as requests:
-            with ThreadingHTTPServer(('127.0.0.1', 0), run_emby_checks.Handler) as server:
+            with run_emby_checks.FixtureServer(('127.0.0.1', 0), run_emby_checks.Handler) as server:
                 worker = threading.Thread(target=server.serve_forever, daemon=True)
                 worker.start()
                 try:
@@ -36,6 +35,7 @@ class EmbyHTTPFixtureTests(unittest.TestCase):
                                 connection.close()
                             self.assertEqual(requests[-1], ('POST', target, expected))
                     self.assertEqual(len(requests), len(cases))
+                    server.require_no_handler_errors()
                 finally:
                     server.shutdown()
                     worker.join(timeout=5)
@@ -46,7 +46,7 @@ class EmbyHTTPFixtureTests(unittest.TestCase):
         fields = 'AirDays,Studios,SeasonCount'
         guest_path = '/proxy/emby/Items?' + urlencode({'Ids': 'series', 'Limit': '1', 'Fields': fields})
         with patch.object(run_emby_checks, 'DETAIL_REQUESTS', []) as requests:
-            with ThreadingHTTPServer(('127.0.0.1', 0), run_emby_checks.Handler) as server:
+            with run_emby_checks.FixtureServer(('127.0.0.1', 0), run_emby_checks.Handler) as server:
                 worker = threading.Thread(target=server.serve_forever, daemon=True)
                 worker.start()
                 try:
@@ -66,6 +66,48 @@ class EmbyHTTPFixtureTests(unittest.TestCase):
                             self.assertEqual(item['SeasonCount'], 2)
                     self.assertEqual(requests, [(user_path, {}), ('/proxy/emby/Items',
                                      {'Ids': ['series'], 'Limit': ['1'], 'Fields': [fields]})])
+                    server.require_no_handler_errors()
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=5)
+                    self.assertFalse(worker.is_alive())
+
+    def test_artwork_default_and_indexed_routes(self):
+        prefix = '/proxy/emby/Items/'
+        cases = [
+            ('episode/Images/Thumb?tag=episode-thumb', 200, 'episode-thumb'),
+            ('episode/Images/Thumb/0', 200, 'episode-thumb'),
+            ('episode/Images/Primary', 200, 'episode-primary'),
+            ('primary-only/Images/Thumb', 404, None),
+            ('primary-only/Images/Primary', 200, 'episode-primary-only'),
+            ('next-season/Images/Thumb', 404, None),
+            ('next-season/Images/Primary', 404, None),
+            ('ratio-neutral/Images/Primary', 404, None),
+            ('ratio-neutral/Images/Primary/0', 200, 'ratio-neutral-portrait'),
+        ]
+        headers = {'User-Agent': 'CustomVesper/2.0', 'Accept': 'image/*,*/*;q=0.8',
+                   'Authorization': 'Emby UserId="user"', 'X-Emby-Token': 'secret'}
+        with patch.object(run_emby_checks, 'ARTWORK_REQUESTS', []) as requests:
+            with run_emby_checks.FixtureServer(('127.0.0.1', 0), run_emby_checks.Handler) as server:
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    for path, status, marker in cases:
+                        with self.subTest(path=path):
+                            connection = HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                            try:
+                                connection.request('GET', prefix + path, headers=headers)
+                                response = connection.getresponse()
+                                self.assertEqual(response.status, status)
+                                body = response.read()
+                            finally:
+                                connection.close()
+                            if marker is None:
+                                self.assertEqual(body, b'')
+                            else:
+                                self.assertEqual(json.loads(body), {'image': marker})
+                    self.assertEqual(requests, [prefix + path.split('?')[0] for path, _, _ in cases])
+                    server.require_no_handler_errors()
                 finally:
                     server.shutdown()
                     worker.join(timeout=5)

@@ -32,6 +32,8 @@ python3 BuildSupport/tests/run_emby_checks.py
 
 Emby 详情回归分别执行用户单条详情和无用户的带 Fields 列表详情；`AirDays`、`Studios`、`SeasonCount` 的选择字段断言位于列表请求，两个响应均验证内容映射。无用户检查使用有效 guest context，仍断言没有个人记录写权限。Trakt 夹具逐代轮换合成令牌，覆盖初始过期再遇连续 401 时，第二次刷新必须使用第一次保存的 refresh token，且一次 API 调用仅在 401 后重试一次，然后断开连接。
 
+Emby 图片夹具分别实现默认路径和带索引路径，缺图返回明确 404；真实 repository 检查覆盖带 tag 的默认 Thumb、Thumb 缺失后回退 Primary、两图均缺失和默认 Primary 缺失后的索引回退。图片请求继续核对合成认证头、图片 Accept/UA 及 URL 不含 token。检查图片结果时先要求非空，再解码带场景名的测试标记，避免把 nil 替换为空字节后丢失诊断。两阶段结束还要求服务线程无异常、15 次用户操作、两条详情路径及完整 12 次图片请求顺序全部匹配，才输出 `EMBY_HTTP_CONTRACTS` 通过摘要；JSON 图片标记仅验证原始响应字节和选择策略，不表示 ImageIO/设备图片解码通过。
+
 在有 Swift 工具链的 Mac 上验证本地文件系统。使用临时目录，包含越界、符号链接、重名冲突和递归删除用例：
 
 ```sh
