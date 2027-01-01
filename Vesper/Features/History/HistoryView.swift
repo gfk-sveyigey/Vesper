@@ -19,12 +19,10 @@ struct HistoryView: View {
         }
     }
 
-    private var visibleLegacy: [PlaybackHistoryEntry] {
-        playback.legacyHistory.filter { entry in
-            entry.hiddenFromHistory != true && (!library.canUsePrivacyMode || library.isPrivacyModeEnabled
-                || (!playback.legacyPrivacyUnknown && !playback.legacyProtected.contains(entry.source.id) && !library.isProtected(entry.source))
-            )
-        }
+    private var visibleLegacy: [LegacyHistoryRow] {
+        LegacyHistoryRow.visible(playback.legacyHistory, protectsSources: library.canUsePrivacyMode,
+            privacyEnabled: library.isPrivacyModeEnabled,
+            protectedIDs: playback.legacyProtected.union(library.protectedSourceIDs), privacyUnknown: playback.legacyPrivacyUnknown)
     }
 
     var body: some View {
@@ -37,12 +35,11 @@ struct HistoryView: View {
                     if !visibleLegacy.isEmpty || (playback.legacyRecordCount > 0 && (!library.canUsePrivacyMode || library.isPrivacyModeEnabled)) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("旧版记录（归属未核实）").font(.headline)
-                            ForEach(Array(visibleLegacy.enumerated()), id: \.offset) { indexed in
-                                let entry = indexed.element
+                            ForEach(visibleLegacy) { entry in
                                 VStack(alignment: .leading) {
                                     Text(verbatim: entry.title)
-                                    Text(verbatim: entry.source.name).foregroundStyle(.secondary)
-                                    Text(entry.isFullyWatched ? LocalizedStringKey("已观看") : LocalizedStringKey("未观看"))
+                                    Text(verbatim: entry.sourceName).foregroundStyle(.secondary)
+                                    Text(entry.played ? LocalizedStringKey("已观看") : LocalizedStringKey("未观看"))
                                     ProgressView(value: entry.duration > 0 ? min(1, entry.position / entry.duration) : 0)
                                 }
                             }

@@ -14,8 +14,10 @@ enum EmbyAuthenticationValidation {
         guard let token = result["AccessToken"] as? String, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let user = result["User"] as? [String: Any], let userID = user["Id"] as? String else { throw EmbyError.authentication }
         let identity = try EmbyIdentity(serverID: serverID, userID: userID)
-        for extra in [result["ServerId"] as? String, user["ServerId"] as? String].compactMap({ $0 }) {
-            guard extra == serverID else { throw EmbyError.authentication }
+        for raw in [result["ServerId"], user["ServerId"]] {
+            if let raw, !(raw is NSNull) {
+                guard let extra = raw as? String, extra == serverID else { throw EmbyError.authentication }
+            }
         }
         return (identity, token)
     }
@@ -118,6 +120,7 @@ struct EmbyCredentialRecord: Codable, Equatable, Sendable {
                 && token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false && !deviceID.isEmpty
         }
         return source.emby?.userID == nil && token == nil
+            && source.emby?.serverID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 }
 
@@ -131,6 +134,7 @@ protocol EmbyCredentialVault {
 enum BoundEmbyCredentials {
     static func capture(source: MediaSource, authority: EmbyIdentityAuthority,
                         vault: any EmbyCredentialVault) throws -> EmbyCredentialRecord {
+        try source.requireCurrent()
         let context = try authority.context(for: source)
         guard let binding = source.embyBinding,
               let record = try vault.read(slot: "v2/\(source.id)/\(binding.credentialRevision)"),

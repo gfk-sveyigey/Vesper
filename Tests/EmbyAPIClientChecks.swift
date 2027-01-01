@@ -59,6 +59,12 @@ struct EmbyAPIClientChecks {
         precondition(defaultClient.userAgent == EmbyUserAgentPolicy.defaultValue)
         let defaultRequest = try await defaultClient.get("Echo")
         precondition(defaultRequest["ua"] as? String == EmbyUserAgentPolicy.defaultValue)
+        let unbound = try EmbyAPIClient(configuration: defaultConfiguration, token: nil, deviceID: "stable-device",
+            transport: { _ in preconditionFailure("An unbound client must never reach HTTP transport") })
+        do {
+            _ = try await unbound.get("Echo")
+            preconditionFailure("A bound client without an operation context must fail closed")
+        } catch SourceIdentityFailure.unbound { }
         defaults.set(true, forKey: EmbyUserAgentPolicy.enabledKey)
         let imageHeaders = client.requestHeaders(accept: "image/*,*/*;q=0.8")
         precondition(imageHeaders["Accept"] == "image/*,*/*;q=0.8")

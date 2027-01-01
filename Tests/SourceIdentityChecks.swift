@@ -1,15 +1,15 @@
 import Foundation
 
-private enum CheckFailure: Error { case assertion(String), injected }
-@MainActor private func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+enum CheckFailure: Error { case assertion(String), injected }
+@MainActor func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
     if try !condition() { throw CheckFailure.assertion(message) }
 }
-@MainActor private func fails(_ body: () throws -> Void) throws {
+@MainActor func fails(_ body: () throws -> Void) throws {
     do { try body() } catch { return }
     throw CheckFailure.assertion("Expected a rejected operation")
 }
 
-@MainActor private final class MemoryValues: IdentityValueStorage {
+@MainActor final class MemoryValues: IdentityValueStorage {
     var values: [String: Data] = [:]
     var beforeRead: ((String) throws -> Void)?
     var beforeWrite: ((String, Data) throws -> Void)?
@@ -22,7 +22,7 @@ private enum CheckFailure: Error { case assertion(String), injected }
         try afterWrite?(key, data)
     }
 }
-@MainActor private final class MemoryVault: EmbyCredentialVault {
+@MainActor final class MemoryVault: EmbyCredentialVault {
     var records: [String: EmbyCredentialRecord] = [:]
     var oldSlot = Data([0, 1, 2, 255])
     var failRead = false
@@ -38,7 +38,7 @@ private enum CheckFailure: Error { case assertion(String), injected }
 }
 
 /// Explicit arrival and release, deliberately ignores cancellation.
-@MainActor private final class Gate {
+@MainActor final class Gate {
     private var entered = false
     private var opened = false
     private var arrivals: [CheckedContinuation<Void, Never>] = []
@@ -56,7 +56,7 @@ private enum CheckFailure: Error { case assertion(String), injected }
 }
 @MainActor private final class RequestLog { var requests: [URLRequest] = [] }
 
-@MainActor private final class Fixture {
+@MainActor final class Fixture {
     let id = UUID()
     let authority = EmbyIdentityAuthority()
     let vault = MemoryVault()
@@ -97,9 +97,24 @@ private enum CheckFailure: Error { case assertion(String), injected }
             ("production report/transcode queue retirement", reporting),
             ("production Trakt identity/queue/rate/retry retirement", traktQueue),
             ("real defaults and source/record object reconstruction", defaultsRestart),
+            ("production subtitle delay namespace and cold storage", subtitleIsolation),
+            ("production source saves, continuity and cold reconstruction", sourceSaveIntegration),
+            ("production authentication reentry, edit, delete and cancellation", sourceReentryIntegration),
+            ("production credentials, HTTP and current playback ABA", sourceABAIntegration),
+            ("production source commit faults, recovery and legacy reauthentication", sourceFailureIntegration),
+            ("ambiguous migration and complete interruption matrix", migrationIntegrationMatrix),
+            ("production image inventory cache commit ABA", imageCacheIntegration),
         ]
-        for (name, run) in groups { try await run(); print("PASS " + name) }
-        print("SOURCE_IDENTITY_BEHAVIORS passed=18 failed=0 skipped=0")
+        for (name, run) in groups {
+            FileHandle.standardOutput.write(Data(("RUN " + name + "\n").utf8))
+            do { try await run() }
+            catch {
+                FileHandle.standardError.write(Data(("FAIL " + name + ": " + String(describing: error) + "\n").utf8))
+                throw error
+            }
+            FileHandle.standardOutput.write(Data(("PASS " + name + "\n").utf8))
+        }
+        FileHandle.standardOutput.write(Data("SOURCE_IDENTITY_BEHAVIORS passed=25 failed=0 skipped=0\n".utf8))
     }
 
     @MainActor static func item(_ source: MediaSource, _ localID: String = "same:item|/:雪") -> MediaItem {
@@ -340,7 +355,7 @@ private enum CheckFailure: Error { case assertion(String), injected }
         try check(restored.isAccessCurrent && restored.embyBinding == b.embyBinding, "Later read recovers whole committed candidate by pointer")
     }
 
-    @MainActor private static func legacyFixture() throws -> (MemoryValues, MediaSource, MediaSource, MediaSource) {
+    @MainActor static func legacyFixture() throws -> (MemoryValues, MediaSource, MediaSource, MediaSource) {
         let values = MemoryValues(), f = Fixture()
         let local = MediaSource(id: UUID(), name: "Device", kind: .local), photos = MediaSource(id: UUID(), name: "Photos", kind: .photos)
         var emby = try f.candidate().0; emby.embyBinding = nil
@@ -372,6 +387,20 @@ private enum CheckFailure: Error { case assertion(String), injected }
         let rebuilt = PlaybackRecordStore(persistence: PlaybackRecordPersistence(storage: values))
         try check(rebuilt.history.count == 2 && values.values[PlaybackRecordArchive.key] == final, "Cold migration is idempotent")
         try check(rebuilt.legacyHistory[0].source.operationContext == nil && !rebuilt.legacyHistory[0].source.isAccessCurrent, "Legacy has no network capability")
+        let hidden = LegacyHistoryRow.visible(rebuilt.legacyHistory, protectsSources: true, privacyEnabled: false,
+                                               protectedIDs: rebuilt.legacyProtected, privacyUnknown: false)
+        let unlocked = LegacyHistoryRow.visible(rebuilt.legacyHistory, protectsSources: true, privacyEnabled: true,
+                                                 protectedIDs: rebuilt.legacyProtected, privacyUnknown: false)
+        try check(hidden.isEmpty && unlocked.count == 1 && unlocked[0].title == "Legacy" && unlocked[0].position == 10 && unlocked[0].played,
+                  "Production read-only presentation keeps original privacy, title, progress and marker")
+        let unknown = LegacyHistoryRow.visible(rebuilt.legacyHistory, protectsSources: true, privacyEnabled: false, protectedIDs: [], privacyUnknown: true)
+        try check(unknown.isEmpty, "Unknown original privacy never exposes legacy")
+        let legacy = rebuilt.legacyHistory[0]
+        let conflicting = PlaybackHistoryEntry(mediaID: MediaID(sourceID: UUID(), localID: legacy.mediaID.localID),
+            title: legacy.title, source: legacy.source, watchedAt: legacy.watchedAt, position: legacy.position, duration: legacy.duration)
+        try check(LegacyHistoryRow.visible([conflicting], protectsSources: true, privacyEnabled: false,
+            protectedIDs: [conflicting.mediaID.sourceID], privacyUnknown: false).isEmpty,
+            "Conflicting legacy source evidence cannot bypass original media privacy")
     }
 
     @MainActor static func corruptLegacy() async throws {
@@ -444,7 +473,8 @@ private enum CheckFailure: Error { case assertion(String), injected }
         try fails { _ = try EmbyAuthenticationValidation.server(EmbyJSON([:])) }
         try fails { _ = try EmbyAuthenticationValidation.server(EmbyJSON(["Id": " \n"])) }
         for result in [["AccessToken": "token"], ["AccessToken": "", "User": ["Id": "U1"]],
-                       ["AccessToken": "token", "User": ["Id": ""]], ["AccessToken": "token", "User": ["Id": "U1"], "ServerId": "other"]] as [[String: Any]] {
+                       ["AccessToken": "token", "User": ["Id": ""]], ["AccessToken": "token", "User": ["Id": "U1"], "ServerId": "other"],
+                       ["AccessToken": "token", "User": ["Id": "U1"], "ServerId": 42]] as [[String: Any]] {
             try fails { _ = try EmbyAuthenticationValidation.user(EmbyJSON(result), serverID: "S1") }
         }
         let verified = try EmbyAuthenticationValidation.user(EmbyJSON(["AccessToken": "synthetic", "User": ["Id": "U1"]]), serverID: "S1")
@@ -478,7 +508,8 @@ private enum CheckFailure: Error { case assertion(String), injected }
         let b = try f.activate("S1", "U2"); _ = try f.activate()
         let finished = session.finish(reportStop: false)
         gate.open(); await finished?.value
-        try check(remote.reports == 1 && remote.stops == 0, "Retired queued report and cleanup cannot send")
+        try check(remote.reports == 1 && remote.stops == 0 && remote.reportContexts.count == 1
+                  && remote.reportContexts[0] === a.operationContext, "Unfiltered spy sees only the original in-flight report; no stale report/cleanup call")
         let fresh = try f.activate(), transcodeGate = Gate()
         remote.transcodeGate = transcodeGate
         let transcode = EmbyPlaybackSession(source: fresh, item: item(fresh), playSessionID: "new", mediaSourceID: "media", repository: remote)
@@ -566,12 +597,17 @@ private enum CheckFailure: Error { case assertion(String), injected }
     var transcodeGate: Gate?
     var reports = 0
     var stops = 0
+    var reportContexts: [EmbyOperationContext?] = []
+    var stopContexts: [EmbyOperationContext?] = []
     func report(source: MediaSource, itemID: String, playSessionID: String, position: Double,
                 mediaSourceID: String, paused: Bool, action: String, playMethod: String, includePosition: Bool) async {
-        if source.isAccessCurrent { reports += 1 }
+        reports += 1
+        reportContexts.append(source.operationContext)
         await reportGate?.hold()
     }
-    func stopTranscoding(source: MediaSource, playSessionID: String) async { if source.isAccessCurrent { stops += 1 } }
+    func stopTranscoding(source: MediaSource, playSessionID: String) async {
+        stops += 1; stopContexts.append(source.operationContext)
+    }
     func transcodedResource(item: MediaItem, source: MediaSource, position: Double, forceVideoTranscode: Bool) async throws -> EmbyTranscodeResult {
         await transcodeGate?.hold()
         return EmbyTranscodeResult(resource: .init(url: URL(string: "https://fixture.invalid/old")!, headers: [:], timelineOffset: 0, originalDuration: 100), sessionID: "late")

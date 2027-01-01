@@ -107,10 +107,11 @@ final class SourceLibrary: ObservableObject {
         let key = EmbyRouteOptions.key(configuration.serverAddress)
         connectionStatuses[id, default: [:]][key] = .checking
         routeLatencies[id] = nil
+        let accounts = self.accounts
         connectionChecks[id] = Task { [weak self] in
             let result: ConnectionStatus
             do {
-                try await EmbyAccountStore.shared.verifyConnection(for: source) { duration in
+                try await accounts.verifyConnection(for: source) { duration in
                     guard let self, !Task.isCancelled, self.connectionGenerations[id] == generation else { return }
                     let components = duration.components
                     self.routeLatencies[id] = max(1, Int(components.seconds * 1_000
@@ -129,6 +130,9 @@ final class SourceLibrary: ObservableObject {
     }
 
     private let snapshots: SourceSnapshotStorage
+    private let accounts: EmbyAccountStore
+    private let repository: EmbyRepository
+    private let cache: AppCacheStore
     private let saveFence = SourceSaveFence()
     private var sourceStorageBlocked = false
     var willCommitSourceChange: ((MediaSource?, MediaSource) throws -> Void)?
@@ -163,23 +167,27 @@ final class SourceLibrary: ObservableObject {
 
     var selectedSource: MediaSource? { sources.first { $0.id == selectedID } }
 
-    init(defaults: UserDefaults = .standard, adapter: any SourceAdapter = DeviceSourceAdapter()) {
+    init(defaults: UserDefaults = .standard, adapter: any SourceAdapter = DeviceSourceAdapter(),
+         accounts: EmbyAccountStore = .shared, repository: EmbyRepository = .shared,
+         storage: (any IdentityValueStorage)? = nil, cache: AppCacheStore = .shared) {
         self.defaults = defaults
         self.adapter = adapter
-        let storage = DefaultsIdentityStorage(defaults)
+        self.accounts = accounts; self.repository = repository; self.cache = cache
+        let storage = storage ?? DefaultsIdentityStorage(defaults)
         snapshots = SourceSnapshotStorage(storage: storage)
-        _ = PlaybackRecordPersistence(defaults: defaults) // Freeze v1 before publishing any new sources.
+        _ = PlaybackRecordPersistence(storage: storage) // Freeze v1 before publishing any new sources.
         var loaded: [MediaSource] = []
         var selected: UUID?
         do {
             if let current = try snapshots.load() { loaded = current.sources; selected = current.selectedID }
             else if let bytes = try storage.read(Self.storageKey) {
                 let legacy = try JSONDecoder().decode(Snapshot.self, from: bytes)
+                guard Set(legacy.sources.map(\.id)).count == legacy.sources.count else { throw SourceIdentityFailure.corrupt }
                 loaded = legacy.sources.map { source in var value = source; value.embyBinding = nil; return value }
                 selected = legacy.selectedID
             }
         } catch { sourceStorageBlocked = true; storageFailed = true }
-        sources = EmbyAccountStore.shared.restore(loaded)
+        sources = accounts.restore(loaded)
         protectedSourceIDs = Set((defaults.stringArray(forKey: Self.protectedSourceIDsKey) ?? [])
             .compactMap(UUID.init(uuidString:)))
         selectedID = selected
@@ -228,7 +236,7 @@ final class SourceLibrary: ObservableObject {
 
     func embyConfiguration(for id: UUID) -> EmbySourceConfiguration? {
         guard let source = sources.first(where: { $0.id == id }), var configuration = source.emby else { return nil }
-        configuration.customHeaders = EmbyAccountStore.shared.customHeaders(for: source)
+        configuration.customHeaders = accounts.customHeaders(for: source)
         return configuration
     }
 
@@ -247,7 +255,7 @@ final class SourceLibrary: ObservableObject {
         let preferredAddress = configuration.serverAddress
         validated.serverAddress = configuration.primaryRoute
         candidate.emby = validated
-        let accounts = EmbyAccountStore.shared
+        let accounts = self.accounts
         let serverName: String?
         let credential: EmbyCredentialRecord?
         if let password {
@@ -273,8 +281,8 @@ final class SourceLibrary: ObservableObject {
             do {
                 let client: EmbyAPIClient
                 if let credential {
-                    client = try EmbyAPIClient(configuration: validated, token: credential.token,
-                                               deviceID: credential.deviceID, purpose: .authentication)
+                    client = try accounts.authenticationClient(configuration: validated, token: credential.token,
+                                                               deviceID: credential.deviceID)
                 } else { client = try accounts.client(for: candidate) }
                 let routes = try await EmbyRepository.alternateRoutes(client: client, primaryRoute: validated.primaryRoute)
                 try checkSave()
@@ -377,8 +385,8 @@ final class SourceLibrary: ObservableObject {
         guard let source = sources.first(where: { $0.id == id }),
               let original = source.emby else { return }
         let ticket = saveFence.begin(id, binding: source.embyBinding)
-        try await EmbyAccountStore.shared.verifyConnection(for: source)
-        let routes = try await EmbyRepository.shared.alternateRoutes(for: source)
+        try await accounts.verifyConnection(for: source)
+        let routes = try await repository.alternateRoutes(for: source)
         try Task.checkCancellation()
         try source.requireCurrent()
         try saveFence.require(ticket, binding: sources.first { $0.id == id }?.embyBinding)
@@ -406,7 +414,7 @@ final class SourceLibrary: ObservableObject {
         connectionGenerations[id] = nil
         connectionStatuses[id] = nil
         if let source = sources.first(where: { $0.id == id }), source.kind == .emby {
-            EmbyAccountStore.shared.logout(source: source)
+            accounts.logout(source: source)
         }
         let removed = sources.first { $0.id == id }
         didCommitSourceChange?(removed, nil)
@@ -433,8 +441,8 @@ final class SourceLibrary: ObservableObject {
             defer {
                 if generation == token { isLoadingEmbyHome = false }
             }
-            let repository = EmbyRepository.shared
-            let cache = AppCacheStore.shared
+            let repository = self.repository
+            let cache = self.cache
             let cacheGeneration = await cache.libraryGeneration
             var displayedHome = previous
             if !fullRendering, displayedHome == nil,
@@ -537,7 +545,7 @@ final class SourceLibrary: ObservableObject {
         _ items: [MediaItem], source: MediaSource, token: UUID, publish: Bool
     ) async -> [MediaID: EmbyFeaturedArtwork] {
         let artwork = await MediaThumbnailLoader.shared.prepareCarouselArtwork(items, source: source)
-        if publish, !Task.isCancelled, generation == token, var home = embyHome {
+        if publish, !Task.isCancelled, source.isAccessCurrent, generation == token, var home = embyHome {
             // Publish carousel membership and prepared images together. Incremental insertion
             // while the carousel is scrolling invalidates its layout on every finished image.
             home.featured = items.filter { artwork[$0.id]?.poster != nil }
@@ -611,8 +619,8 @@ final class SourceLibrary: ObservableObject {
         let scope = AppCacheStore.scope(for: source)
         if embyResumeSnapshot?.scope != scope { embyResumeSnapshot = nil }
         embyResumeRequest = Task { [weak self] in
-            guard let result = try? await EmbyRepository.shared.resumablePlayback(for: source),
-                  !Task.isCancelled, source.isAccessCurrent, let self, let selectedSource = self.selectedSource,
+            guard let self, let result = try? await self.repository.resumablePlayback(for: source),
+                  !Task.isCancelled, source.isAccessCurrent, let selectedSource = self.selectedSource,
                   AppCacheStore.scope(for: selectedSource) == scope else { return }
             self.embyResumeSnapshot = EmbyResumeSnapshot(scope: scope, entries: result.entries,
                                                          totalCount: result.totalCount ?? (result.hasMore ? nil : result.entries.count))
@@ -627,7 +635,7 @@ final class SourceLibrary: ObservableObject {
         } catch SourceIdentityFailure.uncertain {
             sourceStorageBlocked = true; storageFailed = true
             for source in sources where source.kind == .emby {
-                EmbyAccountStore.shared.authority.invalidate(source.id)
+                accounts.authority.invalidate(source.id)
                 didCommitSourceChange?(source, nil)
             }
         } catch { storageFailed = true }

@@ -33,7 +33,7 @@ class SourceContextManagementTests(unittest.TestCase):
         self.assertIn("try checkSave()", discovery.split("catch {", 1)[1])
         self.assertIn("SourceBindingCommit.publish(", commit)
         refresh = source.split("func refreshEmbyRoutes(", 1)[1].split("func remove(", 1)[0]
-        self.assertIn("try await EmbyRepository.shared.alternateRoutes(for: source)", refresh)
+        self.assertIn("try await repository.alternateRoutes(for: source)", refresh)
 
     def test_icon_and_route_actions_use_independent_sheets(self):
         sources = (ROOT / "Vesper/Features/Sources/SourcesView.swift").read_text()

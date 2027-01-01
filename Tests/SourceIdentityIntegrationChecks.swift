@@ -1,0 +1,423 @@
+import Foundation
+
+/// Only HTTP is synthetic. Authentication parsing, credential acquisition,
+/// saving, repository routing and the player's current identity state are real.
+@MainActor final class IdentityHTTP {
+    var requests: [URLRequest] = []
+    var authGate: Gate?
+    var probeGate: Gate?
+    var inventoryGate: Gate?
+    var missingAuthentication = false
+    var imageIndex = 1
+
+    func response(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        requests.append(request)
+        let url = request.url!, path = url.path
+        let server = url.host?.hasPrefix("s2.") == true ? "S2" : "S1"
+        let bytes: Data
+        var pause: Gate?
+        if path.hasSuffix("System/Info/Public") {
+            bytes = try JSONSerialization.data(withJSONObject: ["Id": server, "ServerName": "Synthetic server"])
+        } else if path.hasSuffix("Users/AuthenticateByName") {
+            let form = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
+            let user = form["Username"]!, password = form["Pw"]!
+            let result: [String: Any] = missingAuthentication ? ["User": ["Id": user]] :
+                ["AccessToken": "synthetic-\(server)-\(user)-\(password)", "User": ["Id": user], "ServerId": server]
+            bytes = try JSONSerialization.data(withJSONObject: result)
+            pause = authGate; authGate = nil
+        } else if path.hasSuffix("IdentityProbe") {
+            bytes = Data("{}".utf8); pause = probeGate; probeGate = nil
+        } else if path.hasSuffix("/Images") {
+            bytes = try JSONSerialization.data(withJSONObject: [["ImageType": "Screenshot", "ImageIndex": imageIndex,
+                                                               "Width": 1920, "Height": 1080]])
+        } else if path.contains("/Users/"), !path.contains("/Items"), !path.hasSuffix("/Views") {
+            bytes = try JSONSerialization.data(withJSONObject: ["Id": url.lastPathComponent])
+        } else {
+            bytes = Data("{\"Items\":[],\"TotalRecordCount\":0}".utf8)
+        }
+        // The response and original request are fixed before this real HTTP await.
+        if let pause { await pause.hold() }
+        return (bytes, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+    func prepareInventory(_ source: MediaSource) async {
+        let pause = inventoryGate; inventoryGate = nil
+        if let pause { await pause.hold() }
+    }
+}
+
+@MainActor final class IdentityIntegrationFixture {
+    let suite: String
+    let defaults: UserDefaults
+    let root: URL
+    let http: IdentityHTTP
+    let vault: MemoryVault
+    let storage: any IdentityValueStorage
+    let cache: AppCacheStore
+    var accounts: EmbyAccountStore
+    var repository: EmbyRepository
+    var library: SourceLibrary
+    var records: PlaybackRecordStore
+    var playback = PlaybackIdentityState()
+    var failCheckpoint = false
+
+    init(storage supplied: (any IdentityValueStorage)? = nil) {
+        let suite = "Vesper.IdentityIntegration.\(UUID())"
+        self.suite = suite
+        let defaults = UserDefaults(suiteName: suite)!
+        self.defaults = defaults
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        self.root = root
+        let storage = supplied ?? DefaultsIdentityStorage(defaults)
+        self.storage = storage
+        let cache = AppCacheStore(directory: root, legacyDirectory: nil)
+        self.cache = cache
+        let http = IdentityHTTP(), vault = MemoryVault()
+        self.http = http; self.vault = vault
+        let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { try await http.response($0) })
+        self.accounts = accounts
+        let repository = EmbyRepository(clientProvider: { try accounts.client(for: $0) },
+                                        prepareImageInventoryCommit: { await http.prepareInventory($0) })
+        self.repository = repository
+        library = SourceLibrary(defaults: defaults, accounts: accounts, repository: repository, storage: storage, cache: cache)
+        records = PlaybackRecordStore(persistence: PlaybackRecordPersistence(storage: storage))
+        wirePlayback()
+    }
+    func restart() {
+        for source in library.sources { accounts.authority.invalidate(source.id) }
+        let http = self.http
+        let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { try await http.response($0) })
+        self.accounts = accounts
+        repository = EmbyRepository(clientProvider: { try accounts.client(for: $0) },
+                                    prepareImageInventoryCommit: { await http.prepareInventory($0) })
+        library = SourceLibrary(defaults: defaults, accounts: accounts, repository: repository, storage: storage, cache: cache)
+        records = PlaybackRecordStore(persistence: PlaybackRecordPersistence(storage: storage))
+        playback = PlaybackIdentityState()
+        wirePlayback()
+    }
+    private func wirePlayback() {
+        let state = playback
+        library.willCommitSourceChange = { [weak self] old, next in
+            try state.checkpoint(from: old, to: next, position: 15, rate: 1, playing: true) {
+                if self?.failCheckpoint == true { throw CheckFailure.injected }
+            }
+        }
+        library.didCommitSourceChange = { [weak self] old, next in
+            guard let old else { return }
+            if let context = old.operationContext { self?.records.retire(context) }
+            let continuation = state.retire(from: old, to: next)
+            if let continuation, let next { state.resume(continuation, with: next) }
+        }
+    }
+    func configuration(_ server: String = "S1", _ user: String = "U1") -> EmbySourceConfiguration {
+        .init(title: "Same nickname", note: "", serverAddress: "https://\(server.lowercased()).fixture.invalid",
+              username: user, customHeaders: ["X-Fixture": server + "/" + user])
+    }
+    @discardableResult
+    func save(_ server: String = "S1", _ user: String = "U1", password: String = "one") async throws -> MediaSource {
+        let id = library.sources.first { $0.kind == .emby }?.id
+        try await library.saveEmby(id, configuration: configuration(server, user), password: password)
+        return library.sources.first { $0.kind == .emby }!
+    }
+    func play(_ source: MediaSource, played: Bool = false) {
+        playback.generation = UUID(); playback.source = source
+        var item = SourceIdentityChecks.item(source); item.isPlayed = played
+        playback.currentItem = item; playback.queue = [item]
+    }
+    func close() {
+        for source in library.sources { accounts.authority.invalidate(source.id) }
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+}
+
+extension SourceIdentityChecks {
+    @MainActor static func subtitleIsolation() async throws {
+        let f = IdentityIntegrationFixture(); defer { f.close() }
+        var ids: [MediaID] = []
+        for (index, pair) in [("S1", "U1"), ("S1", "U2"), ("S2", "U1")].enumerated() {
+            let source = try await f.save(pair.0, pair.1), id = item(source).id
+            ids.append(id)
+            f.defaults.set(9, forKey: "player.subtitle.delay.\(id.sourceID.uuidString).\(id.localID)")
+            let delays = PlaybackSubtitleDelayStore(defaults: f.defaults)
+            try check(delays.value(for: id, source: source) == 0, "Unattributed v1 Emby delay is never inherited")
+            try check(delays.save(Double(index + 1), for: id, source: source), "Store each identity delay")
+        }
+        let original = f.library.sources[0]
+        let fresh = try await f.save()
+        var route = f.library.embyConfiguration(for: fresh.id)!
+        route.title = "Delay nickname"; route.serverAddress = "https://s1-backup.fixture.invalid"; route.primaryRouteAddress = nil
+        try await f.library.saveEmby(fresh.id, configuration: route, password: nil)
+        let routed = f.library.sources[0], delays = PlaybackSubtitleDelayStore(defaults: f.defaults)
+        try check(delays.value(for: item(routed).id, source: routed) == 1
+            && !delays.save(59, for: item(original).id, source: original), "Real nickname/route retain delay; stale activation cannot rewrite it")
+        f.restart()
+        for (index, pair) in [("S1", "U1"), ("S1", "U2"), ("S2", "U1")].enumerated() {
+            let source = try await f.save(pair.0, pair.1, password: "rotated")
+            let delays = PlaybackSubtitleDelayStore(defaults: UserDefaults(suiteName: f.suite)!)
+            try check(source.mediaID(localID: ids[index].localID) == ids[index] && delays.value(for: ids[index], source: source) == Double(index + 1),
+                      "Cold reconstruction and token rotation preserve only this delay")
+            try check(delays.save(0, for: ids[index], source: source) && delays.value(for: ids[index], source: source) == 0, "Explicit zero clears target delay")
+        }
+        let device = MediaSource(id: UUID(), name: "Device", kind: .local), id = item(device).id
+        f.defaults.set(4, forKey: "player.subtitle.delay.\(id.sourceID.uuidString).\(id.localID)")
+        try check(PlaybackSubtitleDelayStore(defaults: f.defaults).value(for: id, source: device) == 4, "Device delay remains compatible")
+    }
+
+    @MainActor static func sourceSaveIntegration() async throws {
+        let f = IdentityIntegrationFixture(); defer { f.close() }
+        let pairs = [("S1", "U1"), ("S1", "U2"), ("S2", "U1")]
+        var ids: [MediaID] = []
+        for (index, pair) in pairs.enumerated() {
+            let source = try await f.save(pair.0, pair.1), id = item(source).id
+            ids.append(id)
+            try check(f.records.storedProgress(for: id) == nil && f.records.localPlayed(for: id) == nil, "Real save opens an isolated record space")
+            f.records.saveProgress(for: id, position: Double(index * 10), duration: 100, context: source.operationContext)
+            f.records.setLocalPlayed(index != 1, for: id, context: source.operationContext)
+            f.records.record(entry(source, played: index != 1), played: index != 1, persistLocalMarker: false)
+        }
+        let oldSource = f.library.sources[0]
+        f.restart()
+        try fails { _ = try f.accounts.client(for: oldSource) }
+        for (index, pair) in pairs.enumerated() {
+            let source = try await f.save(pair.0, pair.1)
+            let id = ids[index]
+            try check(f.records.storedProgress(for: id) == Double(index * 10) && f.records.localPlayed(for: id) == (index != 1), "Three identities survive real library/account/store reconstruction")
+            f.records.setLocalPlayed(nil, for: id, context: source.operationContext)
+            try check(f.records.localPlayed(for: id) == nil, "Cleared played is missing, not false or another identity")
+            f.records.setLocalPlayed(false, for: id, context: source.operationContext)
+            f.records.clearProgress(for: id, context: source.operationContext)
+            f.records.removeHistoryEntry(for: id, removing: true, context: source.operationContext)
+            try check(f.records.storedProgress(for: id) == nil && f.records.entry(for: id) == nil, "Each identity clears its own progress/history")
+            f.records.saveProgress(for: id, position: Double(index + 1), duration: 100, context: source.operationContext)
+        }
+        let a = try await f.save()
+        f.records.setLocalPlayed(true, for: item(a).id, context: a.operationContext)
+        f.play(a)
+        let a2 = try await f.save(password: "two")
+        try check(!a.isAccessCurrent && a2.recordNamespace == a.recordNamespace && f.playback.source?.operationContext === a2.operationContext,
+                  "Real reauthentication resumes same identity using new current playback context")
+        var renamed = f.library.embyConfiguration(for: a2.id)!
+        renamed.title = "Renamed"; renamed.serverAddress = "https://s1-backup.fixture.invalid"; renamed.primaryRouteAddress = nil
+        try await f.library.saveEmby(a2.id, configuration: renamed, password: nil)
+        let current = f.library.sources[0]
+        try check(current.name == "Renamed" && current.recordNamespace == a.recordNamespace && f.records.localPlayed(for: item(current).id) == true
+                  && f.records.storedProgress(for: item(current).id) == 1, "Real nickname/same-server route verification retains progress and watched state")
+        let authRequests = f.http.requests.filter { $0.url!.path.hasSuffix("AuthenticateByName") }
+        try check(!authRequests.isEmpty && authRequests.allSatisfy { $0.value(forHTTPHeaderField: "X-Emby-Token") == nil
+            && $0.value(forHTTPHeaderField: "Authorization")?.contains("UserId=") != true }, "Real login never inherits old account credentials")
+    }
+
+    @MainActor static func sourceReentryIntegration() async throws {
+        for change in ["newer", "ABA", "delete", "route", "cancel", "other"] {
+            let f = IdentityIntegrationFixture(); defer { f.close() }
+            let a = try await f.save(), gate = Gate()
+            f.http.authGate = gate
+            let delayed = Task { try await f.library.saveEmby(a.id, configuration: f.configuration(), password: "late") }
+            await gate.waitForEntry()
+            switch change {
+            case "newer", "ABA":
+                _ = try await f.save("S1", "U2")
+                if change == "ABA" { _ = try await f.save(password: "new-current") }
+            case "delete": f.library.remove(a.id)
+            case "route": f.library.switchEmbyRoute(a.id, address: "https://s1-backup.fixture.invalid")
+            case "cancel": delayed.cancel()
+            default: try await f.library.saveEmby(nil, configuration: f.configuration("S2", "U2"), password: "other")
+            }
+            let before = try SourceSnapshotStorage(storage: f.storage).load()
+            gate.open()
+            let result = await delayed.result
+            if change == "other" {
+                try result.get()
+                try check(f.library.sources.count == 2, "Real late save merges into latest sources rather than replacing other source edits")
+            } else {
+                if case .success = result { throw CheckFailure.assertion("Real stale/cancelled save committed: " + change) }
+                let after = try SourceSnapshotStorage(storage: f.storage).load()
+                try check(after == before, "Rejected callback preserves committed configuration, binding and exact slot pointer")
+                if let active = f.library.sources.first { _ = try f.accounts.client(for: active) }
+            }
+        }
+    }
+
+    @MainActor static func sourceABAIntegration() async throws {
+        for aba in [false, true] {
+            let f = IdentityIntegrationFixture(); defer { f.close() }
+            let a = try await f.save(), gate = Gate()
+            f.play(a)
+            let oldWork = f.playback.capture()!, preload = f.playback.capture(target: item(a, "next").id)!
+            let client = try f.accounts.client(for: a)
+            let originalToken = client.token
+            f.http.probeGate = gate
+            var stale = item(a); stale.isPlayed = false
+            let delayedItem = stale
+            let delayed = Task { () -> Bool in
+                _ = try? await client.get("IdentityProbe")
+                f.records.saveProgress(for: item(a).id, position: 99, duration: 100, context: a.operationContext)
+                return f.playback.publish(delayedItem, work: oldWork)
+            }
+            await gate.waitForEntry()
+            let b = try await f.save("S1", "U2")
+            try check(f.playback.currentItem == nil && f.playback.queue.isEmpty, "Different real activation synchronously retires current playback state")
+            f.play(b, played: true)
+            let bClient = try f.accounts.client(for: b)
+            _ = try await bClient.get("IdentityProbe")
+            f.records.saveProgress(for: item(b).id, position: 20, duration: 100, context: b.operationContext)
+            let current = aba ? try await f.save(password: "current-A") : b
+            if aba { f.play(current, played: true) }
+            try fails { _ = try f.accounts.client(for: a) }
+            delayed.cancel(); gate.open()
+            let accepted = await delayed.value
+            try check(!accepted, "Ignored cancellation cannot roll back actual current playback state")
+            try check(f.playback.currentItem?.isPlayed == true && f.playback.source?.operationContext === current.operationContext
+                      && !f.playback.accepts(preload) && f.playback.canRestore,
+                      "Old work cannot preload/restore through A-B or A-B-A; current work remains restorable")
+            try check(f.records.storedProgress(for: item(a).id) == nil && f.records.storedProgress(for: item(b).id) == 20, "Late source writes rejected while B independently writes")
+            let requests = f.http.requests.filter { $0.url!.path.hasSuffix("IdentityProbe") }
+            try check(requests.count == 2 && requests[0].url?.host == "s1.fixture.invalid"
+                && requests[0].value(forHTTPHeaderField: "X-Emby-Token") == originalToken
+                && requests[0].value(forHTTPHeaderField: "Authorization")?.contains("UserId=\"U1\"") == true
+                && requests[0].value(forHTTPHeaderField: "X-Fixture") == "S1/U1"
+                && requests[1].value(forHTTPHeaderField: "Authorization")?.contains("UserId=\"U2\"") == true,
+                "Actual production client sends URL, UserId, token and custom headers from one immutable identity snapshot")
+            let acquisition = Gate(), captured = f.library.sources[0]
+            let acquiringRepository = EmbyRepository(clientProvider: { source in
+                await acquisition.hold()
+                return try f.accounts.client(for: source)
+            })
+            let waiting = Task { try await acquiringRepository.search(for: captured, query: "acquisition-probe") }
+            await acquisition.waitForEntry()
+            let originalUser = captured.emby!.userID!
+            _ = try await f.save("S1", originalUser == "U1" ? "U2" : "U1")
+            if aba { _ = try await f.save("S1", originalUser, password: "newest") }
+            acquisition.open()
+            if case .success = await waiting.result { throw CheckFailure.assertion("Real provider upgraded an old source after its await") }
+            try check(!f.http.requests.contains { request in
+                URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains {
+                    $0.name == "SearchTerm" && $0.value == "acquisition-probe"
+                } == true
+            }, "Production provider checks around its actual await and real account client before any old request is sent")
+        }
+    }
+
+    @MainActor static func sourceFailureIntegration() async throws {
+        let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+        let a = try await f.save()
+        f.play(a)
+        let original = values.values[SourceSnapshotStorage.key], oldSlots = f.vault.records
+        f.vault.failAdd = true
+        do { _ = try await f.save("S1", "U2"); throw CheckFailure.assertion("Vault fault accepted") } catch CheckFailure.injected { }
+        try check(values.values[SourceSnapshotStorage.key] == original && f.vault.records == oldSlots && f.playback.source?.isAccessCurrent == true,
+                  "Real save precommit failure keeps old source, credentials and current playback")
+        f.vault.failAdd = false
+        values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+        do { _ = try await f.save("S1", "U2"); throw CheckFailure.assertion("Snapshot fault accepted") } catch SourceIdentityFailure.storage { }
+        values.beforeWrite = nil
+        try check(values.values[SourceSnapshotStorage.key] == original && f.library.sources[0].embyBinding == a.embyBinding, "Orphan candidate never changes active pointer")
+        f.failCheckpoint = true
+        do { _ = try await f.save(); throw CheckFailure.assertion("Failed playback checkpoint accepted") } catch CheckFailure.injected { }
+        f.failCheckpoint = false
+        try check(f.library.sources[0].isAccessCurrent && f.playback.currentItem != nil, "Checkpoint failure aborts real activation")
+        values.afterWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+        let b = try await f.save("S1", "U2")
+        try check(b.isAccessCurrent && !a.isAccessCurrent && f.playback.currentItem == nil, "Postwrite error resolves complete new commit and retires old playback")
+        values.afterWrite = nil
+        f.restart()
+        try check(f.library.sources[0].embyBinding == b.embyBinding && (try f.accounts.client(for: f.library.sources[0])).userID == "U2", "Cold real source restores exact committed revision")
+        f.http.missingAuthentication = true
+        do { _ = try await f.save(); throw CheckFailure.assertion("Missing authentication fields accepted") } catch EmbyError.authentication { }
+        f.http.missingAuthentication = false
+        try check(f.library.sources[0].embyBinding == b.embyBinding, "Missing fields preserve prior identity")
+        var inaccessible = false
+        values.beforeRead = { key in if inaccessible && key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+        values.afterWrite = { key, _ in if key == SourceSnapshotStorage.key { inaccessible = true; throw CheckFailure.injected } }
+        do { _ = try await f.save(); throw CheckFailure.assertion("Uncertain result accepted") } catch SourceIdentityFailure.uncertain { }
+        try check(f.library.storageFailed && !f.library.sources[0].isAccessCurrent, "Real unknown commit fails closed")
+        inaccessible = false; values.beforeRead = nil; values.afterWrite = nil
+        f.restart()
+        try check(f.library.sources[0].isAccessCurrent && f.library.sources[0].emby?.userID == "U1", "Later cold read restores complete candidate, never a latest-token guess")
+        let guest = try await f.save("S1", "", password: "")
+        f.records.saveProgress(for: item(guest).id, position: 40, duration: 100, context: guest.operationContext)
+        f.records.setLocalPlayed(true, for: item(guest).id, context: guest.operationContext)
+        try check(guest.isAccessCurrent && !guest.hasPersonalIdentity && f.records.storedProgress(for: item(guest).id) == nil
+            && f.records.localPlayed(for: item(guest).id) == nil, "Real guest authentication has no personal namespace writes")
+        let guest2 = try await f.save("S1", "", password: "")
+        try check(guest2.recordNamespace != guest.recordNamespace && !guest.isAccessCurrent, "Real guest activation never shares a previous guest nonce")
+        let (legacyValues, _, _, emby) = try legacyFixture(), legacy = IdentityIntegrationFixture(storage: legacyValues)
+        defer { legacy.close() }
+        try await legacy.library.saveEmby(emby.id, configuration: legacy.configuration(), password: "new-auth")
+        let authenticated = legacy.library.sources.first { $0.id == emby.id }!
+        try check(legacy.records.legacyHistory.count == 1 && legacy.records.storedProgress(for: item(authenticated).id) == nil,
+                  "Real legacy reauthentication cannot claim old Emby progress/history")
+    }
+
+    @MainActor static func migrationIntegrationMatrix() async throws {
+        for ambiguity in ["unknown", "duplicate", "kind-conflict"] {
+            let (values, local, photos, emby) = try legacyFixture()
+            let history = try JSONDecoder().decode([PlaybackHistoryEntry].self, from: values.values["player.history.v1"]!)
+            let evidence: [MediaSource]
+            if ambiguity == "unknown" { evidence = [photos, emby] }
+            else if ambiguity == "duplicate" { evidence = [local, local, photos, emby] }
+            else { evidence = [MediaSource(id: local.id, name: "Conflicting kind", kind: .photos), photos, emby] }
+            values.values["sources.snapshot.v1"] = try JSONEncoder().encode(SourceSnapshot(sources: evidence))
+            let raw = values.values
+            let migrated = PlaybackRecordArchive(storage: values)
+            try check(!migrated.value.history.contains { $0.mediaID == history[0].mediaID }
+                && migrated.value.legacyHistory.contains { $0.mediaID == history[0].mediaID }, "Ambiguous device evidence never authorizes records: " + ambiguity)
+            for (key, bytes) in raw { try check(values.values[key] == bytes, "Ambiguous original retained") }
+        }
+        for key in PlaybackRecordArchive.legacyKeys + [PlaybackRecordArchive.key] {
+            let (values, _, _, _) = try legacyFixture(), raw = values.values
+            values.beforeRead = { candidate in if candidate == key { throw CheckFailure.injected } }
+            let failed = PlaybackRecordArchive(storage: values)
+            try check(failed.recoveryRequired && values.values[PlaybackRecordArchive.key] == nil, "Every initial input read failure blocks completion")
+            for (key, bytes) in raw { try check(values.values[key] == bytes, "Read failure preserves original") }
+            values.beforeRead = nil
+            let recovered = PlaybackRecordArchive(storage: values), bytes = values.values[PlaybackRecordArchive.key]
+            let repeated = PlaybackRecordArchive(storage: values)
+            try check(!recovered.recoveryRequired && repeated.value.history.count == 2 && values.values[PlaybackRecordArchive.key] == bytes, "Read failure retry and restart are idempotent")
+        }
+        for key in [PlaybackRecordArchive.stagedKey, PlaybackRecordArchive.key] {
+            for truncate in [false, true] {
+                let (values, _, _, _) = try legacyFixture(), raw = values.values
+                var unreadable = false
+                values.beforeRead = { candidate in if unreadable && candidate == key { throw CheckFailure.injected } }
+                values.afterWrite = { candidate, _ in
+                    if candidate == key {
+                        if truncate { values.values[key] = Data([0, 255, 1]) }
+                        else { unreadable = true }
+                        throw CheckFailure.injected
+                    }
+                }
+                let interrupted = PlaybackRecordArchive(storage: values)
+                try check(interrupted.recoveryRequired, "Truncated/unreadable migration commit is never accepted")
+                for (key, bytes) in raw { try check(values.values[key] == bytes, "Every interrupted stage preserves all original inputs") }
+                unreadable = false; values.beforeRead = nil; values.afterWrite = nil
+                let cold = PlaybackRecordArchive(storage: values)
+                if key == PlaybackRecordArchive.key && truncate {
+                    try check(cold.recoveryRequired && values.values[key] == Data([0, 255, 1]) && values.values[PlaybackRecordArchive.stagedKey] != nil,
+                              "Corrupt final remains preserved and blocked; complete staged recovery input remains available")
+                } else {
+                    try check(!cold.recoveryRequired && cold.value.history.count == 2, "Recoverable interruption reopens one complete migration")
+                }
+            }
+        }
+    }
+
+    @MainActor static func imageCacheIntegration() async throws {
+        let f = IdentityIntegrationFixture(); defer { f.close() }
+        let a = try await f.save(), gate = Gate()
+        f.http.inventoryGate = gate
+        let delayed = Task { await f.repository.screenshotURLs(for: item(a), source: a) }
+        await gate.waitForEntry()
+        _ = try await f.save("S1", "U2")
+        let a2 = try await f.save(password: "new-A")
+        f.http.imageIndex = 2
+        gate.open()
+        let stale = await delayed.value
+        try check(stale.isEmpty, "Actual image cache commit rejects A1 after precheck and ABA")
+        let current = await f.repository.screenshotURLs(for: item(a2), source: a2)
+        try check(current.count == 1 && current[0].lastPathComponent == "2", "A2 fetches its inventory instead of consuming A1 stale cache write")
+        let count = f.http.requests.filter { $0.url!.path.hasSuffix("/Images") }.count
+        _ = await f.repository.screenshotURLs(for: item(a2), source: a2)
+        try check(f.http.requests.filter { $0.url!.path.hasSuffix("/Images") }.count == count && count == 2, "Valid cache still reuses same-identity inventory")
+    }
+}

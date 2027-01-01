@@ -42,9 +42,9 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 
 ## 真机回归清单
 
-来源身份验收命令为 python3 -m unittest discover -s BuildSupport/tests -p test_source_identity.py -v。它直接编译应用使用的身份、精确凭据槽、保存 fence/commit、迁移/持久化、mutation、checkpoint、Emby 上报会话和 Trakt 发送队列文件；夹具只替换存储、网络及播放器 I/O 契约，不切片复制隔离算法。
+来源身份验收命令为 python3 -m unittest discover -s BuildSupport/tests -p test_source_identity.py -v。它直接编译应用使用的 SourceLibrary、EmbyAccountStore、EmbyRepository、身份、精确凭据槽、迁移/持久化、磁盘缓存、mutation、播放当前身份状态、Emby 上报会话和 Trakt 发送队列文件；夹具只替换存储、网络、设备/图像/引擎 I/O，不切片复制隔离算法。认证与 HTTP 屏障位于实际生产 transport await 内；图片清单屏障位于实际检查后、原子提交前。
 
-使用独立 UserDefaults suite、内存槽及受控 continuation，18 组行为覆盖账号/服务器碰撞、特殊 key、重认证/线路连续、ABA、队列与迟到请求、guest、nil/0/clear、设备迁移、legacy 隐私和提交故障/重启。任一编译或断言失败，以及缺少 swiftc/Combine/CryptoKit，都会失败，不跳过关键检查。dev Actions 在依赖解析与 IPA 构建前运行包含它的 Python 测试发现；原有条件跳过如实记录。此 harness 不代替 iOS 视图、后台/PiP、实际服务器或设备播放验收。
+使用独立 UserDefaults suite、临时缓存目录、内存槽及受控 continuation，25 组行为覆盖账号/服务器碰撞、特殊 key、生产重认证/昵称/线路连续、ABA、队列与迟到请求、guest、nil/0/clear、字幕延迟隔离、歧义设备证据、legacy 只读隐私、完整迁移输入故障与提交中断/重启。播放当前状态、迟到 metadata、预载与恢复的身份决策来自应用实际使用的 PlaybackIdentityState；引擎退休/加载仍由 PlaybackSession 负责。任一编译或断言失败，以及缺少 swiftc/Combine/CryptoKit，都会失败，不跳过关键检查。每组先输出 RUN，再输出 PASS 或 FAIL，非零退出保留完整 stdout/stderr。dev Actions 在依赖解析与 IPA 构建前运行完整 Python 测试发现，并保留该步骤原始日志工件；原有条件跳过如实记录。此 harness 不代替完整 UIKit/Aether 编排、iOS 视图、后台/PiP、实际服务器或设备播放验收。
 
 每次选择与改动相关的行。使用可分享的样本和测试账号。记录提交、设备、系统、来源、解码与输出路径、操作、预期和实际表现。
 

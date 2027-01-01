@@ -22,12 +22,17 @@ struct SubtitleAttachment: Codable, Sendable {
 
 actor AppCacheStore {
     static let shared = AppCacheStore()
-    private let directory = URL.cachesDirectory.appending(path: "VesperCache-v1", directoryHint: .isDirectory)
+    private let directory: URL
+    private let legacyDirectory: URL?
     private var migrated = false
     private var imageGeneration = UUID()
     private(set) var libraryGeneration = UUID()
     private var writes: [AppCacheCategory: Int] = [:]
 
+    init(directory: URL = URL.cachesDirectory.appending(path: "VesperCache-v1", directoryHint: .isDirectory),
+         legacyDirectory: URL? = URL.cachesDirectory.appending(path: "EmbyMedia-v1", directoryHint: .isDirectory)) {
+        self.directory = directory; self.legacyDirectory = legacyDirectory
+    }
 
     nonisolated static func scope(for source: MediaSource) -> String {
         MediaSourceCacheIdentity.scope(for: source)
@@ -211,7 +216,7 @@ actor AppCacheStore {
     private func migrateIfNeeded() {
         guard !migrated else { return }
         migrated = true
-        let legacy = URL.cachesDirectory.appending(path: "EmbyMedia-v1", directoryHint: .isDirectory)
+        guard let legacy = legacyDirectory else { return }
         let manager = FileManager.default
         for entry in files(in: legacy) {
             guard let handle = try? FileHandle(forReadingFrom: entry.url) else { continue }

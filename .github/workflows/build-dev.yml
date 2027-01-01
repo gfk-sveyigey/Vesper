@@ -62,7 +62,18 @@ jobs:
           plutil -lint Info.plist
 
       - name: Verify source identity isolation (production Swift)
-        run: python3 -m unittest discover -s BuildSupport/tests -v
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s BuildSupport/tests -v 2>&1 | tee "$RUNNER_TEMP/source-identity-checks.log"
+
+      - name: Retain source identity verification log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-identity-checks-${{ github.sha }}
+          path: ${{ runner.temp }}/source-identity-checks.log
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Resolve Swift packages
         run: |

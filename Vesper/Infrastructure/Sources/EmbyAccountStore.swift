@@ -12,13 +12,25 @@ struct EmbyAccount: Codable {
 final class EmbyAccountStore: EmbyCredentialVault {
     static let shared = EmbyAccountStore()
     let authority = EmbyIdentityAuthority()
-    private init() {}
+    private let vault: any EmbyCredentialVault
+    private let defaults: UserDefaults
+    private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    init(vault: any EmbyCredentialVault = EmbyKeychainVault(), defaults: UserDefaults = .standard,
+         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await EmbyNetworkSession.shared.data(for: $0) }) {
+        self.vault = vault; self.defaults = defaults; self.transport = transport
+    }
+
+    func authenticationClient(configuration: EmbySourceConfiguration, token: String?, deviceID: String) throws -> EmbyAPIClient {
+        try EmbyAPIClient(configuration: configuration, token: token, deviceID: deviceID,
+                          purpose: .authentication, transport: transport)
+    }
 
     func prepareAuthentication(source: MediaSource, username: String, password: String) async throws -> (EmbyAuthentication, EmbyAccount) {
         guard var config = source.emby else { throw EmbyError.invalidAddress }
         // Authentication must not inherit the previously configured account header.
         config.userID = nil
-        let client = try EmbyAPIClient(configuration: config, token: nil, deviceID: deviceID(), purpose: .authentication)
+        let client = try authenticationClient(configuration: config, token: nil, deviceID: deviceID())
         let info = try await client.get("System/Info/Public")
         let serverID = try EmbyAuthenticationValidation.server(info)
         let name = (info["ServerName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -38,7 +50,8 @@ final class EmbyAccountStore: EmbyCredentialVault {
         guard let context = source.operationContext, var config = source.emby else { throw EmbyError.missingAccount }
         config.customHeaders = record.customHeaders
         config.userID = record.binding.identity?.userID
-        return try EmbyAPIClient(configuration: config, token: record.token, deviceID: record.deviceID, operationContext: context)
+        return try EmbyAPIClient(configuration: config, token: record.token, deviceID: record.deviceID,
+                                 operationContext: context, transport: transport)
     }
 
     @discardableResult
@@ -70,6 +83,18 @@ final class EmbyAccountStore: EmbyCredentialVault {
         }
     }
 
+    func read(slot: String) throws -> EmbyCredentialRecord? { try vault.read(slot: slot) }
+    func add(_ credential: EmbyCredentialRecord) throws { try vault.add(credential) }
+
+    private func deviceID() -> String {
+        let key = "emby.device.id"
+        if let value = defaults.string(forKey: key) { return value }
+        let value = UUID().uuidString; defaults.set(value, forKey: key); return value
+    }
+}
+
+@MainActor
+final class EmbyKeychainVault: EmbyCredentialVault {
     private func query(_ slot: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.aholic.vesper.emby",
          kSecAttrAccount as String: slot]
@@ -89,10 +114,5 @@ final class EmbyAccountStore: EmbyCredentialVault {
         let status = SecItemAdd(request as CFDictionary, nil)
         if status == errSecDuplicateItem, try read(slot: credential.slot) == credential { return }
         guard status == errSecSuccess else { throw SourceIdentityFailure.storage }
-    }
-    private func deviceID() -> String {
-        let key = "emby.device.id"
-        if let value = UserDefaults.standard.string(forKey: key) { return value }
-        let value = UUID().uuidString; UserDefaults.standard.set(value, forKey: key); return value
     }
 }

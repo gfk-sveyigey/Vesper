@@ -21,13 +21,15 @@ enum MediaSourceServices {
 
 actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, MediaSourcePlaybackService, MediaSourcePlaybackReportingService, MediaSourceArtworkService, MediaSourceRecordService, MediaSourceIdentityService, MediaSourcePlaybackRecordReadService, MediaSourceRouteService {
     static let shared = EmbyRepository()
-    private let suppliedClientProvider: @MainActor @Sendable (MediaSource) throws -> EmbyAPIClient
+    private let suppliedClientProvider: @MainActor @Sendable (MediaSource) async throws -> EmbyAPIClient
+    private let prepareImageInventoryCommit: (@Sendable (MediaSource) async -> Void)?
     private var itemImages: [String: [EmbyItemImage]] = [:]
 
-    init(clientProvider: @escaping @MainActor @Sendable (MediaSource) throws -> EmbyAPIClient = {
+    init(clientProvider: @escaping @MainActor @Sendable (MediaSource) async throws -> EmbyAPIClient = {
         try EmbyAccountStore.shared.client(for: $0)
-    }) {
+    }, prepareImageInventoryCommit: (@Sendable (MediaSource) async -> Void)? = nil) {
         self.suppliedClientProvider = clientProvider
+        self.prepareImageInventoryCommit = prepareImageInventoryCommit
     }
 
     private func clientProvider(_ source: MediaSource) async throws -> EmbyAPIClient {
@@ -947,7 +949,9 @@ actor EmbyRepository: MediaSourceCatalogService, SeriesMediaCatalogService, Medi
                 return EmbyItemImage(type: type, index: index, width: width, height: height)
             }
             guard source.isAccessCurrent else { return [] }
-            itemImages[cacheKey] = images
+            if let prepareImageInventoryCommit { await prepareImageInventoryCommit(source) }
+            do { try source.withCurrentCommit { itemImages[cacheKey] = images } }
+            catch { return [] }
         }
 
         // Cache the full inventory; purpose-specific filters must not poison other requests.

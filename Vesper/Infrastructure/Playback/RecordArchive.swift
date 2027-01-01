@@ -51,7 +51,7 @@ struct RecordEnvelope: Codable {
               durations.values.allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw SourceIdentityFailure.corrupt }
         for input in legacy.values {
             let checked = LegacyRecordInput(input.bytes, unreadable: input.state == "unreadable")
-            guard ["absent", "present", "unreadable"].contains(input.state), checked.digest == input.digest,
+            guard checked.state == input.state, checked.digest == input.digest,
                   input.byteCount == input.bytes?.count else { throw SourceIdentityFailure.corrupt }
         }
         for entry in history {

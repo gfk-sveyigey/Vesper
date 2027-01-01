@@ -26,3 +26,25 @@ struct TraktEpisodePlaybackState: Sendable {
     var isPlayed: Bool?
     var progress: Double?
 }
+
+/// Legacy presentation has no source capability, media URL or actionable item.
+struct LegacyHistoryRow: Identifiable {
+    let id: Int
+    let title: String
+    let sourceName: String
+    let position: Double
+    let duration: Double
+    let played: Bool
+
+    static func visible(_ entries: [PlaybackHistoryEntry], protectsSources: Bool, privacyEnabled: Bool,
+                        protectedIDs: Set<UUID>, privacyUnknown: Bool) -> [Self] {
+        entries.enumerated().compactMap { index, entry in
+            guard entry.hiddenFromHistory != true,
+                  !protectsSources || privacyEnabled || (!privacyUnknown && !protectedIDs.contains(entry.source.id)
+                    && !protectedIDs.contains(entry.mediaID.sourceID)) else { return nil }
+            return Self(id: index, title: entry.title, sourceName: entry.source.name,
+                        position: entry.position.isFinite ? max(0, entry.position) : 0,
+                        duration: entry.duration.isFinite ? max(0, entry.duration) : 0, played: entry.isFullyWatched)
+        }
+    }
+}

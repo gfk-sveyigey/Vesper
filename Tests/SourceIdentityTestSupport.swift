@@ -8,22 +8,33 @@ struct TranscodedPlaybackResource: Sendable {
     let timelineOffset: Double
     let originalDuration: Double
 }
-struct EmbyTranscodeResult: Sendable {
-    let resource: TranscodedPlaybackResource
-    let sessionID: String
-}
 @MainActor protocol PlaybackTranscodingProvider: AnyObject {
     func transcode(position: Double, forceVideoTranscode: Bool) async throws -> TranscodedPlaybackResource
     func didActivateTranscoding()
     func stopTranscoding() async
 }
-protocol MediaSourcePlaybackReportingService: Sendable {
-    func report(source: MediaSource, itemID: String, playSessionID: String, position: Double,
-                mediaSourceID: String, paused: Bool, action: String, playMethod: String, includePosition: Bool) async
-    func stopTranscoding(source: MediaSource, playSessionID: String) async
-    func transcodedResource(item: MediaItem, source: MediaSource, position: Double,
-                            forceVideoTranscode: Bool) async throws -> EmbyTranscodeResult
+struct EngineExternalSubtitle: Sendable {
+    let url: URL
+    let name: String
+    let language: String?
+    let format: String
+    var headers: [String: String] = [:]
 }
-@MainActor enum MediaSourceServices {
-    static var reporting: any MediaSourcePlaybackReportingService { fatalError("Inject a controlled remote service") }
+@MainActor final class AppLock {
+    static let shared = AppLock()
+    var protectsSources = false
+}
+struct DeviceSourceAdapter: SourceAdapter {
+    func media(in source: MediaSource) async throws -> [MediaItem] { [] }
+}
+struct EmbyFeaturedArtwork: Sendable { var poster: Data?; var logo: Data? }
+@MainActor final class MediaThumbnailLoader {
+    static let shared = MediaThumbnailLoader()
+    func prepareCarouselArtwork(_ items: [MediaItem], source: MediaSource) async -> [MediaID: EmbyFeaturedArtwork] { [:] }
+}
+@MainActor enum AppLog { static var runtimeEntries: [String] = [] }
+enum SharedVideoInbox {
+    static var root: URL? { fatalError("Share inbox I/O is outside identity fixtures") }
+    static func temporaryDirectories(in root: URL) -> [URL] { fatalError("Unexpected share inbox I/O") }
+    static func clearTemporaryBatches(in root: URL) -> Bool { fatalError("Unexpected share inbox I/O") }
 }
