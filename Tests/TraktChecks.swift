@@ -128,11 +128,21 @@ struct TraktChecks {
         precondition(sent[1].httpBody == body && sent[1].httpMethod == "POST")
         precondition(sent[1].url?.absoluteString == "https://api.trakt.tv/scrobble/pause")
 
-        http.network.statuses = [429]
-        do {
-            _ = try await http.api("scrobble/start", method: "POST", body: body, revision: http.accountRevision)
-            preconditionFailure()
-        } catch { precondition(http.retryDelay(for: error) == 7) }
+        let rateLimits: [(String?, TimeInterval)] = [("7", 7), (nil, 5), ("0", 1), ("invalid", 5)]
+        for (header, expectedDelay) in rateLimits {
+            http.network.statuses = [429]
+            http.network.responseHeaders = header.map { ["Retry-After": $0] } ?? [:]
+            let requestCount = http.network.requests.count
+            do {
+                _ = try await http.api("scrobble/start", method: "POST", body: body, revision: http.accountRevision)
+                preconditionFailure("Rate-limited scrobble must reach the outer retry queue")
+            } catch let error as Harness.HTTPFailure {
+                precondition(error.status == 429)
+                precondition(http.retryDelay(for: error) == expectedDelay)
+            }
+            precondition(http.network.requests.count == requestCount + 1)
+        }
+        http.network.responseHeaders = [:]
         let count = http.network.requests.count
         http.network.statuses = [500]
         do {

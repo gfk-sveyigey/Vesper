@@ -223,7 +223,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if '/action-' in self.path:
-            payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0')))) if self.headers.get('Content-Length') else None
+            length = int(self.headers.get('Content-Length', '0'))
+            # URLSession may explicitly frame a bodyless action with Content-Length: 0.
+            payload = json.loads(self.rfile.read(length)) if length > 0 else None
             ACTION_REQUESTS.append(('POST', self.path, payload))
             self.send_response(204); self.end_headers(); return
         if self.path == '/proxy/emby/Empty':
@@ -266,21 +268,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-try:
-    with tempfile.TemporaryDirectory(prefix='vesper-emby-checks-') as temp:
-        binary = str(Path(temp) / 'checks')
-        subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
-                        str(ROOT / 'Vesper/Infrastructure/Theme/VesperLocalization.swift'),
-                        str(ROOT / 'Vesper/Infrastructure/Sources/EmbyAPIClient.swift'),
-                        str(ROOT / 'Vesper/Infrastructure/Sources/Models/MediaModels.swift'),
-                        str(ROOT / 'Vesper/Infrastructure/Sources/SourceIdentity.swift'),
-                        str(ROOT / 'Tests/EmbyAPIClientChecks.swift'), '-o', binary], check=True)
-        subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
-        # Compile the real repository and session. Extract only value contracts
-        # from their iOS files; platform/keychain implementations are not tested here.
-        models = """
+def main():
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory(prefix='vesper-emby-checks-') as temp:
+            binary = str(Path(temp) / 'checks')
+            subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
+                            str(ROOT / 'Vesper/Infrastructure/Theme/VesperLocalization.swift'),
+                            str(ROOT / 'Vesper/Infrastructure/Sources/EmbyAPIClient.swift'),
+                            str(ROOT / 'Vesper/Infrastructure/Sources/Models/MediaModels.swift'),
+                            str(ROOT / 'Vesper/Infrastructure/Sources/SourceIdentity.swift'),
+                            str(ROOT / 'Tests/EmbyAPIClientChecks.swift'), '-o', binary], check=True)
+            subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
+            # Compile the real repository and session. Extract only value contracts
+            # from their iOS files; platform/keychain implementations are not tested here.
+            models = """
 enum AppCacheStore {
     static func scope(for source: MediaSource) -> String {
         MediaSourceCacheIdentity.scope(for: source)
@@ -290,51 +293,55 @@ enum AppCacheStore {
     static var runtimeEntries: [String] = []
 }
 """
-        source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
-        models += source[source.index('public struct EngineTrack'):source.index('public struct EngineDiagnosticMetric')]
-        models += source[source.index('public struct EngineExternalSubtitle'):source.index('/// Value-only state')]
-        source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
-        models += source[source.index('struct TranscodedPlaybackResource'):source.index('/// The UI talks')]
-        models += "\n@MainActor final class EmbyAccountStore { static let shared = EmbyAccountStore(); func client(for source: MediaSource) throws -> EmbyAPIClient { fatalError(\"Test must inject client\") } }\n"
-        models += '\n@MainActor enum PlaybackCore {\n'
-        models += source[source.index('    private static func trackLabel('):source.index('    private func poll(')]
-        models += '}\n'
-        contracts = Path(temp) / 'Models.swift'; contracts.write_text('import Foundation\n' + models)
-        units = [str(ROOT / 'Vesper/Infrastructure/Theme/VesperLocalization.swift'),
-                        str(ROOT / 'Vesper/Infrastructure/Sources/EmbyAPIClient.swift'), str(contracts)]
-        preferences = ROOT / 'Vesper/Infrastructure/Playback/SeriesPlaybackPreferences.swift'
-        (Path(temp) / 'Preferences.swift').write_text('#if canImport(CryptoKit)\n' + preferences.read_text() + '\n#endif\n')
-        units.append(str(Path(temp) / 'Preferences.swift'))
-        for name in [
-            'Sources/Models/MediaModels.swift',
-            'Sources/SourceIdentity.swift',
-            'Services/TraktSourceTasks.swift',
-            'Sources/Contracts/MediaSourceContracts.swift',
-            'Sources/Contracts/SeriesCatalogService.swift',
-            'Sources/Adapters/Emby/EmbyMediaModels.swift',
-            'Sources/Adapters/Emby/EmbySkipMarkers.swift',
-            'Sources/Adapters/Emby/EmbyVersionMatcher.swift',
-            'Sources/EmbyIntegration.swift',
-            'Playback/Models/PlaybackModels.swift',
-            'Playback/EmbyPlaybackSession.swift',
-        ]:
-            unit = Path(temp) / Path(name).name
-            unit.write_text('#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n' +
-                            (ROOT / 'Vesper/Infrastructure' / name).read_text())
-            units.append(str(unit))
-        subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
-                        *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)
-        subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
-    assert len(ACTION_REQUESTS) == 15
-    for kind in ['Movie', 'Series', 'Episode']:
-        item = 'action-' + kind
-        base = '/proxy/emby/Users/user/'
-        assert ('POST', base + 'PlayedItems/' + item, None) in ACTION_REQUESTS
-        assert ('DELETE', base + 'PlayedItems/' + item, None) in ACTION_REQUESTS
-        assert ('POST', base + 'FavoriteItems/' + item, None) in ACTION_REQUESTS
-        assert ('DELETE', base + 'FavoriteItems/' + item, None) in ACTION_REQUESTS
-        assert ACTION_REQUESTS.count(('DELETE', base + 'PlayedItems/' + item, None)) == 2
-        assert not any('/UserData' in path for _, path, _ in ACTION_REQUESTS)
-    assert [method for method, _ in EPISODE_PLAYED_OPERATIONS] == ['POST', 'DELETE', 'DELETE']
-finally:
-    server.shutdown()
+            source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
+            models += source[source.index('public struct EngineTrack'):source.index('public struct EngineDiagnosticMetric')]
+            models += source[source.index('public struct EngineExternalSubtitle'):source.index('/// Value-only state')]
+            source = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackCore.swift').read_text()
+            models += source[source.index('struct TranscodedPlaybackResource'):source.index('/// The UI talks')]
+            models += "\n@MainActor final class EmbyAccountStore { static let shared = EmbyAccountStore(); func client(for source: MediaSource) throws -> EmbyAPIClient { fatalError(\"Test must inject client\") } }\n"
+            models += '\n@MainActor enum PlaybackCore {\n'
+            models += source[source.index('    private static func trackLabel('):source.index('    private func poll(')]
+            models += '}\n'
+            contracts = Path(temp) / 'Models.swift'; contracts.write_text('import Foundation\n' + models)
+            units = [str(ROOT / 'Vesper/Infrastructure/Theme/VesperLocalization.swift'),
+                            str(ROOT / 'Vesper/Infrastructure/Sources/EmbyAPIClient.swift'), str(contracts)]
+            preferences = ROOT / 'Vesper/Infrastructure/Playback/SeriesPlaybackPreferences.swift'
+            (Path(temp) / 'Preferences.swift').write_text('#if canImport(CryptoKit)\n' + preferences.read_text() + '\n#endif\n')
+            units.append(str(Path(temp) / 'Preferences.swift'))
+            for name in [
+                'Sources/Models/MediaModels.swift',
+                'Sources/SourceIdentity.swift',
+                'Services/TraktSourceTasks.swift',
+                'Sources/Contracts/MediaSourceContracts.swift',
+                'Sources/Contracts/SeriesCatalogService.swift',
+                'Sources/Adapters/Emby/EmbyMediaModels.swift',
+                'Sources/Adapters/Emby/EmbySkipMarkers.swift',
+                'Sources/Adapters/Emby/EmbyVersionMatcher.swift',
+                'Sources/EmbyIntegration.swift',
+                'Playback/Models/PlaybackModels.swift',
+                'Playback/EmbyPlaybackSession.swift',
+            ]:
+                unit = Path(temp) / Path(name).name
+                unit.write_text('#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n' +
+                                (ROOT / 'Vesper/Infrastructure' / name).read_text())
+                units.append(str(unit))
+            subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-strict-concurrency=complete',
+                            *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)
+            subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
+        assert len(ACTION_REQUESTS) == 15
+        for kind in ['Movie', 'Series', 'Episode']:
+            item = 'action-' + kind
+            base = '/proxy/emby/Users/user/'
+            assert ('POST', base + 'PlayedItems/' + item, None) in ACTION_REQUESTS
+            assert ('DELETE', base + 'PlayedItems/' + item, None) in ACTION_REQUESTS
+            assert ('POST', base + 'FavoriteItems/' + item, None) in ACTION_REQUESTS
+            assert ('DELETE', base + 'FavoriteItems/' + item, None) in ACTION_REQUESTS
+            assert ACTION_REQUESTS.count(('DELETE', base + 'PlayedItems/' + item, None)) == 2
+            assert not any('/UserData' in path for _, path, _ in ACTION_REQUESTS)
+        assert [method for method, _ in EPISODE_PLAYED_OPERATIONS] == ['POST', 'DELETE', 'DELETE']
+    finally:
+        server.shutdown()
+
+
+if __name__ == '__main__':
+    main()

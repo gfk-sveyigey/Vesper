@@ -28,6 +28,8 @@ python3 -m unittest discover -s BuildSupport/tests -p 'test_subtitle*.py' -v
 python3 BuildSupport/tests/run_emby_checks.py
 ```
 
+该入口依次编译并执行真实 Emby API client 与 repository/session 两阶段检查；第二阶段保留 Movie、Series、Episode 的已看/收藏请求及精确空载荷断言。HTTP 夹具回归 `python3 -m unittest discover -s BuildSupport/tests -p test_emby_http_fixture.py -v` 无需 Swift，实际通过回环 HTTP 检查空 POST 缺省或显式 `Content-Length: 0`，以及非空 JSON 载荷。Trakt 策略检查的模拟响应包含显式响应头，覆盖 `Retry-After` 的有效值、缺省、零和非法值，核对外层 scrobble 队列接收限流错误且内部不重放。
+
 在有 Swift 工具链的 Mac 上验证本地文件系统。使用临时目录，包含越界、符号链接、重名冲突和递归删除用例：
 
 ```sh

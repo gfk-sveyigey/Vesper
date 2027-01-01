@@ -35,12 +35,13 @@ import FoundationNetworking
 #endif
 @MainActor final class FakeNetwork {
     var statuses: [Int] = []
+    var responseHeaders: [String: String] = [:]
     var requests: [URLRequest] = []
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         requests.append(request)
         let status = statuses.removeFirst()
         return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: status,
-                 httpVersion: nil, headerFields: nil)!)
+                 httpVersion: nil, headerFields: responseHeaders)!)
     }
 }
 @MainActor final class Harness {
