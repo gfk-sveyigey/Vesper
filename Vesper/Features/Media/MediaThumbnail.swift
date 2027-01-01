@@ -337,8 +337,8 @@ final class MediaThumbnailLoader {
                 return data
             }
             pendingEmbyImages[requestKey] = task
-            let data = await task.value
-            return source.isAccessCurrent ? data : nil
+            let loadedData = await task.value
+            return source.isAccessCurrent ? loadedData : nil
         case .photos:
             let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             guard status == .authorized || status == .limited,
