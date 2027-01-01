@@ -447,7 +447,7 @@ class PlayerPresentationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
     def test_aspect_mode_geometry(self):
         contracts = (ROOT / 'Vesper/Infrastructure/Playback/PlaybackDriverModels.swift').read_text()
-        code = 'import Foundation\n' + contracts[contracts.index('enum VideoAspectMode:'):contracts.index('struct VesperSubtitleStyle:')]
+        code = 'import Foundation\n#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n' + contracts[contracts.index('enum VideoAspectMode:'):contracts.index('struct VesperSubtitleStyle:')]
         code += """
 let original = CGSize(width: 1920, height: 1080)
 for viewport in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 0, y: 0, width: 844, height: 390)] {
@@ -600,7 +600,7 @@ for viewport in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 0, y: 0,
     @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
     def test_gesture_profiles_and_region_resolution(self):
         source = (ROOT / 'Vesper/Features/Player/PlayerInteraction.swift').read_text()
-        code = 'import Foundation\ntypealias LocalizedStringKey = String\n'
+        code = 'import Foundation\n#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\ntypealias LocalizedStringKey = String\n'
         code += source[source.index('enum PlayerGestureRegion:'):source.index('/// Only the unobstructed')]
         code += '''
 let prefs = UserDefaults.standard

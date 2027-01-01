@@ -390,6 +390,9 @@ final class TraktAccountStore: NSObject, ObservableObject, ASWebAuthenticationPr
     }
 }
 
+// The source sender uses this narrow transport boundary without owning OAuth.
+extension TraktAccountStore: TraktSourceAccount {}
+
 // Foundation-only values keep media matching and lifecycle policy testable without a player.
 struct TraktAccountSettings: Decodable, Sendable {
     let user: TraktAccountUser
@@ -719,6 +722,3 @@ enum TraktResumeProgress {
         return EmbyProgressPriority.validPosition(duration * percent / 100, duration: duration)
     }
 }
-
-// The source sender uses this narrow transport boundary without owning OAuth.
-extension TraktAccountStore: TraktSourceAccount {}

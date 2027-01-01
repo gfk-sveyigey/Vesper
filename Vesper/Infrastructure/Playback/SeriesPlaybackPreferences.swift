@@ -8,13 +8,14 @@ struct SeriesPlaybackPreferences {
     private let context: EmbyOperationContext
 
     init?(source: MediaSource?, seriesID: String?) {
-        guard let source, source.kind == .emby, source.hasPersonalIdentity, let context = source.operationContext, context.isCurrent, let seriesID, !seriesID.isEmpty else { return nil }
+        guard let source, source.kind == .emby, source.isAccessCurrent, source.hasPersonalIdentity,
+              let context = source.operationContext, let seriesID, !seriesID.isEmpty else { return nil }
         self.context = context
         key = "player.series.v2." + Self.digest(MediaSourceCacheIdentity.scope(for: source) + "|" + seriesID)
     }
 
     init?(source: MediaSource?, episode: MediaItem?) {
-        guard let episode, episode.embyItemType == "Episode", episode.id.sourceID == source?.id else { return nil }
+        guard let source, let episode, episode.embyItemType == "Episode", source.matches(episode.id) else { return nil }
         self.init(source: source, seriesID: episode.embySeriesID)
     }
 

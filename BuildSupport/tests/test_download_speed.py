@@ -36,13 +36,15 @@ func sample(_ bytes: Int64, _ id: String = "a") -> EngineDownloadSample {
     .init(counterID: id, bytes: bytes)
 }
 func expect(_ actual: Double?, _ expected: Double) {
-    precondition(actual != nil && abs(actual! - expected) < 0.001)
+    precondition(actual != nil && abs(actual! - expected) < 0.001,
+                 "speed actual=\(String(describing: actual)) expected=\(expected)")
 }
 precondition(sampler.update(sample(100), at: 0) == nil)
 expect(sampler.update(sample(1_000_100), at: 1), 1_000_000)
 expect(sampler.update(sample(1_000_100), at: 2), 500_000)
 expect(sampler.update(sample(1_000_100), at: 3), 0)
-expect(sampler.update(sample(2_000_100), at: 4), 1_000_000 / 3)
+// A two-second wall-clock window now starts at t=2, including one idle second.
+expect(sampler.update(sample(2_000_100), at: 4), 500_000)
 // The same byte count from a different counter is a new baseline.
 precondition(sampler.update(sample(1_000_100, "b"), at: 5) == nil)
 expect(sampler.update(sample(2_000_100, "b"), at: 7), 500_000)
@@ -52,8 +54,9 @@ expect(sampler.update(sample(1_000_000, "b"), at: 9), 1_000_000)
 precondition(sampler.update(nil, at: 10) == nil)
 precondition(sampler.update(sample(8_000_000), at: 11) == nil)
 precondition(sampler.update(sample(20_000_000), at: 20) == nil)
-precondition(sampler.update(sample(21_000_000), at: 21) == nil)
-precondition(sampler.update(sample(22_000_000), at: 22) == nil)
+// The long gap resets the baseline at t=20; subsequent one-second deltas are valid.
+expect(sampler.update(sample(21_000_000), at: 21), 1_000_000)
+expect(sampler.update(sample(22_000_000), at: 22), 1_000_000)
 expect(sampler.update(sample(23_000_000), at: 23), 1_000_000)
 precondition(sampler.update(sample(22_000_000), at: 23) == nil)
 precondition(sampler.update(sample(-1), at: 24) == nil)

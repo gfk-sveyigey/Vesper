@@ -55,7 +55,7 @@ struct EmbyAPIClientChecks {
         defaults.set(false, forKey: EmbyUserAgentPolicy.enabledKey)
         var defaultConfiguration = configuration
         defaultConfiguration.customHeaders.removeValue(forKey: "User-Agent")
-        let defaultClient = try EmbyAPIClient(configuration: defaultConfiguration, token: nil, deviceID: "stable-device")
+        let defaultClient = try EmbyAPIClient(configuration: defaultConfiguration, token: nil, deviceID: "stable-device", operationContext: context)
         precondition(defaultClient.userAgent == EmbyUserAgentPolicy.defaultValue)
         let defaultRequest = try await defaultClient.get("Echo")
         precondition(defaultRequest["ua"] as? String == EmbyUserAgentPolicy.defaultValue)

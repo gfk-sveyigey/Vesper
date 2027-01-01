@@ -21,7 +21,7 @@ def identity_units():
     ]]
 
 
-def production_checks_source():
+def production_checks_source(include_checks=True):
     source = (ROOT / "Vesper/Infrastructure/Services/TraktAccountStore.swift").read_text()
     values = source[source.index("struct TraktAccountSettings:"):source.index("/// Loading, seeking and decoder replacement")]
     values += source[source.index("enum EmbyProgressSource:"):source.index("extension TraktAccountStore {")]
@@ -88,7 +88,7 @@ enum TraktConfiguration {
     static let clientID = "test-client"
     static let redirectURI = "test://callback"
 }
-""" + values + (ROOT / "Tests/TraktChecks.swift").read_text()
+""" + values + ((ROOT / "Tests/TraktChecks.swift").read_text() if include_checks else "")
 
 
 class TraktChecks(unittest.TestCase):
@@ -112,7 +112,7 @@ class TraktChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="vesper-trakt-retry-") as directory:
             unit = Path(directory) / "Checks.swift"
             binary = Path(directory) / "checks"
-            unit.write_text(production_checks_source() + """
+            unit.write_text(production_checks_source(include_checks=False) + """
 @main struct RetryPolicyChecks {
     @MainActor static func main() async throws {
         let read = Harness()

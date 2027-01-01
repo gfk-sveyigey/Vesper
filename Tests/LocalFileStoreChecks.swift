@@ -3,7 +3,7 @@ import Foundation
 /// Run on macOS with LocalFileStore.swift; uses only disposable test directories.
 @main
 struct LocalFileStoreChecks {
-    static func main() async throws {
+    @MainActor static func main() async throws {
         let manager = FileManager.default
         let sandbox = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let root = sandbox.appendingPathComponent("Library")
@@ -60,7 +60,7 @@ struct LocalFileStoreChecks {
         print("Local file operations and source containment checks passed.")
     }
 
-    static func expectFailure(_ operation: () async throws -> Void) async throws {
+    @MainActor static func expectFailure(_ operation: @MainActor () async throws -> Void) async throws {
         do { try await operation() }
         catch { return }
         preconditionFailure("An invalid filesystem operation succeeded")

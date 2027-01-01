@@ -218,13 +218,15 @@ private enum CheckFailure: Error { case assertion(String), injected }
         let first = queue.enqueue(itemID: item(a).id, source: a) { sends += 1; await gate.hold() }
         await gate.waitForEntry()
         let late = queue.enqueue(itemID: item(a).id, source: a) { sends += 1 }
-        _ = try f.activate("S1", "U2"); let a2 = try f.activate()
+        let b = try f.activate("S1", "U2")
+        try await queue.enqueue(itemID: item(b).id, source: b) { sends += 1 }.value
+        let a2 = try f.activate()
         first.cancel(); gate.open()
         if case .success = await first.result { throw CheckFailure.assertion("Late mutation completion accepted") }
         if case .success = await late.result { throw CheckFailure.assertion("Queued stale mutation sent") }
-        try check(sends == 1, "Queued work never sends after retirement")
+        try check(sends == 2, "Queued work never sends after retirement; B has an independent queue")
         try await queue.enqueue(itemID: item(a2).id, source: a2) { sends += 1 }.value
-        try check(sends == 2, "New activation can mutate")
+        try check(sends == 3, "New activation can mutate")
     }
 
     @MainActor static func lateRecords() async throws {
@@ -338,7 +340,7 @@ private enum CheckFailure: Error { case assertion(String), injected }
         try check(restored.isAccessCurrent && restored.embyBinding == b.embyBinding, "Later read recovers whole committed candidate by pointer")
     }
 
-    @MainActor static func legacyFixture() throws -> (MemoryValues, MediaSource, MediaSource, MediaSource) {
+    @MainActor private static func legacyFixture() throws -> (MemoryValues, MediaSource, MediaSource, MediaSource) {
         let values = MemoryValues(), f = Fixture()
         let local = MediaSource(id: UUID(), name: "Device", kind: .local), photos = MediaSource(id: UUID(), name: "Photos", kind: .photos)
         var emby = try f.candidate().0; emby.embyBinding = nil

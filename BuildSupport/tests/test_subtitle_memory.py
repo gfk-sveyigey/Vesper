@@ -28,15 +28,14 @@ class SubtitleMemoryTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('swiftc'), 'Swift compiler required')
     def test_cache_lifetime_and_replacement(self):
         # Run the real cache methods in an isolated directory without the app dependencies.
-        model = CACHE[CACHE.index('struct SubtitleAttachment'):CACHE.index('actor AppCacheStore')]
+        model = CACHE[CACHE.index('enum AppCacheCategory'):CACHE.index('actor AppCacheStore')]
         methods = CACHE[CACHE.index('    private struct SavedSubtitle'):CACHE.index('    func sizes()')]
         helpers = CACHE[CACHE.index('    private func files('):CACHE.index('    private func migrateIfNeeded')]
         source = 'import Foundation\n' + model + '''
 struct Fixture {
     let directory: URL
-    enum Category { case subtitles }
-    func folder(_ category: Category) -> URL { directory }
-    func file(_ key: String, category: Category) -> URL { directory.appendingPathComponent(key) }
+    func folder(_ category: AppCacheCategory) -> URL { directory }
+    func file(_ key: String, category: AppCacheCategory) -> URL { directory.appendingPathComponent(key) }
 ''' + methods + helpers + '''
 }
 let cache = Fixture(directory: URL(fileURLWithPath: CommandLine.arguments[1]))

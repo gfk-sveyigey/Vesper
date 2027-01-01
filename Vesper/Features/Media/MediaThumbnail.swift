@@ -221,7 +221,8 @@ final class MediaThumbnailLoader {
         service: any MediaSourceArtworkService = MediaSourceServices.artwork,
         onArtworkReady: (@MainActor (MediaID, EmbyFeaturedArtwork) -> Void)? = nil
     ) async -> [MediaID: EmbyFeaturedArtwork] {
-        await withTaskGroup(of: CarouselArtworkPartResult.self) { group in
+        guard source.isAccessCurrent else { return [:] }
+        return await withTaskGroup(of: CarouselArtworkPartResult.self) { group in
             for item in items {
                 group.addTask {
                     CarouselArtworkPartResult(
@@ -247,7 +248,7 @@ final class MediaThumbnailLoader {
             var result: [MediaID: EmbyFeaturedArtwork] = [:]
             var logos: [MediaID: UIImage] = [:]
             for await update in group {
-                guard !Task.isCancelled else { break }
+                guard source.isAccessCurrent, !Task.isCancelled else { group.cancelAll(); break }
                 switch update.part {
                 case .poster:
                     guard let poster = update.image else { continue }
@@ -263,7 +264,7 @@ final class MediaThumbnailLoader {
                     onArtworkReady?(update.id, artwork)
                 }
             }
-            return result
+            return source.isAccessCurrent ? result : [:]
         }
     }
 
@@ -274,7 +275,8 @@ final class MediaThumbnailLoader {
                                                cacheKey: "\(scope)|\(item.id.localID)|logo")
         async let poster = Self.prepareForDisplay(textlessPoster(for: item, source: source, service: service),
                                                  cacheKey: "\(scope)|\(item.id.localID)|poster")
-        return await EmbyFeaturedArtwork(poster: poster, logo: logo)
+        let result = await EmbyFeaturedArtwork(poster: poster, logo: logo)
+        return source.isAccessCurrent ? result : .init()
     }
 
     private func featuredLogo(for item: MediaItem, source: MediaSource, service: any MediaSourceArtworkService) async -> Data? {
