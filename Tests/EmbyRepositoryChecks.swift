@@ -124,6 +124,24 @@ struct EmbyRepositoryChecks {
                                                        sortBy: "DateCreated", sortOrder: "Descending", scope: directorScope)
         precondition(directorWorks.map(\.id.localID) == ["series"])
         precondition(Set(metadata.links.map(\.name)) == ["IMDb", "豆瓣"])
+        var guestConfiguration = configuration
+        guestConfiguration.userID = nil
+        guestConfiguration.username = ""
+        let guestID = UUID()
+        let guestBinding = EmbySourceBinding(identity: nil)
+        let guestContext = try EmbyIdentityAuthority().activate(sourceID: guestID, binding: guestBinding)
+        let guestSource = MediaSource(id: guestID, name: "Guest", kind: .emby, emby: guestConfiguration,
+                                      embyBinding: guestBinding, operationContext: guestContext)
+        let guestClient = try EmbyAPIClient(configuration: guestConfiguration, token: nil,
+                                            deviceID: "guest-device", operationContext: guestContext)
+        let guestRepository = EmbyRepository(clientProvider: { _ in guestClient })
+        let guestSeries = MediaItem(id: guestSource.mediaID(localID: "series"), title: "Series",
+                                    resource: nil, isContainer: true, embyItemType: "Series")
+        let guestMetadata = try await guestRepository.detailMetadata(for: guestSeries, source: guestSource)
+        let guestFields = Dictionary(uniqueKeysWithValues: guestMetadata.seriesInformation.flatMap(\.fields).map { ($0.id, $0.value) })
+        precondition(guestFields["AirDays"] == "周一" && guestFields["Studios"] == "Example Network")
+        precondition(guestFields["SeasonCount"] == "2" && guestMetadata.item.id == guestSeries.id)
+        precondition(!guestSource.permitsPersonalRecord(guestMetadata.item.id))
         let seriesEpisodes = try await repository.seriesEpisodes(for: series, source: source)
         precondition(seriesEpisodes.map(\.season) == [1, 2] && seriesEpisodes.map(\.played) == [false, true])
         precondition(seriesEpisodes.allSatisfy { $0.item.embySeriesID == series.id.localID })

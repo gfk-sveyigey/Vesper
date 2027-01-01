@@ -33,11 +33,16 @@ SERIES = {'Id': 'series', 'Name': 'Series', 'Type': 'Series', 'IsFolder': True,
           'Studios': [{'Name': 'Example Network'}], 'Tags': ['investigation'],
           'ProductionLocations': ['Japan'], 'SeasonCount': 2, 'CommunityRating': 8.4,
           'ImageTags': {'Primary': 'cover', 'Logo': 'logo'}}
+SERIES_DETAIL = dict(SERIES, Overview='Series synopsis',
+                     People=[{'Id': 'actor', 'Name': 'Actor', 'Role': 'Detective', 'PrimaryImageTag': 'actor-tag'},
+                             {'Name': 'Director & Writer', 'Type': 'Director'}],
+                     ProviderIds={'IMDb': 'tt12345', 'Douban': '54321'})
 EPISODE = {'Id': 'episode', 'Name': 'Episode', 'Type': 'Episode', 'SeriesId': 'series'}
 
 EPISODE_USER_DATA = {'PlaybackPositionTicks': 300000000, 'Played': False, 'IsFavorite': True}
 EPISODE_PLAYED_OPERATIONS = []
 ACTION_REQUESTS = []
+DETAIL_REQUESTS = []
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -187,13 +192,18 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'Items': [ITEM, {'Id': 'book', 'Name': 'Book', 'Type': 'Book'}]}); return
         if path.path == '/proxy/emby/Users/user/Items/movie':
             self.respond(ITEM); return
+        if path.path == '/proxy/emby/Items':
+            query = parse_qs(path.query)
+            assert query['Ids'] == ['series'] and query['Limit'] == ['1']
+            fields = set(query['Fields'][0].split(','))
+            assert {'AirDays', 'Studios', 'SeasonCount'} <= fields
+            DETAIL_REQUESTS.append((path.path, query))
+            self.respond({'Items': [SERIES_DETAIL]}); return
         if path.path == '/proxy/emby/Users/user/Items/series':
-            fields = parse_qs(path.query).get('Fields', [''])[0]
-            assert 'AirDays' in fields and 'Studios' in fields and 'SeasonCount' in fields
-            self.respond(dict(SERIES, Overview='Series synopsis',
-                              People=[{'Id': 'actor', 'Name': 'Actor', 'Role': 'Detective', 'PrimaryImageTag': 'actor-tag'},
-                                      {'Name': 'Director & Writer', 'Type': 'Director'}],
-                              ProviderIds={'IMDb': 'tt12345', 'Douban': '54321'})); return
+            # The user-item endpoint returns one BaseItemDto without a Fields selector.
+            assert not path.query
+            DETAIL_REQUESTS.append((path.path, {}))
+            self.respond(SERIES_DETAIL); return
         if path.path == '/proxy/emby/Shows/series/Episodes':
             query = parse_qs(path.query)
             assert query['UserId'] == ['user'] and query['EnableUserData'] == ['true']
@@ -339,6 +349,9 @@ enum AppCacheStore {
             assert ACTION_REQUESTS.count(('DELETE', base + 'PlayedItems/' + item, None)) == 2
             assert not any('/UserData' in path for _, path, _ in ACTION_REQUESTS)
         assert [method for method, _ in EPISODE_PLAYED_OPERATIONS] == ['POST', 'DELETE', 'DELETE']
+        assert [path for path, _ in DETAIL_REQUESTS] == [
+            '/proxy/emby/Users/user/Items/series', '/proxy/emby/Items'
+        ]
     finally:
         server.shutdown()
 

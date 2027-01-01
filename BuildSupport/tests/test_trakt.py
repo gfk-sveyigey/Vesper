@@ -55,23 +55,32 @@ import FoundationNetworking
     var refreshing: Task<Token, Error>?
     var refreshID = UUID()
     var calls = 0
+    var refreshRequests: [[String: String]] = []
+    var savedRefreshTokens: [String] = []
     var saved = false
     var disconnected = false
     var storageFails = false
     var responseStatus: Int?
     var networkFails = false
     func requestToken(_ fields: [String: String]) async throws -> Token {
+        refreshRequests.append(fields)
         precondition(fields["grant_type"] == "refresh_token")
-        precondition(fields["refresh_token"] == "refresh")
+        let expected = calls == 0 ? "refresh" : (calls == 1 ? "rotated" : "rotated-\(calls)")
+        precondition(fields["refresh_token"] == expected, "Refresh must use the latest rotated credential")
         calls += 1
+        let generation = calls
         try await Task.sleep(for: .milliseconds(10))
         if let responseStatus { throw HTTPFailure(status: responseStatus) }
         if networkFails { throw URLError(.notConnectedToInternet) }
-        return Token(access_token: "new", refresh_token: "rotated", created_at: Date().timeIntervalSince1970, expires_in: 600)
+        let suffix = generation == 1 ? "" : "-\(generation)"
+        return Token(access_token: "new\(suffix)", refresh_token: "rotated\(suffix)",
+                     created_at: Date().timeIntervalSince1970, expires_in: 600)
     }
     func save(_ token: Token) throws {
         if storageFails { throw Failure.storage }
-        precondition(token.refresh_token == "rotated")
+        let suffix = calls == 1 ? "" : "-\(calls)"
+        precondition(token.access_token == "new\(suffix)" && token.refresh_token == "rotated\(suffix)")
+        savedRefreshTokens.append(token.refresh_token)
         saved = true
     }
     func disconnect() {

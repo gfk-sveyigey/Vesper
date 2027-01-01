@@ -156,8 +156,14 @@ struct TraktChecks {
         do {
             _ = try await rejected.api("scrobble/start", method: "POST", body: body, revision: rejected.accountRevision)
             preconditionFailure()
-        } catch {}
+        } catch let error as Harness.HTTPFailure { precondition(error.status == 401) }
         precondition(rejected.disconnected && rejected.network.requests.count == 2)
+        precondition(rejected.calls == 2) // An expired token refreshes before the first rejected API request.
+        precondition(rejected.refreshRequests.map { $0["refresh_token"] } == ["refresh", "rotated"])
+        precondition(rejected.savedRefreshTokens == ["rotated", "rotated-2"])
+        precondition(rejected.network.requests.map { $0.value(forHTTPHeaderField: "Authorization") }
+                     == ["Bearer new", "Bearer new-2"])
+        precondition(rejected.token == nil)
 
         let logout = Harness()
         let oldRevision = logout.accountRevision
