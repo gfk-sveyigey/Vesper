@@ -58,13 +58,15 @@ updateEmbyRoutes 和 refreshEmbyRoutes 与账号保存使用相同的 uncertain 
 
 sources.commitIntent.v1/<sourceUUID> 仅保留 version、来源、随机 operationID/predecessor、目标 snapshot commitID、prepared/target/abortOld 及无秘密的 binding、grant ID、规范 endpoint 引用，不存密码、token、代理头或 query，也不对整个 snapshot 派生授权摘要。冷建在 accounts.restore、reload、连接检查前同时核对意图及撤销标记；prepared、坏值、读失败或授权引用不匹配均阻止本来源自动恢复。终态按来源授权引用匹配，不把共享 snapshot.commitID 当所有来源的长期版本；后来其他来源的正常保存不会作废本源。意图始终以新终态替换，不删除 key；旧页 finally 只能使自己的 lease 失效。通用选择/图标/排序保存也先保护其仍 active 的 Emby 来源，已隔离来源的屏障保持原样。
 
-这是新增写入的正常中断窗口防护，没有重新决定旧 schema 迁移：缺意图仍沿既有撤销标记/精确槽政策，旧 nil binding 与从未标记或证据丢失的区分问题仍待单列决议；非 nil revocation binding 丢 marker 则拒绝。没有正常删除安全 key 的路径证据，也不承诺抵抗全部介质回滚。终态写后若读失败，当前进程仍退役并尝试撤销；后来冷建只有实际可读的终态及精确授权引用/槽全部匹配才能作出零网络确认，不能把任意完整 snapshot 当恢复依据。真实断电、任意指令间终止及 Apple 设备耐久性尚未实测。
+冷恢复采用保守准入：缺意图、旧 nil revocation binding、缺 grant、应有 marker 缺失/损坏/不匹配，或无法可靠裁决代次时，保留来源、原字节、保护标记、个人记录及精确槽，停用网络并要求明确重新登录；nil 相等或槽存在不能证明从未隔离。正常来源需有匹配的终态、有效 binding/grant、非 nil 且匹配的 marker 和精确槽。明确登录完成本次 PublicInfo/密码验证后才确认现有 marker，或在缺失/损坏时写新 marker 并精确读回；读取失败不会当成缺失。普通保存和 token 切线不能补权。没有正常删除安全 key 的路径证据，也不承诺抵抗全部介质回滚。真实断电、任意指令间终止及 Apple 设备耐久性尚未实测。
+
+prepared 的 accepted 仅记录该事务开始前已可可靠恢复的 old 引用；phase 仍阻止所有 prepared 冷恢复。新恢复若始于 prepared、坏值、缺记录或 marker 不匹配，则不继承 old 资格。snapshot 写失败且读回本次 exact old 时，abortOld 只能沿用这项资格，不能为已隔离来源新造授权；普通 active metadata 的确认 old 仍可保留原授权。旧版 prepared 中 accepted 缺失按无资格处理，未另建 schema。resolve 只接受当前完整匹配的本代 prepared，旧操作或 terminal 不能覆盖新代。终态写后确认读失败，当前进程仍退役并尝试撤销；后来冷建只有实际可靠可读的新 target 终态、授权引用/marker/精确槽全部匹配才能恢复该新授权，不能以完整 old snapshot 或无资格 abortOld 恢复旧权限。
 
 移除 Emby 来源先退役当前 context 和待验证 attempt，再独立写入 sources.revocation.v1/<sourceUUID>，读回 version/sourceID/随机 revocationID 后才提交删除 snapshot。该标记永久保留，冷恢复要求 binding.revocationID 与标记相等；旧 grant 因不匹配不能自动恢复。snapshot 写前失败时来源、隐私标记、原始配置字节、个人记录和不可变精确槽均保留，来源停用并提示重试；明确重新登录可用新凭据槽绑定当前撤销标记，保持原 namespace。标记缺损或读取失败只阻止本来源恢复，不影响其他来源。正常移除也保留 Emby 个人记录与精确槽。
 
 若连首条撤销标记都不能确认写入，移除返回失败、来源保留并在当前进程停用；提示用户退出前重试。此时重启可能恢复旧授权，不能承诺跨重启撤销。上述协议只沿用存储适配器读回保证，不承诺 fsync、抗外部篡改或任意存储丢失下的持久性，也不等于撤回已经发送的 I/O。
 
-旧 v2 来源缺 routeAuthorization 时保留身份、精确槽、来源和记录，网络 client 提示用户在「切换线路」中确认一个地址；不会批量认领候选。SourceSnapshotStorage 第一次重写旧来源前把完整原 Data、原 key 和 SHA256 放到不可变 sources.routePolicy.original.v1，并读回确认；新 snapshot 用 routeMigrationDigest 引用。备份失败不提交；提交不明停用网络，原字节及孤儿槽保留用于恢复。它延续既有 UserDefaults 读回限制，不承诺 fsync 或跨 Keychain 事务。
+旧 v2 来源缺 routeAuthorization 或其他可靠安全记录时保留身份、精确槽、来源和记录，在「编辑来源」重新明确登录一个地址；不能用旧 token 切线补权，不会批量认领候选。SourceSnapshotStorage 第一次重写旧来源前把完整原 Data、原 key 和 SHA256 放到不可变 sources.routePolicy.original.v1，并读回确认；新 snapshot 用 routeMigrationDigest 引用。备份失败不提交；提交不明停用网络，原字节及孤儿槽保留用于恢复。它延续既有 UserDefaults 读回限制，不承诺 fsync 或跨 Keychain 事务。
 
 应用 JSON 和有账号头的图片共用 client.data 的准入和精确范围；缓存 URL 不能授权，返回媒体认证 query 从捕获 token 重建，返回 RequiredHttpHeaders 仅接受 Accept/Range。应用 URLSession 禁共享 cookie/credential store，逐 task redirect 检查原前缀与退役，允许同范围 GET/HEAD，拒 POST 重放、跨范围与返回认证 query。现有外部无账号海报发送和部分下载入口尚需更完整 router 验证。
 

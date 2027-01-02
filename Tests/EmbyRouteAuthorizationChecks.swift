@@ -287,12 +287,15 @@ extension SourceIdentityChecks {
         try check(f.http.requests.count == count && f.vault.records == slot && values.values[SourceSnapshotStorage.key] == raw,
                   "Legacy cold reconstruction preserves slots/raw bytes and cannot request candidates")
         try f.assertNoNewAdmission(boundary, "Legacy cold source cannot enter transport")
+        try check(!legacy.isAccessCurrent, "A legacy grant without reliable terminal evidence cannot restore an activation")
+        do { try await f.library.switchEmbyRoute(a.id, address: a.emby!.serverAddress, consent: .init(address: a.emby!.serverAddress, expectedActivation: legacy.embyBinding?.activationID)); throw CheckFailure.assertion("Legacy token-only recovery accepted") }
+        catch SourceIdentityFailure.unbound { }
         values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.routeOriginalKey { throw CheckFailure.injected } }
-        do { try await f.library.switchEmbyRoute(a.id, address: a.emby!.serverAddress, consent: .init(address: a.emby!.serverAddress, expectedActivation: f.library.sources[0].embyBinding?.activationID)); throw CheckFailure.assertion("Backup failure allowed commit") }
+        do { _ = try await f.save(password: "explicit-legacy-recovery"); throw CheckFailure.assertion("Backup failure allowed commit") }
         catch SourceIdentityFailure.storage { }
-        try check(values.values[SourceSnapshotStorage.key] == raw && legacy.isAccessCurrent, "Backup fault preserves original configuration")
+        try check(values.values[SourceSnapshotStorage.key] == raw && !legacy.isAccessCurrent, "Backup fault preserves the isolated original configuration")
         values.beforeWrite = nil
-        try await f.library.switchEmbyRoute(a.id, address: a.emby!.serverAddress, consent: .init(address: a.emby!.serverAddress, expectedActivation: f.library.sources[0].embyBinding?.activationID))
+        _ = try await f.save(password: "explicit-legacy-recovery")
         let backup = try JSONSerialization.jsonObject(with: values.values[SourceSnapshotStorage.routeOriginalKey]!) as! [String: Any]
         try check(Data(base64Encoded: backup["bytes"] as! String) == raw, "Route migration retains original byte sequence")
         var candidate = f.library.sources[0]; candidate.emby?.serverAddress = "https://s1-candidate.fixture.invalid"
@@ -606,7 +609,12 @@ extension SourceIdentityChecks {
         for unknown in [false, true] {
             let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
             f.traceRequestsOnClose = true
-            let a = try await f.save(), old = values.values[SourceSnapshotStorage.key]
+            let a = try await f.save(), old = values.values[SourceSnapshotStorage.key], oldClient = try f.accounts.client(for: a)
+            if operation == "save" {
+                f.records.saveProgress(for: item(a).id, position: 42, duration: 100, context: a.operationContext)
+                f.records.setLocalPlayed(true, for: item(a).id, context: a.operationContext)
+                f.records.record(entry(a), played: true, persistLocalMarker: false)
+            }
             var cuts: [(String, [String: Data], [String: EmbyCredentialRecord])] = []
             var unreadable = false
             let key = SourceCommitIntentStorage.key(a.id)
@@ -656,6 +664,9 @@ extension SourceIdentityChecks {
                 try check(copy.values[SourceSnapshotStorage.key] == stored[SourceSnapshotStorage.key] && cold.vault.records == slots,
                           "Cold inspection preserves the exact interrupted bytes and all slots")
                 if phase == "prepared-before-snapshot" { try check(stored[SourceSnapshotStorage.key] == old, "Prepared is durable before any snapshot mutation") }
+                if operation == "save" && !terminal {
+                    try await isolatedRecoveryFailureChecks(operation: operation, phase: phase, stored: stored, slots: slots, oldClient: oldClient)
+                }
                 let row: [String: Any] = ["operation": operation, "unknown": unknown, "phase": phase, "active": terminal, "transportCount": cold.transportLog.events.count]
                 var bytes = Data("IDENTITY_COMMIT_CUT ".utf8)
                 bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)

@@ -159,7 +159,9 @@ enum BoundEmbyCredentials {
         restored.operationContext = nil
         guard let binding = source.embyBinding,
               let record = try? vault.read(slot: "v2/\(source.id)/\(binding.credentialRevision)"),
-              record.matches(source) else { authority.invalidate(source.id); return restored }
+              record.matches(source), let config = source.emby, let grant = config.routeAuthorization,
+              grant.matches(config, binding: binding), record.endpoint == grant.endpoint,
+              record.routeAuthorizationID == grant.id else { authority.invalidate(source.id); return restored }
         restored.operationContext = try? authority.activate(sourceID: source.id, binding: binding)
         return restored
     }
@@ -251,11 +253,22 @@ final class SourceRevocationStorage {
     init(storage: any IdentityValueStorage) { self.storage = storage }
     func current(_ id: UUID) throws -> UUID? {
         guard let bytes = try storage.read(Self.key(id)) else { return nil }
+        return try decode(bytes, for: id)
+    }
+    private func decode(_ bytes: Data, for id: UUID) throws -> UUID {
         let marker = try JSONDecoder().decode(Marker.self, from: bytes)
         guard marker.version == 1, marker.sourceID == id else { throw SourceIdentityFailure.corrupt }
         return marker.revocationID
     }
-    func revoke(_ id: UUID) throws {
+    /// Called only after a fresh, explicitly permitted login has authenticated.
+    /// A read failure is not proof of absence; it must not mint a replacement.
+    func confirmForExplicitLogin(_ id: UUID) throws -> UUID {
+        let bytes = try storage.read(Self.key(id))
+        if let bytes, let existing = try? decode(bytes, for: id) { return existing }
+        return try revoke(id)
+    }
+    @discardableResult
+    func revoke(_ id: UUID) throws -> UUID {
         let marker = Marker(version: 1, sourceID: id, revocationID: UUID())
         let bytes = try JSONEncoder().encode(marker)
         do { try storage.write(bytes, key: Self.key(id)) }
@@ -263,11 +276,12 @@ final class SourceRevocationStorage {
             guard (try? current(id)) == marker.revocationID else { throw SourceIdentityFailure.storage }
         }
         guard try current(id) == marker.revocationID else { throw SourceIdentityFailure.storage }
+        return marker.revocationID
     }
 }
 
 /// A snapshot write starts with a durable, source-local admission barrier.
-/// It contains only grant references; legacy marker migration remains a separate policy.
+/// It contains only grant references. Missing evidence requires explicit recovery.
 @MainActor
 final class SourceCommitIntentStorage {
     static func key(_ id: UUID) -> String { "sources.commitIntent.v1/\(id)" }
@@ -289,6 +303,8 @@ final class SourceCommitIntentStorage {
         let predecessor: UUID?
         let snapshotCommitID: UUID
         var phase: Phase = .prepared
+        // While prepared, this is only the old grant's proven rollback eligibility.
+        // A prepared predecessor never supplies that eligibility to a later recovery.
         var accepted: Reference? = nil
     }
     private let storage: any IdentityValueStorage
@@ -301,14 +317,20 @@ final class SourceCommitIntentStorage {
         }
         return value
     }
-    func permits(_ source: MediaSource) throws -> Bool {
-        guard let intent = try decode(storage.read(Self.key(source.id)), sourceID: source.id) else { return true }
+    private func accepts(_ intent: Intent, source: MediaSource) throws -> Bool {
+        guard let binding = source.embyBinding, binding.isValid, binding.revocationID != nil,
+              let config = source.emby, config.routeAuthorization?.matches(config, binding: binding) == true,
+              try SourceRevocationStorage(storage: storage).current(source.id) == binding.revocationID else { return false }
         return intent.phase != .prepared && intent.accepted == Reference(source)
+    }
+    func permits(_ source: MediaSource) throws -> Bool {
+        guard let intent = try decode(storage.read(Self.key(source.id)), sourceID: source.id) else { return false }
+        return try accepts(intent, source: source)
     }
     func isPrepared(_ id: UUID) throws -> Bool {
         try decode(storage.read(Self.key(id)), sourceID: id)?.phase == .prepared
     }
-    func prepare(_ id: UUID, old: MediaSource?, target: UUID, explicitRecovery: Bool) throws -> Intent {
+    func prepare(_ id: UUID, old: MediaSource?, target: UUID, explicitRecovery: Bool, allowOldRestore: Bool = true) throws -> Intent {
         let key = Self.key(id)
         let oldBytes: Data?
         let previous: Intent?
@@ -320,11 +342,13 @@ final class SourceCommitIntentStorage {
                 previous = nil // Only a newly authenticated grant may replace unreadable prior evidence.
             }
         } catch { throw SourceIdentityFailure.uncertain }
-        guard explicitRecovery || previous == nil
-                || (previous?.phase != .prepared && previous?.accepted == old.map(Reference.init)) else {
-            throw SourceIdentityFailure.uncertain
+        var rollback: Reference?
+        if allowOldRestore, let previous, let old, (try? accepts(previous, source: old)) == true {
+            rollback = Reference(old)
         }
-        let intent = Intent(sourceID: id, operationID: UUID(), predecessor: previous?.operationID, snapshotCommitID: target)
+        guard explicitRecovery || rollback != nil else { throw SourceIdentityFailure.uncertain }
+        let intent = Intent(sourceID: id, operationID: UUID(), predecessor: previous?.operationID,
+                            snapshotCommitID: target, accepted: rollback)
         let bytes = try JSONEncoder().encode(intent)
         do { try storage.write(bytes, key: key) } catch { /* Classify the exact readback below. */ }
         let actual: Data?
@@ -335,10 +359,12 @@ final class SourceCommitIntentStorage {
     }
     func resolve(_ intent: Intent, accepted source: MediaSource?, target: Bool) throws {
         let key = Self.key(intent.sourceID)
-        guard try decode(storage.read(key), sourceID: intent.sourceID) == intent else { throw SourceIdentityFailure.uncertain }
+        guard intent.phase == .prepared,
+              try decode(storage.read(key), sourceID: intent.sourceID) == intent else { throw SourceIdentityFailure.uncertain }
+        guard target || intent.accepted == nil || intent.accepted == source.map(Reference.init) else { throw SourceIdentityFailure.uncertain }
         var resolved = intent
         resolved.phase = target ? .target : .abortOld
-        resolved.accepted = source.map(Reference.init)
+        resolved.accepted = target ? source.map(Reference.init) : intent.accepted
         let bytes = try JSONEncoder().encode(resolved)
         do { try storage.write(bytes, key: key) } catch { /* A complete terminal readback is authoritative. */ }
         guard try decode(storage.read(key), sourceID: intent.sourceID) == resolved else { throw SourceIdentityFailure.uncertain }
@@ -391,11 +417,13 @@ final class SourceSnapshotStorage {
         return original.digest
     }
     @discardableResult
-    func commit(_ input: SourceSnapshot, guarding sourceID: UUID? = nil, explicitRecovery: Bool = false) throws -> SourceSnapshot {
-        try commit(input, guarding: sourceID.map { [$0] } ?? [], explicitRecovery: explicitRecovery)
+    func commit(_ input: SourceSnapshot, guarding sourceID: UUID? = nil, explicitRecovery: Bool = false,
+                allowOldRestore: Bool = true) throws -> SourceSnapshot {
+        try commit(input, guarding: sourceID.map { [$0] } ?? [], explicitRecovery: explicitRecovery, allowOldRestore: allowOldRestore)
     }
     @discardableResult
-    func commit(_ input: SourceSnapshot, guarding sourceIDs: [UUID], explicitRecovery: Bool = false) throws -> SourceSnapshot {
+    func commit(_ input: SourceSnapshot, guarding sourceIDs: [UUID], explicitRecovery: Bool = false,
+                allowOldRestore: Bool = true) throws -> SourceSnapshot {
         guard input.schemaVersion == 2, Set(input.sources.map(\.id)).count == input.sources.count else {
             throw SourceIdentityFailure.corrupt
         }
@@ -416,7 +444,7 @@ final class SourceSnapshotStorage {
         do {
             for id in sourceIDs {
                 prepared.append(try intents.prepare(id, old: previous?.sources.first { $0.id == id },
-                    target: snapshot.commitID, explicitRecovery: explicitRecovery))
+                    target: snapshot.commitID, explicitRecovery: explicitRecovery, allowOldRestore: allowOldRestore))
             }
         } catch {
             if case SourceIdentityFailure.storage = error { try resolve(target: false) }
@@ -510,12 +538,14 @@ final class SourceSaveFence {
 enum SourceBindingCommit {
     static func publish(candidate: MediaSource, credential: EmbyCredentialRecord?, current: [MediaSource],
                         selectedID: UUID?, ticket: SourceSaveFence.Ticket, fence: SourceSaveFence,
-                        vault: any EmbyCredentialVault, snapshots: SourceSnapshotStorage) throws -> SourceSnapshot {
+                        vault: any EmbyCredentialVault, snapshots: SourceSnapshotStorage,
+                        explicitRecovery: Bool = false) throws -> SourceSnapshot {
         try Task.checkCancellation()
         guard candidate.id == ticket.sourceID, candidate.kind == .emby,
               candidate.embyBinding?.isValid == true else { throw SourceIdentityFailure.invalidIdentity }
         let original = current.first { $0.id == candidate.id }
         try fence.require(ticket, binding: original?.embyBinding)
+        guard !explicitRecovery || credential != nil else { throw SourceIdentityFailure.unbound }
         if credential == nil {
             guard candidate.embyBinding == original?.embyBinding, original?.isAccessCurrent == true,
                   candidate.emby?.serverAddress == original?.emby?.serverAddress,
@@ -534,7 +564,8 @@ enum SourceBindingCommit {
         if let index = sources.firstIndex(where: { $0.id == candidate.id }) { sources[index] = candidate }
         else { sources.append(candidate) }
         let snapshot = SourceSnapshot(sources: sources, selectedID: selectedID ?? candidate.id)
-        let committed = try snapshots.commit(snapshot, guarding: candidate.id, explicitRecovery: credential != nil)
+        let committed = try snapshots.commit(snapshot, guarding: candidate.id, explicitRecovery: explicitRecovery,
+                                             allowOldRestore: original?.isAccessCurrent == true)
         fence.touch(candidate.id)
         return committed
     }

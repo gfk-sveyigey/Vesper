@@ -275,13 +275,13 @@ enum CheckFailure: Error { case assertion(String), injected }
         let delayed = Task {
             await gate.hold()
             return try SourceBindingCommit.publish(candidate: candidateA, credential: credentialA, current: [a],
-                selectedID: a.id, ticket: ticketA, fence: fence, vault: f.vault, snapshots: snapshots)
+                selectedID: a.id, ticket: ticketA, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true)
         }
         await gate.waitForEntry()
         let (b, bCredential) = try f.candidate("S1", "U2")
         let ticketB = fence.begin(a.id, binding: a.embyBinding)
         _ = try SourceBindingCommit.publish(candidate: b, credential: bCredential, current: [a], selectedID: a.id,
-                ticket: ticketB, fence: fence, vault: f.vault, snapshots: snapshots)
+                ticket: ticketB, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true)
         // The authentication adapter deliberately does not propagate cancellation.
         gate.open()
         if case .success = await delayed.result { throw CheckFailure.assertion("Old authentication replaced newer save") }
@@ -289,7 +289,7 @@ enum CheckFailure: Error { case assertion(String), injected }
         let deleted = fence.begin(a.id, binding: a.embyBinding)
         fence.touch(a.id)
         try fails { _ = try SourceBindingCommit.publish(candidate: candidateA, credential: credentialA, current: [],
-                selectedID: nil, ticket: deleted, fence: fence, vault: f.vault, snapshots: snapshots) }
+                selectedID: nil, ticket: deleted, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true) }
         let edited = fence.begin(a.id, binding: a.embyBinding)
         fence.touch(a.id)
         try fails { try fence.require(edited, binding: a.embyBinding) }
@@ -304,20 +304,20 @@ enum CheckFailure: Error { case assertion(String), injected }
         var ticket = fence.begin(a.id, binding: a.embyBinding)
         f.vault.failAdd = true
         try fails { _ = try SourceBindingCommit.publish(candidate: b, credential: credential, current: [a], selectedID: a.id,
-                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots) }
+                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true) }
         try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == oldBytes && f.vault.records == oldSlots, "Keychain failure preserves old complete state")
         f.vault.failAdd = false
         values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
         ticket = fence.begin(a.id, binding: a.embyBinding)
         try fails { _ = try SourceBindingCommit.publish(candidate: b, credential: credential, current: [a], selectedID: a.id,
-                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots) }
+                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true) }
         try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == oldBytes && f.vault.oldSlot == Data([0, 1, 2, 255]), "Snapshot precommit failure leaves old pointer and old slots")
         try fails { _ = try BoundEmbyCredentials.capture(source: b, authority: f.authority, vault: f.vault) }
         values.beforeWrite = nil
         values.afterWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
         ticket = fence.begin(a.id, binding: a.embyBinding)
         let committed = try SourceBindingCommit.publish(candidate: b, credential: credential, current: [a], selectedID: a.id,
-                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots)
+                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true)
         try check(try snapshots.load()?.commitID == committed.commitID, "Reported postwrite failure resolves to committed candidate")
         let restored = BoundEmbyCredentials.restore(source: committed.sources[0], authority: EmbyIdentityAuthority(), vault: f.vault)
         try check(restored.isAccessCurrent && restored.embyBinding == b.embyBinding, "Cold snapshot selects exact complete new slot")
@@ -343,7 +343,7 @@ enum CheckFailure: Error { case assertion(String), injected }
         }
         do {
             _ = try SourceBindingCommit.publish(candidate: b, credential: credential, current: [a], selectedID: a.id,
-                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots)
+                ticket: ticket, fence: fence, vault: f.vault, snapshots: snapshots, explicitRecovery: true)
             throw CheckFailure.assertion("Ambiguous pointer accepted")
         } catch SourceIdentityFailure.uncertain { }
         try fails { _ = try snapshots.load() }

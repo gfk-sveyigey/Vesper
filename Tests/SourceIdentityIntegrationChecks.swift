@@ -238,6 +238,17 @@ final class IdentityTransportLog: @unchecked Sendable {
         try check(http.receivedEvents.dropFirst(boundary.receivedCount).allSatisfy { boundary.admitted.contains($0.id) },
                   "Every late receive has a transport ID admitted before the boundary: " + label)
     }
+    func traceRecoveryEvidence(_ label: String, values: MemoryValues) throws {
+        let raw = values.values.filter { $0.key == SourceSnapshotStorage.key
+            || $0.key.hasPrefix("sources.commitIntent.v1/") || $0.key.hasPrefix("sources.revocation.v1/") }
+        // This harness contains only synthetic fixture accounts, never a user's Keychain.
+        let slots = try vault.records.mapValues { try JSONEncoder().encode($0).base64EncodedString() }
+        let row: [String: Any] = ["fixtureID": id.uuidString, "label": label,
+                                  "rawValuesBase64": raw.mapValues { $0.base64EncodedString() }, "syntheticSlotsBase64": slots]
+        var bytes = Data("IDENTITY_RECOVERY_STORAGE ".utf8)
+        bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)
+        FileHandle.standardOutput.write(bytes)
+    }
     func play(_ source: MediaSource, played: Bool = false) {
         playback.generation = UUID(); playback.source = source
         var item = SourceIdentityChecks.item(source); item.isPlayed = played
@@ -542,8 +553,363 @@ extension SourceIdentityChecks {
         let authenticated = legacy.library.sources.first { $0.id == emby.id }!
         try check(legacy.records.legacyHistory.count == 1 && legacy.records.storedProgress(for: item(authenticated).id) == nil,
                   "Real legacy reauthentication cannot claim old Emby progress/history")
+        try await conservativeRecoveryChecks()
+        try await coldCredentialEvidenceChecks()
+        try await recoveryStorageFaultChecks()
+        try await sourceIntentResolutionChecks()
         try await sourceCommitInterruptionChecks(operation: "save")
         try await sourceCommitInterruptionChecks(operation: "persist")
+    }
+
+    @MainActor static func conservativeRecoveryChecks() async throws {
+        let protection = AppLock.shared.protectsSources
+        AppLock.shared.protectsSources = false // Keep every source visible while testing its network gate.
+        defer { AppLock.shared.protectsSources = protection }
+        for fault in ["confirmed", "missing-intent", "corrupt-intent", "prepared", "missing-marker", "corrupt-marker",
+                      "mismatched-marker", "legacy-nil-missing-intent", "legacy-nil-terminal", "missing-grant",
+                      "terminal-other-principal", "terminal-self-predecessor", "terminal-no-accepted",
+                      "intent-other-source", "intent-version", "marker-other-source", "intent-unreadable", "marker-unreadable"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.settledSave(), oldClient = try f.accounts.client(for: a), mediaID = item(a).id
+            f.records.saveProgress(for: mediaID, position: 42, duration: 100, context: a.operationContext)
+            f.records.setLocalPlayed(true, for: mediaID, context: a.operationContext)
+            f.records.record(entry(a), played: true, persistLocalMarker: false)
+            let key = SourceCommitIntentStorage.key(a.id), marker = SourceRevocationStorage.key(a.id)
+            var snapshot = try SourceSnapshotStorage(storage: values).load()!
+            var intent = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: values.values[key]!)
+            if fault.hasPrefix("legacy-nil") {
+                let binding = EmbySourceBinding(identity: a.embyBinding!.identity)
+                snapshot.sources[0].embyBinding = binding
+                let old = try f.vault.read(slot: "v2/\(a.id)/\(a.embyBinding!.credentialRevision)")!
+                try f.vault.add(.init(sourceID: a.id, binding: binding, token: old.token, deviceID: old.deviceID,
+                                     customHeaders: old.customHeaders, endpoint: old.endpoint, routeAuthorizationID: old.routeAuthorizationID))
+                intent.accepted = SourceCommitIntentStorage.Reference(snapshot.sources[0])
+                values.values[marker] = nil
+            }
+            if fault == "missing-grant" { snapshot.sources[0].emby?.routeAuthorization = nil }
+            if fault == "prepared" { intent.phase = .prepared; intent.accepted = nil }
+            if fault == "terminal-no-accepted" { intent.accepted = nil }
+            if fault == "terminal-other-principal" {
+                var other = a; other.embyBinding = EmbySourceBinding(identity: try EmbyIdentity(serverID: "S1", userID: "U2"), revocationID: a.embyBinding?.revocationID)
+                intent.accepted = SourceCommitIntentStorage.Reference(other)
+            }
+            if fault == "terminal-self-predecessor" {
+                intent = .init(sourceID: a.id, operationID: intent.operationID, predecessor: intent.operationID,
+                               snapshotCommitID: snapshot.commitID, phase: .target, accepted: SourceCommitIntentStorage.Reference(a))
+            }
+            values.values[key] = try JSONEncoder().encode(intent)
+            if fault == "intent-other-source" || fault == "intent-version" {
+                var object = try JSONSerialization.jsonObject(with: values.values[key]!) as! [String: Any]
+                if fault == "intent-other-source" { object["sourceID"] = UUID().uuidString }
+                else { object["version"] = 999 }
+                values.values[key] = try JSONSerialization.data(withJSONObject: object)
+            }
+            if ["missing-intent", "legacy-nil-missing-intent"].contains(fault) { values.values[key] = nil }
+            if fault == "corrupt-intent" { values.values[key] = Data("corrupt-intent".utf8) }
+            if fault == "missing-marker" { values.values[marker] = nil }
+            if fault == "corrupt-marker" { values.values[marker] = Data("corrupt-marker".utf8) }
+            if fault == "marker-other-source" {
+                var object = try JSONSerialization.jsonObject(with: values.values[marker]!) as! [String: Any]
+                object["sourceID"] = UUID().uuidString
+                values.values[marker] = try JSONSerialization.data(withJSONObject: object)
+            }
+            if fault == "mismatched-marker" { try SourceRevocationStorage(storage: values).revoke(a.id) }
+            if fault.hasPrefix("legacy-nil") || fault == "missing-grant" {
+                values.values[SourceSnapshotStorage.key] = try JSONEncoder().encode(snapshot)
+            }
+            let original = values.values, slots = f.vault.records
+            let copy = MemoryValues(); copy.values = original
+            copy.beforeRead = { read in
+                if fault == "intent-unreadable" && read == key || fault == "marker-unreadable" && read == marker { throw CheckFailure.injected }
+            }
+            let cold = IdentityIntegrationFixture(storage: copy); defer { cold.close() }
+            cold.defaults.set([a.id.uuidString], forKey: "sources.protectedIDs.v1")
+            cold.vault.records = slots; cold.restart()
+            let restored = cold.library.sources[0]
+            try cold.traceRecoveryEvidence("Q6/before/" + fault, values: copy)
+            if fault == "confirmed" {
+                try check(restored.isAccessCurrent, "Complete terminal, nonnil marker, grant and exact slot restore without guessing")
+                _ = try cold.accounts.client(for: restored)
+                continue
+            }
+            f.accounts.authority.invalidate(a.id)
+            try await cold.assertQuarantined(restored, oldClient: oldClient, boundary: 0, label: "recovery-evidence/" + fault)
+            try fails { _ = try SourceCommitIntentStorage(storage: copy).prepare(a.id, old: restored, target: UUID(), explicitRecovery: false) }
+            try check(copy.values == original && cold.vault.records == slots && cold.library.protectedSourceIDs.contains(a.id)
+                && cold.records.storedProgress(for: mediaID) == 42 && cold.records.localPlayed(for: mediaID) == true
+                && cold.records.entry(for: mediaID) != nil, "Isolation preserves raw bytes, protection, exact slots and personal records: " + fault)
+            copy.beforeRead = nil
+            let renewed = try await cold.save(password: "explicit-recovery-evidence")
+            try check(renewed.isAccessCurrent && renewed.recordNamespace == a.recordNamespace
+                && renewed.embyBinding?.revocationID != nil && renewed.embyBinding?.credentialRevision != a.embyBinding?.credentialRevision,
+                      "Only explicit authenticated reliable recovery establishes a new grant: " + fault)
+            cold.restart()
+            try check(cold.library.sources[0].isAccessCurrent && slots.allSatisfy { cold.vault.records[$0.key] == $0.value }
+                && cold.records.storedProgress(for: mediaID) == 42 && cold.library.protectedSourceIDs.contains(a.id),
+                      "Confirmed recovery alone survives a new account/library/cache reconstruction: " + fault)
+            try cold.traceRecoveryEvidence("Q6/after/" + fault, values: copy)
+        }
+    }
+
+    @MainActor static func coldCredentialEvidenceChecks() async throws {
+        for fault in ["missing-slot", "slot-read", "grant-id", "endpoint", "binding", "source"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.settledSave(), client = try f.accounts.client(for: a), originalSlots = f.vault.records
+            let slot = "v2/\(a.id)/\(a.embyBinding!.credentialRevision)", old = originalSlots["v2/\(a.id)/\(a.embyBinding!.credentialRevision)"]!
+            let copy = MemoryValues(); copy.values = values.values
+            let cold = IdentityIntegrationFixture(storage: copy); defer { cold.close() }
+            cold.vault.records = originalSlots
+            if fault == "missing-slot" { cold.vault.records[slot] = nil }
+            else if fault == "slot-read" { cold.vault.failRead = true }
+            else {
+                cold.vault.records[slot] = .init(sourceID: fault == "source" ? UUID() : old.sourceID,
+                    binding: fault == "binding" ? old.binding.renewingActivation() : old.binding, token: old.token,
+                    deviceID: old.deviceID, customHeaders: old.customHeaders,
+                    endpoint: fault == "endpoint" ? (try EmbyEndpoint("https://s1-other.fixture.invalid")) : old.endpoint,
+                    routeAuthorizationID: fault == "grant-id" ? UUID() : old.routeAuthorizationID)
+            }
+            cold.restart(); f.accounts.authority.invalidate(a.id)
+            try await cold.assertQuarantined(cold.library.sources[0], oldClient: client, boundary: 0, label: "exact-slot/" + fault)
+            try check(copy.values == values.values, "Unavailable or conflicting exact credential evidence never rewrites the source")
+            cold.vault.failRead = false
+            copy.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+            do { _ = try await cold.save(password: "explicit-slot-recovery"); throw CheckFailure.assertion("Snapshot-before recovery accepted") }
+            catch SourceIdentityFailure.storage { }
+            copy.beforeWrite = nil
+            // Repairing availability does not let a failed recovery turn an inactive old principal into abortOld authority.
+            for (key, record) in originalSlots { cold.vault.records[key] = record }
+            let boundary = cold.transportLog.events.count
+            cold.restart()
+            try await cold.assertQuarantined(cold.library.sources[0], oldClient: client, boundary: boundary, label: "exact-slot/failed-recovery/" + fault)
+            try cold.traceRecoveryEvidence("Q6/exact-slot/" + fault, values: copy)
+            _ = try await cold.save(password: "reliable-explicit-slot-recovery")
+            cold.restart()
+            try check(cold.library.sources[0].isAccessCurrent && originalSlots.allSatisfy { cold.vault.records[$0.key] == $0.value },
+                      "Only complete new explicit recovery restores the exact credential grant")
+        }
+    }
+
+    @MainActor static func recoveryStorageFaultChecks() async throws {
+        for fault in ["authentication", "marker-read", "marker-before", "marker-after", "marker-third", "vault", "snapshot-before", "terminal-before"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.settledSave(), oldClient = try f.accounts.client(for: a)
+            let key = SourceCommitIntentStorage.key(a.id), marker = SourceRevocationStorage.key(a.id)
+            values.values[key] = nil; values.values[marker] = nil
+            let raw = values.values[SourceSnapshotStorage.key], slots = f.vault.records
+            f.restart()
+            f.http.missingAuthentication = fault == "authentication"
+            f.vault.failAdd = fault == "vault"
+            values.beforeRead = { read in if fault == "marker-read" && read == marker { throw CheckFailure.injected } }
+            values.beforeWrite = { written, bytes in
+                if fault == "marker-before" && written == marker || fault == "snapshot-before" && written == SourceSnapshotStorage.key { throw CheckFailure.injected }
+                if fault == "terminal-before" && written == key,
+                   try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes).phase != .prepared { throw CheckFailure.injected }
+            }
+            values.afterWrite = { written, _ in
+                if written == marker && fault == "marker-after" { throw CheckFailure.injected }
+                if written == marker && fault == "marker-third" { values.values[marker] = Data("unconfirmed-marker".utf8) }
+            }
+            let outcome = await Task { try await f.save("S1", "U2", password: "explicit-new-principal") }.result
+            if fault == "marker-after" {
+                let renewed = try outcome.get()
+                try check(renewed.isAccessCurrent && renewed.emby?.userID == "U2", "Complete marker readback accepts write-then-throw")
+            } else {
+                if case .success = outcome { throw CheckFailure.assertion("Unreliable explicit recovery accepted: " + fault) }
+                try check(!f.library.sources[0].isAccessCurrent && !a.isAccessCurrent, "Failed explicit authentication/storage never revives the old or new principal")
+                if fault != "terminal-before" { try check(values.values[SourceSnapshotStorage.key] == raw, "Precommit recovery failure preserves original source bytes") }
+                if ["authentication", "marker-read", "marker-before", "marker-third", "vault"].contains(fault) {
+                    try check(f.vault.records == slots, "Authentication/marker/vault failure does not publish or add a candidate slot")
+                }
+            }
+            values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil
+            f.vault.failAdd = false; f.http.missingAuthentication = false
+            let boundary = f.transportLog.events.count
+            try f.traceRecoveryEvidence("Q6/recovery-failure/" + fault, values: values)
+            f.restart()
+            if fault != "marker-after" {
+                try await f.assertQuarantined(f.library.sources[0], oldClient: oldClient, boundary: boundary, label: "recovery-failure/" + fault)
+                _ = try await f.save(password: "reliable-explicit-retry")
+                f.restart()
+            }
+            try check(f.library.sources[0].isAccessCurrent && slots.allSatisfy { f.vault.records[$0.key] == $0.value }, "Explicit retry retains every prior exact slot")
+        }
+    }
+
+    @MainActor static func sourceIntentResolutionChecks() async throws {
+        // Exercise partial multi-source operations and terminal faults without a runtime marker masking the cold evidence.
+        for fault in ["prepare-second-before", "prepare-second-third", "target-second-before", "target-second-read",
+                      "target-second-third", "abort-second-before", "abort-second-read", "abort-second-third",
+                      "prepare-second-first-abort-before", "prepare-second-first-abort-read", "prepare-second-first-abort-third"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.settledSave(), config = f.configuration("S2", "U2")
+            try await f.library.saveEmby(nil, configuration: config, password: "explicit-second-source", consent: .init(address: config.primaryRoute))
+            let b = f.library.sources.first { $0.id != a.id }!, key = SourceCommitIntentStorage.key(b.id)
+            let snapshots = SourceSnapshotStorage(storage: values), old = values.values[SourceSnapshotStorage.key], slots = f.vault.records
+            let firstKey = SourceCommitIntentStorage.key(a.id)
+            let partialAbort = fault.hasPrefix("prepare-second-first-abort")
+            var unreadable = false
+            values.beforeWrite = { written, bytes in
+                if written == SourceSnapshotStorage.key && fault.hasPrefix("abort") { throw CheckFailure.injected }
+                if partialAbort && written == firstKey,
+                   try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes).phase == .abortOld,
+                   fault.hasSuffix("before") { throw CheckFailure.injected }
+                if written == key {
+                    let prepared = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes).phase == .prepared
+                    if (fault == "prepare-second-before" || partialAbort) && prepared
+                        || fault.hasSuffix("before") && fault != "prepare-second-before" && !prepared { throw CheckFailure.injected }
+                }
+            }
+            values.afterWrite = { written, bytes in
+                guard written == (partialAbort ? firstKey : key) else { return }
+                let prepared = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes).phase == .prepared
+                if fault == "prepare-second-third" && prepared || fault.hasSuffix("third") && !prepared { values.values[key] = Data("conflicting-intent".utf8) }
+                if fault.hasSuffix("read") && !prepared { unreadable = true; throw CheckFailure.injected }
+            }
+            values.beforeRead = { read in if read == (partialAbort ? firstKey : key) && unreadable { throw CheckFailure.injected } }
+            do { try snapshots.commit(SourceSnapshot(sources: f.library.sources, selectedID: a.id), guarding: [a.id, b.id]); throw CheckFailure.assertion("Partial intent operation accepted: " + fault) }
+            catch SourceIdentityFailure.storage { try check(fault == "prepare-second-before", "Only completely confirmed abort reports storage failure") }
+            catch SourceIdentityFailure.uncertain { try check(fault != "prepare-second-before", "Unresolved partial operation reports uncertainty") }
+            values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil
+            let firstPermitted = fault != "prepare-second-third" && (!partialAbort || fault.hasSuffix("read"))
+            let secondPermitted = fault == "prepare-second-before" || fault.hasSuffix("read") || partialAbort
+            try check(((try? snapshots.permitsColdRestore(a)) == true) == firstPermitted, "First source uses its own confirmed terminal: " + fault)
+            try check(((try? snapshots.permitsColdRestore(b)) == true) == secondPermitted, "Second source requires its own complete terminal: " + fault)
+            if fault.hasPrefix("prepare") || fault.hasPrefix("abort") { try check(values.values[SourceSnapshotStorage.key] == old, "Prepare/abort faults preserve exact old snapshot") }
+            let copy = MemoryValues(); copy.values = values.values
+            try f.traceRecoveryEvidence("Q6/multi-source/" + fault, values: values)
+            let cold = IdentityIntegrationFixture(storage: copy); defer { cold.close() }
+            cold.vault.records = slots; cold.restart()
+            try check(cold.library.sources.first { $0.id == a.id }?.isAccessCurrent == firstPermitted
+                && cold.library.sources.first { $0.id == b.id }?.isAccessCurrent == secondPermitted, "Cold source admission follows individual reliable terminal evidence: " + fault)
+            if !firstPermitted { try fails { _ = try cold.accounts.client(for: cold.library.sources.first { $0.id == a.id }!) } }
+            if !secondPermitted { try fails { _ = try cold.accounts.client(for: cold.library.sources.first { $0.id == b.id }!) } }
+            if !firstPermitted && !secondPermitted {
+                cold.library.reload(); cold.library.testRouteLatencies(); await Task.yield()
+                try check(cold.transportLog.events.isEmpty, "Partially prepared/corrupt cold sources admit zero transport calls")
+            }
+            try check(cold.vault.records == slots && copy.values == values.values, "Inspection retains all partial evidence and exact slots")
+        }
+        let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+        let a = try await f.settledSave(), key = SourceCommitIntentStorage.key(a.id), a1 = values.values[key]!
+        var stalePrepared: SourceCommitIntentStorage.Intent?
+        values.afterWrite = { written, bytes in
+            if written == key {
+                let intent = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes)
+                if intent.phase == .prepared { stalePrepared = intent }
+            }
+        }
+        _ = try await f.save("S1", "U2")
+        values.afterWrite = nil
+        let currentHead = values.values[key], intents = SourceCommitIntentStorage(storage: values)
+        try fails { try intents.resolve(stalePrepared!, accepted: a, target: true) }
+        try fails { try intents.resolve(JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: a1), accepted: a, target: false) }
+        try check(values.values[key] == currentHead, "A late prepared or terminal resolver cannot replace a newer confirmed operation")
+        var cut: [String: Data]?
+        values.afterWrite = { written, _ in
+            if written == SourceSnapshotStorage.key { values.values[key] = a1; cut = values.values }
+        }
+        do { _ = try await f.save(password: "explicit-A3"); throw CheckFailure.assertion("Persisted A1 terminal replaced the prepared A3 operation") }
+        catch SourceIdentityFailure.uncertain { }
+        values.afterWrite = nil
+        try check(values.values[key] == a1 && !f.library.sources[0].isAccessCurrent, "Resolve refuses to overwrite a conflicting operation across A-B-A")
+        try f.traceRecoveryEvidence("Q6/persistent-ABA", values: values)
+        let copy = MemoryValues(); copy.values = cut!
+        let cold = IdentityIntegrationFixture(storage: copy); defer { cold.close() }
+        cold.vault.records = f.vault.records; cold.restart()
+        try check(cold.library.sources[0].recordNamespace == a.recordNamespace && !cold.library.sources[0].isAccessCurrent,
+                  "Same namespace is insufficient when the saved activation, credential revision and grant are from another operation")
+        cold.library.reload(); cold.library.testRouteLatencies(); await Task.yield()
+        try check(cold.transportLog.events.isEmpty, "Persisted conflicting A1/A3 evidence never admits a new request")
+    }
+
+    @MainActor static func isolatedRecoveryFailureChecks(operation: String, phase: String, stored: [String: Data],
+                                                         slots: [String: EmbyCredentialRecord], oldClient: EmbyAPIClient) async throws {
+        let protection = AppLock.shared.protectsSources
+        AppLock.shared.protectsSources = false
+        defer { AppLock.shared.protectsSources = protection }
+        for fault in ["snapshot-before", "snapshot-old-after", "snapshot-third", "abort-before", "abort-read",
+                      "abort-third", "target-before", "target-read", "target-third", "target-after"] {
+            let copy = MemoryValues(); copy.values = stored
+            let f = IdentityIntegrationFixture(storage: copy); defer { f.close() }
+            f.defaults.set([f.library.sources[0].id.uuidString], forKey: "sources.protectedIDs.v1")
+            f.vault.records = slots; f.restart()
+            let isolated = f.library.sources[0], key = SourceCommitIntentStorage.key(isolated.id)
+            let markerKey = SourceRevocationStorage.key(isolated.id), raw = copy.values[SourceSnapshotStorage.key]
+            let marker = try SourceRevocationStorage(storage: copy).current(isolated.id)
+            try check(marker != nil && marker == isolated.embyBinding?.revocationID && !isolated.isAccessCurrent,
+                      "N02 starts with complete nonnil matching marker, exact slots and a real prepared cold cut")
+            var third = try SourceSnapshotStorage(storage: copy).load()!; third.commitID = UUID()
+            let thirdBytes = try JSONEncoder().encode(third)
+            var unreadable = false
+            copy.beforeWrite = { written, bytes in
+                // The independent intent must carry isolation even when the later marker cannot change.
+                if written == markerKey { throw CheckFailure.injected }
+                if written == SourceSnapshotStorage.key && (fault == "snapshot-before" || fault.hasPrefix("abort-")) { throw CheckFailure.injected }
+                if written == key {
+                    let value = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes)
+                    if fault == "abort-before" && value.phase == .abortOld || fault == "target-before" && value.phase == .target { throw CheckFailure.injected }
+                }
+            }
+            copy.afterWrite = { written, bytes in
+                if written == SourceSnapshotStorage.key {
+                    if fault == "snapshot-old-after" { copy.values[written] = raw; throw CheckFailure.injected }
+                    if fault == "snapshot-third" { copy.values[written] = thirdBytes }
+                    if fault == "target-after" { throw CheckFailure.injected }
+                }
+                if written == key {
+                    let value = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes)
+                    if value.phase != .prepared {
+                        if fault.hasSuffix("read") { unreadable = true; throw CheckFailure.injected }
+                        if fault.hasSuffix("third") && fault != "snapshot-third" { copy.values[key] = Data("corrupt-terminal".utf8) }
+                        if fault == "target-after" { throw CheckFailure.injected }
+                    }
+                }
+            }
+            copy.beforeRead = { read in if read == key && unreadable { throw CheckFailure.injected } }
+            let outcome = await Task { try await f.save("S1", "U2", password: "explicit-isolated-recovery") }.result
+            let label = operation + "/" + phase + "/" + fault
+            if fault == "target-after" {
+                let restored = try outcome.get()
+                try check(restored.isAccessCurrent && restored.embyBinding != isolated.embyBinding, "Exact target plus terminal readback accepts write-then-throw: " + label)
+            } else {
+                if case .success = outcome { throw CheckFailure.assertion("Isolated recovery failure accepted: " + label) }
+                try await f.assertQuarantined(f.library.sources[0], oldClient: oldClient, boundary: f.transportLog.events.count, label: "N02/runtime/" + label)
+                if ["snapshot-before", "snapshot-old-after", "abort-before", "abort-read", "abort-third"].contains(fault) {
+                    try check(copy.values[SourceSnapshotStorage.key] == raw, "Exact old bytes remain preserved after failed recovery: " + label)
+                }
+            }
+            copy.beforeRead = nil; copy.beforeWrite = nil; copy.afterWrite = nil
+            try f.traceRecoveryEvidence("N02/failed-recovery/" + label, values: copy)
+            try check(try SourceRevocationStorage(storage: copy).current(isolated.id) == marker, "N02 outcome is not masked by changing the existing marker")
+            let rebuiltValues = MemoryValues(); rebuiltValues.values = copy.values
+            if fault == "target-read" { rebuiltValues.beforeRead = { read in if read == key { throw CheckFailure.injected } } }
+            let cold = IdentityIntegrationFixture(storage: rebuiltValues); defer { cold.close() }
+            cold.defaults.set([isolated.id.uuidString], forKey: "sources.protectedIDs.v1")
+            cold.vault.records = f.vault.records; cold.restart()
+            if fault != "target-after" {
+                try await cold.assertQuarantined(cold.library.sources[0], oldClient: oldClient, boundary: 0, label: "N02/cold/" + label)
+            }
+            if fault == "target-read" {
+                // A later reliable cold read may confirm the actual new target, never inherit the old grant.
+                rebuiltValues.beforeRead = nil; cold.restart()
+                try check(cold.library.sources[0].isAccessCurrent && cold.library.sources[0].embyBinding != isolated.embyBinding
+                    && cold.library.sources[0].emby?.userID == "U2", "Recovered read confirms only the new authenticated target/terminal")
+            } else if fault != "target-after" {
+                _ = try await cold.save(password: "reliable-new-explicit-recovery")
+                cold.restart()
+            }
+            try check(cold.library.sources[0].isAccessCurrent && cold.library.sources[0].embyBinding != isolated.embyBinding
+                && slots.allSatisfy { cold.vault.records[$0.key] == $0.value }, "Only a reliable new target restores admission; every old slot survives: " + label)
+            let recordID = item(isolated).id
+            try check(cold.library.protectedSourceIDs.contains(isolated.id) && cold.records.storedProgress(for: recordID) == 42
+                && cold.records.localPlayed(for: recordID) == true && cold.records.entry(for: recordID) != nil,
+                      "Failed recovery retains privacy and personal records in the original namespace: " + label)
+            let row: [String: Any] = ["operation": operation, "cut": phase, "fault": fault, "sourceID": isolated.id.uuidString,
+                                      "oldActivation": isolated.embyBinding!.activationID.uuidString, "marker": marker!.uuidString]
+            var bytes = Data("IDENTITY_ISOLATED_RECOVERY ".utf8)
+            bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)
+            FileHandle.standardOutput.write(bytes)
+        }
     }
 
     @MainActor static func migrationIntegrationMatrix() async throws {

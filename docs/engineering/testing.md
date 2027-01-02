@@ -99,3 +99,9 @@ HTTP fixture 在 parse_request 成功后、方法分派和任何路径判断前�
 线路第3组保留无许可/旧consent/敏感头/query的原断言，先等待合法初始化和切线后Views/Resume的明确响应完成，再以continuation将旧active已经进入transport的Views挂起到退役后接收。CONSENT_ADMISSION_INTERLEAVING要求该受控构造中接收总数确实增加，但transport未新增；随后独立显式调用退休client，必须抛stale且进入transport前拒绝。每条晚接收ID必须在边界前准入集合中；断言不按host/phase丢掉新发送。该构造只在实际执行输出后才算动态证据，不能倒推历史失败的唯一具体请求。
 
 同类oracle按具体场景处理：legacy冷建、删除pending、授权页取消/lease失效等本应零接收的隔离窗口，先settledSave等待原初始化明确完成，仍保留原接收数量强断言，并加全量transport零新准入检查；不关闭reload或睡眠等待。无任何来源的新登录无consent继续要求接收及transport全空。原25中的单一受控HTTP gate、实际Trakt sender计数、指定IdentityProbe与图片inventory缓存调用计数不是任意后台接收总数，保留原断言。metadata四挂起阶段、prepared/终态/冷切片及unknown敏感准入回归继续独立注册在原25/9/8组，不能以取消或删除case替代metadata覆盖。
+
+Q6 保守恢复回归位于原第23组，注册及摘要仍为25/9/8。conservativeRecoveryChecks 用真实保存后的字节/精确槽复制到全新 storage/accounts/library/cache，覆盖缺失/坏值/错 source/version/无 accepted/自前驱意图、prepared、缺失/坏值/不匹配 marker、旧 nil binding、有无 grant 及读故障；保留原字节、保护标记、个人记录及所有槽，直接驱动旧 token GET、密码 body/代理头/query POST、reload/health/无密码保存，要求全量 transport 零新准入。coldCredentialEvidenceChecks 经实际冷恢复覆盖精确槽缺失/读失败及 source、binding、grant ID、endpoint 错配；恢复再次失败后修复槽可用性也不能继承已隔离 old 的资格。recoveryStorageFaultChecks 区分认证失败、marker 读/写前/写后/第三值、槽、snapshot 和终态失败，不能用正常 active 来源的失败保 old 来替代隔离来源。旧v2恢复夹具改为明确密码登录，原 raw backup 失败/成功及候选零探测断言保留。
+
+N02 isolatedRecoveryFailureChecks 复用真实主保存的 prepared-before-snapshot、snapshot-before-readback、unknown-before-quarantine-marker 切片；每片已有非nil匹配 marker，后续 marker 写失败以独立核验 intent 屏障。分别注入恢复 snapshot 写前/写后 exact old/完整第三值、abortOld 写前/确认读失败/第三值、target 写前/确认读失败/第三值，以及写后throw但完整 target/terminal 读回成功的正例。失败后全新冷建保持旧授权零新准入；持续 terminal 读失败仍阻止网络，故障解除后只有确实写入且可靠读回的新 target 可恢复，不能用 abortOld 补旧资格。sourceIntentResolutionChecks 覆盖部分多来源 prepare/target/abort 故障、确认读失败与第三值、捕获的旧 prepared/terminal resolve 及持久 A1→B→A3 冲突。上述是可执行定义；是否编译/执行须按对应SHA实际日志单列，不能以定义数量计PASS或把内存切片当真实掉电。
+
+IDENTITY_RECOVERY_STORAGE 在实际执行时保全来源 snapshot/intent/marker 原 Data 的 Base64 及合成精确槽；测试网络账本仍先无条件记录再归因。该输出仅属于合成夹具，不接入真实用户 Keychain 或生产日志。

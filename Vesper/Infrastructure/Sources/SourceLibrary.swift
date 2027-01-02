@@ -198,7 +198,8 @@ final class SourceLibrary: ObservableObject {
         sources = accounts.restore(loaded) { source in
             guard source.kind == .emby else { return true }
             do {
-                let permitted = try revocations.current(source.id) == source.embyBinding?.revocationID
+                let expected = source.embyBinding?.revocationID
+                let permitted = try expected != nil && revocations.current(source.id) == expected
                     && snapshots.permitsColdRestore(source)
                 if !permitted { pendingRevocation = true }
                 return permitted
@@ -268,7 +269,6 @@ final class SourceLibrary: ObservableObject {
         guard id == nil || original != nil else { throw SourceIdentityFailure.stale }
         let sourceID = id ?? UUID()
         try consent?.attempt.requireCurrent()
-        let revocationID = try revocations.current(sourceID)
         let ticket = saveFence.begin(sourceID, binding: original?.embyBinding, authorization: consent?.attempt)
         defer { ticket.lease.invalidate() }
         let checkSave = {
@@ -286,6 +286,8 @@ final class SourceLibrary: ObservableObject {
             candidate.emby = validated
             let (auth, account) = try await accounts.prepareAuthentication(source: candidate, username: validated.username,
                 password: password, consent: consent, attempt: ticket.lease)
+            try checkSave()
+            let revocationID = try revocations.confirmForExplicitLogin(sourceID)
             try checkSave()
             validated.serverID = auth.serverID; validated.userID = auth.userID
             let identity = try auth.userID.map { try EmbyIdentity(serverID: auth.serverID, userID: $0) }
@@ -311,7 +313,7 @@ final class SourceLibrary: ObservableObject {
         validated.customHeaders = [:]
         candidate.name = validated.title; candidate.emby = validated
         try checkSave()
-        try publishEmby(candidate, credential: credential, original: original, ticket: ticket)
+        try publishEmby(candidate, credential: credential, original: original, ticket: ticket, explicitRecovery: password != nil)
         // Discovery uses only the committed, authorized source. Its failure does not undo login.
         if validated.fetchAlternateAddresses == true {
             try? await refreshEmbyRoutes(sourceID)
@@ -319,14 +321,15 @@ final class SourceLibrary: ObservableObject {
     }
 
     private func publishEmby(_ value: MediaSource, credential: EmbyCredentialRecord?, original: MediaSource?,
-                             ticket: SourceSaveFence.Ticket) throws {
+                             ticket: SourceSaveFence.Ticket, explicitRecovery: Bool = false) throws {
         var candidate = value
         let sourceID = candidate.id
         if credential != nil { try willCommitSourceChange?(original, candidate) }
         let snapshot: SourceSnapshot
         do {
             snapshot = try SourceBindingCommit.publish(candidate: candidate, credential: credential, current: sources,
-                selectedID: selectedID, ticket: ticket, fence: saveFence, vault: accounts, snapshots: snapshots)
+                selectedID: selectedID, ticket: ticket, fence: saveFence, vault: accounts, snapshots: snapshots,
+                explicitRecovery: explicitRecovery)
         } catch SourceIdentityFailure.uncertain {
             blockUncertainStorage(for: original ?? candidate)
             throw SourceIdentityFailure.uncertain
@@ -423,7 +426,8 @@ final class SourceLibrary: ObservableObject {
     }
 
     private func commitRouteMetadata(_ updated: [MediaSource], source: MediaSource) throws {
-        do { try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID), guarding: source.id) }
+        do { try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID), guarding: source.id,
+                                   allowOldRestore: source.isAccessCurrent) }
         catch SourceIdentityFailure.uncertain {
             blockUncertainStorage(for: source)
             throw SourceIdentityFailure.uncertain
