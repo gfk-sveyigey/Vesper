@@ -285,6 +285,33 @@ struct EmbyJSON: @unchecked Sendable {
 
 enum EmbyClientPurpose: Sendable { case bound, publicProbe, freshLogin, routeValidation }
 
+/// Non-secret values captured from this client and its actual lease, never a later library value.
+struct EmbyTransportCapture: Codable, Sendable {
+    let sourceID: UUID?
+    let namespace: String?
+    let activationID: UUID?
+    let credentialRevision: UUID?
+    let attemptID: UUID?
+    let parentAttemptID: UUID?
+    let saveAttemptID: UUID?
+    let purpose: String
+    let bindingOrigin: String
+    init(context: EmbyOperationContext?, attempt: EmbyRouteAttempt?, purpose: EmbyClientPurpose) {
+        let binding = context?.binding ?? attempt?.capturedBinding
+        sourceID = context?.sourceID ?? attempt?.sourceID
+        namespace = binding?.namespace; activationID = binding?.activationID
+        credentialRevision = binding?.credentialRevision
+        attemptID = attempt?.id; parentAttemptID = attempt?.parentID
+        saveAttemptID = attempt?.saveAttemptID
+        self.purpose = String(describing: purpose)
+        bindingOrigin = context != nil ? "context" : attempt?.capturedBinding != nil ? "attempt-expected" : "none"
+    }
+}
+
+enum EmbyTransportTrace {
+    @TaskLocal static var capture: EmbyTransportCapture?
+}
+
 struct EmbyAPIClient: Sendable {
     let operationContext: EmbyOperationContext?
     let purpose: EmbyClientPurpose
@@ -308,6 +335,9 @@ struct EmbyAPIClient: Sendable {
     var userAgent: String { EmbyUserAgentPolicy.userAgent(for: .api) }
     let userID: String?
     let customHeaders: [String: String]
+    var transportCapture: EmbyTransportCapture {
+        .init(context: operationContext, attempt: attempt, purpose: purpose)
+    }
 
     init(configuration: EmbySourceConfiguration, token: String?, deviceID: String, operationContext: EmbyOperationContext? = nil, purpose: EmbyClientPurpose = .bound, attempt: EmbyRouteAttempt? = nil,
          transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil) throws {
@@ -403,7 +433,9 @@ struct EmbyAPIClient: Sendable {
             parts.queryItems = parts.queryItems?.filter { !["api_key", "x-emby-token", "access_token", "token"].contains($0.name.lowercased()) }
             scoped.url = parts.url
         }
-        let result = try await transport(scoped)
+        let result = try await EmbyTransportTrace.$capture.withValue(transportCapture) {
+            try await transport(scoped)
+        }
         try requireCurrent()
         return result
     }

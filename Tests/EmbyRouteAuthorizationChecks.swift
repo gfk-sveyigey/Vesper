@@ -111,14 +111,30 @@ extension SourceIdentityChecks {
 
     @MainActor static func routeConsentChecks() async throws {
         let f = IdentityIntegrationFixture(); defer { f.close() }
-        let a = try await f.save(), target = "https://s1-backup.fixture.invalid/prefix"
-        let before = f.http.requests.count
+        let a = try await f.settledSave(), target = "https://s1-backup.fixture.invalid/prefix"
+        let noConsent = f.admissionBoundary("consent-absent"), before = f.http.requests.count
         do { try await f.library.switchEmbyRoute(a.id, address: target); throw CheckFailure.assertion("Consent absent") }
         catch EmbyError.routeConsentRequired { }
         try check(f.http.requests.count == before, "Same public identity without consent cannot trigger a request")
+        try f.assertNoNewAdmission(noConsent, "Absent consent is rejected before transport")
         let oldClient = try f.accounts.client(for: a)
+        let admitted = Gate(), delivered = Gate(), heldPhase = "consent/primary-admitted-before-switch"
+        f.http.delayedDelivery = (heldPhase, admitted, delivered)
+        IdentityRequestTrace.$phase.withValue(heldPhase) { f.library.reload() }
+        await admitted.waitForEntry()
+        await f.http.waitForResponse(phase: heldPhase, path: "/emby/Users/U1/Items/Resume")
+        let held = f.transportLog.events.first { $0.phase == heldPhase && $0.request.url?.path.hasSuffix("/Views") == true }!
+        try check(held.capture?.sourceID == a.id && held.capture?.namespace == a.recordNamespace
+            && held.capture?.activationID == a.embyBinding?.activationID && held.capture?.credentialRevision == a.embyBinding?.credentialRevision,
+                  "Held request contains the actual old client's immutable production capture")
         let oldConsent = try EmbyEndpointConsent(address: target, expectedActivation: a.embyBinding?.activationID)
-        try await f.library.switchEmbyRoute(a.id, address: target, consent: .init(address: target, expectedActivation: f.library.sources[0].embyBinding?.activationID, proxyHeaders: ["X-New-Proxy": "new-proxy-only"]))
+        let switchPhase = "consent/explicit-backup"
+        let consent = try EmbyEndpointConsent(address: target, expectedActivation: a.embyBinding?.activationID, proxyHeaders: ["X-New-Proxy": "new-proxy-only"])
+        try await IdentityRequestTrace.$phase.withValue(switchPhase) {
+            try await f.library.switchEmbyRoute(a.id, address: target, consent: consent)
+        }
+        await f.http.waitForResponse(phase: switchPhase, path: "/prefix/emby/Users/U1/Views")
+        await f.http.waitForResponse(phase: switchPhase, path: "/prefix/emby/Users/U1/Items/Resume")
         let b = f.library.sources[0], requests = f.http.requests.dropFirst(before).filter { $0.url?.host == "s1-backup.fixture.invalid" }
         try check(requests.count >= 2 && requests.first?.url?.path == "/prefix/emby/System/Info/Public", "Public info is first at displayed endpoint")
         let publicRequest = requests.first!
@@ -129,21 +145,44 @@ extension SourceIdentityChecks {
         let user = requests.first { $0.url?.path == "/prefix/emby/Users/U1" }!
         try check(user.value(forHTTPHeaderField: "X-Emby-Token") == oldClient.token && user.value(forHTTPHeaderField: "X-Fixture") == nil,
                   "Only captured account token reaches user validation, never old endpoint proxy headers")
+        let validation = f.transportLog.events.filter { $0.phase == switchPhase && ["publicProbe", "routeValidation"].contains($0.capture?.purpose ?? "") }
+        try check(validation.count == 2 && validation[0].capture?.sourceID == a.id
+            && validation[0].capture?.activationID == a.embyBinding?.activationID
+            && validation[0].capture?.attemptID != nil && validation[0].capture?.saveAttemptID != nil
+            && validation[0].capture?.attemptID == validation[1].capture?.attemptID
+            && validation[0].capture?.saveAttemptID == validation[1].capture?.saveAttemptID
+            && validation.allSatisfy { $0.capture?.parentAttemptID == consent.attempt.id },
+                  "PublicInfo and Users carry the actual same child lease/save ticket and explicit parent attempt")
         try check(!a.isAccessCurrent && b.embyBinding?.activationID != a.embyBinding?.activationID
             && b.embyBinding?.credentialRevision != a.embyBinding?.credentialRevision && b.recordNamespace == a.recordNamespace,
                   "Successful saved switch rotates both revisions and keeps data identity")
-        let staleActionCount = f.http.requests.count
+        let staleBoundary = f.admissionBoundary("stale-consent", client: oldClient), staleActionCount = f.http.requests.count
         do { try await f.library.switchEmbyRoute(b.id, address: target, consent: oldConsent); throw CheckFailure.assertion("Old UI account consent was upgraded") }
         catch SourceIdentityFailure.stale { }
         try check(f.http.requests.count == staleActionCount, "Consent captured for a retired account activation cannot be reused")
+        try f.assertNoNewAdmission(staleBoundary, "Retired consent cannot enter transport")
         let client = try f.accounts.client(for: b)
         try fails { _ = try client.resolveMediaURL("https://s1-backup.fixture.invalid/other/stream", includeToken: true) }
         let media = try client.resolveMediaURL("/emby/Videos/1/stream?api_key=untrusted&access_token=untrusted", includeToken: true)
         let query = URLComponents(url: media, resolvingAgainstBaseURL: false)!.queryItems!
         try check(query.filter { $0.name == "api_key" }.map(\.value) == [oldClient.token] && !query.contains { $0.value == "untrusted" }, "Returned authentication query is rebuilt from this grant")
+        let boundary = f.admissionBoundary("retired-client-before-late-receive", client: oldClient)
         let count = f.http.requests.count
-        do { _ = try await oldClient.get("IdentityProbe"); throw CheckFailure.assertion("Retired client sent") } catch SourceIdentityFailure.stale { }
-        try check(f.http.requests.count == count, "Retirement rejects new app admission")
+        admitted.open(); await delivered.hold()
+        try check(f.http.requests.count > count && f.http.receivedEvents.dropFirst(boundary.receivedCount).contains { $0.id == held.id },
+                  "A known request admitted by the old client can arrive after retirement and fail the old receive-count oracle")
+        try f.assertNoNewAdmission(boundary, "Late old receive does not imply a new transport admission")
+        let rejectedBoundary = f.admissionBoundary("retired-client-explicit-new-get", client: oldClient)
+        do { _ = try await oldClient.get("IdentityProbe"); throw CheckFailure.assertion("Retired client sent") }
+        catch SourceIdentityFailure.stale { f.transportLog.mark("client_check_rejected", capture: oldClient.transportCapture) }
+        try f.assertNoNewAdmission(rejectedBoundary, "Retirement rejects new app admission")
+        let row: [String: Any] = ["fixtureID": f.id.uuidString, "heldRequestID": held.id.uuidString,
+            "heldTransportOrder": held.order, "retiredBoundaryCount": boundary.transportCount,
+            "receiveCountBeforeRelease": count, "receiveCountAfterRelease": f.http.requests.count,
+            "rejectedNewGetTransportCount": f.transportLog.events.count - rejectedBoundary.transportCount]
+        var bytes = Data("CONSENT_ADMISSION_INTERLEAVING ".utf8)
+        bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)
+        FileHandle.standardOutput.write(bytes)
     }
 
     @MainActor static func routeMismatchChecks() async throws {
@@ -234,19 +273,20 @@ extension SourceIdentityChecks {
 
     @MainActor static func routeLegacyChecks() async throws {
         let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
-        let a = try await f.save()
+        let a = try await f.settledSave()
         var old = try SourceSnapshotStorage(storage: values).load()!
         old.routeMigrationDigest = nil; old.sources[0].emby?.routeAuthorization = nil
         old.sources[0].emby?.alternateAddresses = ["https://s1-candidate.fixture.invalid"]
         let raw = try JSONEncoder().encode(old), slot = f.vault.records
         values.values[SourceSnapshotStorage.key] = raw
-        let count = f.http.requests.count
+        let boundary = f.admissionBoundary("legacy-cold-no-grant"), count = f.http.requests.count
         f.restart()
         let legacy = f.library.sources[0]
         try fails { _ = try f.accounts.client(for: legacy) }
         await Task.yield()
         try check(f.http.requests.count == count && f.vault.records == slot && values.values[SourceSnapshotStorage.key] == raw,
                   "Legacy cold reconstruction preserves slots/raw bytes and cannot request candidates")
+        try f.assertNoNewAdmission(boundary, "Legacy cold source cannot enter transport")
         values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.routeOriginalKey { throw CheckFailure.injected } }
         do { try await f.library.switchEmbyRoute(a.id, address: a.emby!.serverAddress, consent: .init(address: a.emby!.serverAddress, expectedActivation: f.library.sources[0].embyBinding?.activationID)); throw CheckFailure.assertion("Backup failure allowed commit") }
         catch SourceIdentityFailure.storage { }
@@ -268,6 +308,7 @@ extension SourceIdentityChecks {
         do { try await f.library.saveEmby(nil, configuration: config, password: "explicit-password"); throw CheckFailure.assertion("Login consent absent") }
         catch EmbyError.routeConsentRequired { }
         try check(f.http.requests.isEmpty, "Fresh login requires exact displayed endpoint permission")
+        try check(f.transportLog.events.isEmpty, "Absent fresh-login consent produces zero transport attempts")
         f.http.missingAuthentication = true
         do { _ = try await f.save(password: "explicit-password"); throw CheckFailure.assertion("Bad login accepted") }
         catch EmbyError.authentication { }
@@ -308,7 +349,7 @@ extension SourceIdentityChecks {
 
     @MainActor static func removalColdBarrierChecks() async throws {
         let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
-        let a = try await f.save(), client = try f.accounts.client(for: a), id = item(a).id
+        let a = try await f.settledSave(), client = try f.accounts.client(for: a), id = item(a).id
         let otherConfig = f.configuration("S2", "U2")
         try await f.library.saveEmby(nil, configuration: otherConfig, password: "other-explicit",
                                     consent: .init(address: otherConfig.primaryRoute))
@@ -331,7 +372,7 @@ extension SourceIdentityChecks {
                   "Failed deletion preserves source bytes and privacy flags")
         let marker = try SourceRevocationStorage(storage: values).current(a.id)
         try check(marker != nil && f.vault.records == slots, "Independent marker commits without deleting exact slots")
-        let before = f.http.requests.count
+        let boundary = f.admissionBoundary("remove-cold", client: client), before = f.http.requests.count
         values.beforeWrite = nil
         f.restart()
         let restored = f.library.sources[0]
@@ -353,6 +394,7 @@ extension SourceIdentityChecks {
         await Task.yield()
         try check(!f.http.requests.dropFirst(before).contains { $0.url?.host == "s1.fixture.invalid" },
                   "Cold revoked source admits zero new token/password/proxy/query requests")
+        try f.assertNoNewAdmission(boundary, "Cold revoked source rejects all new transport calls")
         try check(f.vault.records == slots && f.records.storedProgress(for: id) == 42 && f.records.localPlayed(for: id) == true
             && f.records.entry(for: id) != nil, "Personal records and all exact credential slots survive failed removal and restart")
         let renewed = try await f.save(password: "new-explicit-input")
@@ -428,7 +470,7 @@ extension SourceIdentityChecks {
     @MainActor static func removalPendingChecks() async throws {
         for phase in ["route-public", "route-user", "login-public", "login-password"] {
             let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
-            let a = try await f.save(), gate = Gate(), target = "https://s1-pending.fixture.invalid"
+            let a = try await f.settledSave(), gate = Gate(), target = "https://s1-pending.fixture.invalid"
             if phase.hasSuffix("public") { f.http.publicGate = gate }
             if phase == "route-user" { f.http.userGate = gate }
             if phase == "login-password" { f.http.authGate = gate }
@@ -441,11 +483,13 @@ extension SourceIdentityChecks {
             await gate.waitForEntry()
             values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
             try check(!f.library.remove(a.id), "Inject snapshot failure after the durable intent")
+            let boundary = f.admissionBoundary("remove-pending/" + phase)
             let before = f.http.requests.count, raw = values.values[SourceSnapshotStorage.key]
             gate.open()
             if case .success = await late.result { throw CheckFailure.assertion("Removed source revived from " + phase) }
             try check(!a.isAccessCurrent && f.http.requests.count == before && values.values[SourceSnapshotStorage.key] == raw,
                       "Late held response cannot admit another credential request or republish source")
+            try f.assertNoNewAdmission(boundary, "Removed pending response cannot enter another transport")
         }
     }
 
@@ -697,7 +741,7 @@ extension SourceIdentityChecks {
     @MainActor static func authorizationCancellationChecks() async throws {
         for phase in ["route-public", "route-user", "login-public", "login-password"] {
             let f = IdentityIntegrationFixture(); defer { f.close() }
-            let a = try await f.save(), gate = Gate(), finished = Gate(), operation = EmbyAuthorizationOperation()
+            let a = try await f.settledSave(), gate = Gate(), finished = Gate(), operation = EmbyAuthorizationOperation()
             let target = "https://s1-sheet.fixture.invalid", raw = try SourceSnapshotStorage(storage: f.storage).load()
             if phase.hasSuffix("public") { f.http.publicGate = gate }
             if phase == "route-user" { f.http.userGate = gate }
@@ -719,25 +763,27 @@ extension SourceIdentityChecks {
             }
             await gate.waitForEntry()
             operation.cancel() // The same synchronous operation used by toolbar close and onDisappear.
-            let before = f.http.requests.count
+            let boundary = f.admissionBoundary("cancel-pending/" + phase), before = f.http.requests.count
             gate.open()
             await finished.hold()
             try check(!accepted && f.http.requests.count == before && a.isAccessCurrent
                 && (try SourceSnapshotStorage(storage: f.storage).load()) == raw,
                       "Closing the exact operation fences late PublicInfo/Users/password response without retiring the active grant")
+            try f.assertNoNewAdmission(boundary, "Cancelled pending response cannot enter another transport")
         }
         // Test the production fence independently of Task cancellation cooperation.
         let f = IdentityIntegrationFixture(); defer { f.close() }
-        let a = try await f.save(), gate = Gate(), lease = EmbyRouteAttempt(), target = "https://s1-sheet.fixture.invalid"
+        let a = try await f.settledSave(), gate = Gate(), lease = EmbyRouteAttempt(), target = "https://s1-sheet.fixture.invalid"
         f.http.publicGate = gate
         let task = Task { try await f.library.switchEmbyRoute(a.id, address: target,
             consent: .init(address: target, expectedActivation: a.embyBinding?.activationID, attempt: lease)) }
         await gate.waitForEntry()
         lease.invalidate() // Intentionally do not cancel task.
-        let before = f.http.requests.count
+        let boundary = f.admissionBoundary("lease-only-invalidation"), before = f.http.requests.count
         gate.open()
         if case .success = await task.result { throw CheckFailure.assertion("Cancellation-only protection") }
         try check(f.http.requests.count == before && a.isAccessCurrent, "Attempt invalidation alone rejects late request admission")
+        try f.assertNoNewAdmission(boundary, "Lease invalidation alone cannot enter transport")
     }
 
     @MainActor static func authorizationOldSheetChecks() async throws {

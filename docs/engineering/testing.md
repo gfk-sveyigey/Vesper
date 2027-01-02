@@ -77,7 +77,7 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 
 九组依次覆盖精确 endpoint/IP 分类、恶意同名发现与迟到刷新、无许可零请求及两阶段合法同服、server/user 不匹配、迟到 PublicInfo、迟到 Users 与 ABA、槽/保存/未知结果与冷重建、旧 v2 原字节备份与单端点恢复、明确新登录失败及 HTTP guest。它们是生产 Foundation 链验证，不能代替 SwiftUI 设备操作、TLS/DNS 实连或 Aether 内部媒体请求验证。HTTP hostname 实际绑定、完整 redirect/handoff/TLS矩阵及设备播放仍为未验收范围。
 
-发现组保留生产初始化、保存后的reload和合法刷新。IdentityIntegrationFixture在transport调用入口先同步记录不可变URLRequest及TaskLocal操作阶段，再记录接收顺序，不按许可过滤。测试等待初始Views/Resume的明确响应完成，再用continuation屏障让已准入的旧active Views在切线后到达；不靠sleep或关闭初始化。DISCOVERY_INTERLEAVING和IDENTITY_REQUEST输出合成请求ID、阶段、方法、URL/头/body及接收序号，证明旧的无归因时间窗口会包含合法在途I/O；生产发现的三个GET必须全部发往新active，且全量未过滤发送账本对两个恶意候选均为零尝试，原过期客户端和迟到发现提交断言继续保留。TaskLocal阶段是测试操作来源，不冒称通用的生产activation或引擎跳次追踪。
+发现组保留生产初始化、保存后的reload和合法刷新。IdentityIntegrationFixture在transport调用入口先同步记录不可变URLRequest及TaskLocal操作阶段，再记录接收顺序，不按许可过滤。测试等待初始Views/Resume的明确响应完成，再用continuation屏障让已准入的旧active Views在切线后到达；不靠sleep或关闭初始化。DISCOVERY_INTERLEAVING和IDENTITY_REQUEST输出合成请求ID、阶段、方法、URL/头/body及接收序号，证明旧的无归因时间窗口会包含合法在途I/O；生产发现的三个GET必须全部发往新active，且全量未过滤发送账本对两个恶意候选均为零尝试，原过期客户端和迟到发现提交断言继续保留。TaskLocal阶段只标测试操作来源。另由真实EmbyAPIClient在transport调用作用域内携带EmbyTransportCapture，字段取自其不可变operationContext或真实SourceSaveFence子lease：source/namespace/activation/credentialRevision、子lease ID、父授权attempt ID、保存ticket ID和purpose；无对应值时明确缺省。public/fresh probe的attempt-expected binding是先前捕获的预期身份，不冒称新账号已验证的binding。这些值不从接收时的library.current反推，也不是引擎跳次或OS socket证据。
 
 同一 mandatory 入口随后执行独立计数的 8 组 REVIEW_REMEDIATION_BEHAVIORS：删除 snapshot 写前失败的持久撤销与冷恢复、首条意图/坏标记故障、正常删除重建与其他来源隔离、删除时 PublicInfo/Users/密码验证迟到、生产候选编辑及刷新两入口的完整候选/旧值/持续读失败/第三值矩阵、授权页作业在各验证阶段取消，以及旧页取消不影响新 attempt。测试直接调用 SourceLibrary、SourceRevocationStorage、EmbyAccountStore 和实际页面使用的 EmbyAuthorizationOperation；保留原 25+9 组全部断言。缺少 swiftc 时 mandatory 入口失败，8 组不得计通过或 skip。页面真实关闭和父页移除仍需 Apple UI 验证。
 
@@ -87,8 +87,15 @@ sourceCommitInterruptionChecks 从真实生产提交的 prepared 写后、snapsh
 
 metadataPendingChecks 分别经 updateEmbyRoutes/refreshEmbyRoutes，保留旧页 PublicInfo 与新页 PublicInfo/Users/密码 POST 挂起，注入 metadata uncertain；不 cancel 当前挂起页也须因 fence/lease 退休拒绝迟到发送和提交。旧页取消/迟到 finally 在新的明确恢复作业仍挂起时释放，要求新作业不被取消、snapshot/槽不被覆盖，再确认新登录和冷恢复。这些是 metadata 回归，不能以 removalPendingChecks 的删除场景代替；实际 SwiftUI 关闭、父页移除仍须 Apple UI 证据。
 
-assertQuarantined 直接驱动旧 client 的 token GET、包含合成密码 body/代理头/query 的 POST、冷建 client 获取、reload/连接检查及无密码保存，要求过滤前 transport 账本零新准入。接收侧可以完成退役前已经准入的 request ID，但不能出现新 ID；禁止用接收数量增加直接推断冷建重新准入，也不按 host 或 phase 过滤掉不合规发送。IDENTITY_ADMISSION_BOUNDARY/IDENTITY_COMMIT_CUT 是执行时证据；只定义代码或缺 Swift 不得写 PASS。原始账本的 TaskLocal phase 只标测试发起操作，尚无引擎 parent-hop/OS socket 或每条发送的不可变生产身份全链关联。
+assertQuarantined 直接驱动旧 client 的 token GET、包含合成密码 body/代理头/query 的 POST、冷建 client 获取、reload/连接检查及无密码保存，要求过滤前 transport 账本零新准入。接收侧可以完成退役前已经准入的 request ID，但不能出现新 ID；禁止用接收数量增加直接推断冷建重新准入，也不按 host 或 phase 过滤掉不合规发送。IDENTITY_ADMISSION_BOUNDARY/IDENTITY_COMMIT_CUT 是执行时证据；只定义代码或缺 Swift 不得写 PASS。原始账本的 TaskLocal phase 只标测试发起操作；实际client/lease捕获另外携带，尚无引擎parent-hop或OS socket全链关联。
 
 HTTP fixture 在 parse_request 成功后、方法分派和任何路径判断前记录全部已解析 HTTP 方法，包括 DELETE 和未支持方法；账本含独立请求 ID、原始头/body、响应状态和 Location。Python 回环回归覆盖这些记账行为，原 Swift HTTP runner 的 15 动作、12 图片契约及越界拒绝断言继续保留。该账本没有观察 Swift activation 或引擎内部跳次，不能把本地请求 ID 当作生产身份关联证明。
 
 依赖升级后 Actions 解析 Package.resolved，运行 BuildSupport/verify_playback_dependencies.py 核对完整官方 revision/包身份并保留证据。仍须核对最终 SHA 的 app 编译、实际嵌入和 IPA 本体 SHA256；声明组合或源码检查不能代替这些结果。
+
+
+身份准入与接收时序检查要求区分四层：client许可检查、同步fake transport入口、fixture接收、真实OS提交。IDENTITY_REQUEST无条件保存完整合成method/URL/query/headers/body、fixtureID、生产capture和transportOrder；IDENTITY_CAUSALITY用同一个加锁序列记录transport_entry、已捕获的delivery hold、fixture_receive、真实didCommit退役回调及明确边界。TaskLocal仅传递真实已捕获值，不能凭phase或URL补造身份；fake transport入口不写作OS submit。所有fixture均保留失败前原始账本，缺字段写缺省。
+
+线路第3组保留无许可/旧consent/敏感头/query的原断言，先等待合法初始化和切线后Views/Resume的明确响应完成，再以continuation将旧active已经进入transport的Views挂起到退役后接收。CONSENT_ADMISSION_INTERLEAVING要求该受控构造中接收总数确实增加，但transport未新增；随后独立显式调用退休client，必须抛stale且进入transport前拒绝。每条晚接收ID必须在边界前准入集合中；断言不按host/phase丢掉新发送。该构造只在实际执行输出后才算动态证据，不能倒推历史失败的唯一具体请求。
+
+同类oracle按具体场景处理：legacy冷建、删除pending、授权页取消/lease失效等本应零接收的隔离窗口，先settledSave等待原初始化明确完成，仍保留原接收数量强断言，并加全量transport零新准入检查；不关闭reload或睡眠等待。无任何来源的新登录无consent继续要求接收及transport全空。原25中的单一受控HTTP gate、实际Trakt sender计数、指定IdentityProbe与图片inventory缓存调用计数不是任意后台接收总数，保留原断言。metadata四挂起阶段、prepared/终态/冷切片及unknown敏感准入回归继续独立注册在原25/9/8组，不能以取消或删除case替代metadata覆盖。

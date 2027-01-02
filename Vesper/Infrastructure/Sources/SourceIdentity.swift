@@ -445,10 +445,18 @@ final class SourceSnapshotStorage {
 
 /// Cancellation only saves resources. Invalidating this ticket rejects later request admission.
 final class EmbyRouteAttempt: @unchecked Sendable {
+    let id = UUID()
+    let sourceID: UUID?
+    let capturedBinding: EmbySourceBinding?
+    let saveAttemptID: UUID?
+    var parentID: UUID? { parent?.id }
     private let lock = NSLock()
     private var valid = true
     private let parent: EmbyRouteAttempt?
-    init(parent: EmbyRouteAttempt? = nil) { self.parent = parent }
+    init(parent: EmbyRouteAttempt? = nil, sourceID: UUID? = nil, binding: EmbySourceBinding? = nil, saveAttemptID: UUID? = nil) {
+        self.parent = parent; self.sourceID = sourceID; capturedBinding = binding
+        self.saveAttemptID = saveAttemptID
+    }
     func invalidate() { lock.lock(); valid = false; lock.unlock() }
     func requireCurrent() throws {
         try parent?.requireCurrent()
@@ -484,8 +492,8 @@ final class SourceSaveFence {
     private var leases: [UUID: EmbyRouteAttempt] = [:]
     func begin(_ id: UUID, binding: EmbySourceBinding?, authorization: EmbyRouteAttempt? = nil) -> Ticket {
         leases[id]?.invalidate()
-        let lease = EmbyRouteAttempt(parent: authorization); leases[id] = lease
         let attempt = UUID(); attempts[id] = attempt
+        let lease = EmbyRouteAttempt(parent: authorization, sourceID: id, binding: binding, saveAttemptID: attempt); leases[id] = lease
         return Ticket(sourceID: id, attempt: attempt, revision: revisions[id, default: 0], activation: binding?.activationID, lease: lease)
     }
     func touch(_ id: UUID) { leases.removeValue(forKey: id)?.invalidate(); revisions[id, default: 0] += 1; attempts[id] = nil }

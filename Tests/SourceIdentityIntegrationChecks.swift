@@ -9,24 +9,49 @@ struct IdentityTransportEvent: Sendable {
     let sequence: Int
     let phase: String
     let request: URLRequest
+    let order: Int
+    let capture: EmbyTransportCapture?
+}
+
+struct IdentityCausalityEvent: Codable {
+    let order: Int
+    let kind: String
+    let requestID: UUID?
+    let capture: EmbyTransportCapture?
+}
+
+struct IdentityAdmissionBoundary {
+    let transportCount: Int
+    let receivedCount: Int
+    let admitted: Set<UUID>
 }
 
 /// Capture transport entry before its MainActor delivery can be delayed. All values are synthetic.
 final class IdentityTransportLog: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [IdentityTransportEvent] = []
+    private var timeline: [IdentityCausalityEvent] = []
     func record(_ request: URLRequest) -> IdentityTransportEvent {
         lock.lock(); defer { lock.unlock() }
-        let event = IdentityTransportEvent(id: UUID(), sequence: entries.count, phase: IdentityRequestTrace.phase, request: request)
+        let event = IdentityTransportEvent(id: UUID(), sequence: entries.count, phase: IdentityRequestTrace.phase, request: request,
+                                           order: timeline.count, capture: EmbyTransportTrace.capture)
         entries.append(event)
+        timeline.append(.init(order: timeline.count, kind: "transport_entry", requestID: event.id, capture: event.capture))
         return event
     }
     var events: [IdentityTransportEvent] { lock.lock(); defer { lock.unlock() }; return entries }
+    var causality: [IdentityCausalityEvent] { lock.lock(); defer { lock.unlock() }; return timeline }
+    func mark(_ kind: String, requestID: UUID? = nil, capture: EmbyTransportCapture? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        timeline.append(.init(order: timeline.count, kind: kind, requestID: requestID, capture: capture))
+    }
 }
 
 /// Only HTTP is synthetic. Authentication parsing, credential acquisition,
 /// saving, repository routing and the player's current identity state are real.
 @MainActor final class IdentityHTTP {
+    private let log: IdentityTransportLog
+    init(log: IdentityTransportLog) { self.log = log }
     var requests: [URLRequest] = []
     var receivedEvents: [IdentityTransportEvent] = []
     private var completedEvents: [IdentityTransportEvent] = []
@@ -48,6 +73,7 @@ final class IdentityTransportLog: @unchecked Sendable {
         if let delay = delayedDelivery, event.phase == delay.phase,
            event.request.url?.path.hasSuffix("/Views") == true {
             delayedDelivery = nil; completion = delay.completed
+            log.mark("fixture_delivery_held", requestID: event.id, capture: event.capture)
             await delay.gate.hold() // Deliberately model already admitted I/O ignoring cancellation.
         }
         defer {
@@ -58,6 +84,7 @@ final class IdentityTransportLog: @unchecked Sendable {
             completion?.open()
         }
         receivedEvents.append(event)
+        log.mark("fixture_receive", requestID: event.id, capture: event.capture)
         return try await response(event.request)
     }
 
@@ -108,12 +135,13 @@ final class IdentityTransportLog: @unchecked Sendable {
 }
 
 @MainActor final class IdentityIntegrationFixture {
+    let id = UUID()
     let suite: String
     let defaults: UserDefaults
     let root: URL
     let http: IdentityHTTP
     let transportLog: IdentityTransportLog
-    var traceRequestsOnClose = false
+    var traceRequestsOnClose = true
     let vault: MemoryVault
     let storage: any IdentityValueStorage
     var cache: AppCacheStore
@@ -135,7 +163,8 @@ final class IdentityTransportLog: @unchecked Sendable {
         self.storage = storage
         let cache = AppCacheStore(directory: root, legacyDirectory: nil)
         self.cache = cache
-        let http = IdentityHTTP(), vault = MemoryVault(), transportLog = IdentityTransportLog()
+        let transportLog = IdentityTransportLog(), vault = MemoryVault()
+        let http = IdentityHTTP(log: transportLog)
         self.http = http; self.vault = vault; self.transportLog = transportLog
         let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { request in
             let event = transportLog.record(request)
@@ -174,6 +203,7 @@ final class IdentityTransportLog: @unchecked Sendable {
         }
         library.didCommitSourceChange = { [weak self] old, next in
             guard let old else { return }
+            self?.transportLog.mark("source_did_commit_retired", capture: .init(context: old.operationContext, attempt: nil, purpose: .bound))
             if let context = old.operationContext { self?.records.retire(context) }
             let continuation = state.retire(from: old, to: next)
             if let continuation, let next { state.resume(continuation, with: next) }
@@ -190,6 +220,23 @@ final class IdentityTransportLog: @unchecked Sendable {
         let consent = try EmbyEndpointConsent(address: config.primaryRoute, expectedActivation: library.sources.first { $0.id == id }?.embyBinding?.activationID, proxyHeaders: config.customHeaders)
         try await library.saveEmby(id, configuration: config, password: password, consent: consent)
         return library.sources.first { $0.kind == .emby }!
+    }
+    func settledSave() async throws -> MediaSource {
+        let phase = "settled-initial-content/" + UUID().uuidString
+        let source = try await IdentityRequestTrace.$phase.withValue(phase) { try await save() }
+        await http.waitForResponse(phase: phase, path: "/emby/Users/U1/Views")
+        await http.waitForResponse(phase: phase, path: "/emby/Users/U1/Items/Resume")
+        return source
+    }
+    func admissionBoundary(_ label: String, client: EmbyAPIClient? = nil) -> IdentityAdmissionBoundary {
+        transportLog.mark("boundary/" + label, capture: client?.transportCapture)
+        let events = transportLog.events
+        return .init(transportCount: events.count, receivedCount: http.receivedEvents.count, admitted: Set(events.map(\.id)))
+    }
+    func assertNoNewAdmission(_ boundary: IdentityAdmissionBoundary, _ label: String) throws {
+        try check(transportLog.events.count == boundary.transportCount, "No new transport admission: " + label)
+        try check(http.receivedEvents.dropFirst(boundary.receivedCount).allSatisfy { boundary.admitted.contains($0.id) },
+                  "Every late receive has a transport ID admitted before the boundary: " + label)
     }
     func play(_ source: MediaSource, played: Bool = false) {
         playback.generation = UUID(); playback.source = source
@@ -236,15 +283,26 @@ final class IdentityTransportLog: @unchecked Sendable {
             for event in transportLog.events {
                 let request = event.request
                 let row: [String: Any] = [
+                    "fixtureID": id.uuidString, "transportOrder": event.order,
                     "id": event.id.uuidString, "sequence": event.sequence, "phase": event.phase,
                     "method": request.httpMethod ?? "GET", "url": request.url?.absoluteString ?? "",
                     "headers": request.allHTTPHeaderFields ?? [:],
                     "bodyBase64": request.httpBody?.base64EncodedString() ?? "",
-                    "receivedIndex": http.receivedEvents.firstIndex { $0.id == event.id } ?? -1
+                    "receivedIndex": http.receivedEvents.firstIndex { $0.id == event.id } ?? -1,
+                    "capture": event.capture.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? NSNull()
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]),
                    let value = String(data: data, encoding: .utf8) {
                     var bytes = Data(("IDENTITY_REQUEST " + value).utf8); bytes.append(10)
+                    FileHandle.standardOutput.write(bytes)
+                }
+            }
+            for event in transportLog.causality {
+                if let data = try? JSONEncoder().encode(event),
+                   var row = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    row["fixtureID"] = id.uuidString
+                    var bytes = Data("IDENTITY_CAUSALITY ".utf8)
+                    bytes.append((try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])) ?? Data()); bytes.append(10)
                     FileHandle.standardOutput.write(bytes)
                 }
             }
