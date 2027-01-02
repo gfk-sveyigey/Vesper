@@ -104,9 +104,14 @@ final class EmbyAccountStore: EmbyCredentialVault {
     }
     func remove(sourceID: UUID) { authority.invalidate(sourceID) }
 
-    func restore(_ sources: [MediaSource]) -> [MediaSource] {
+    func restore(_ sources: [MediaSource], permitting: (MediaSource) -> Bool) -> [MediaSource] {
         sources.map { source in
-            source.kind == .emby ? BoundEmbyCredentials.restore(source: source, authority: authority, vault: self) : source
+            guard permitting(source) else {
+                authority.invalidate(source.id)
+                var blocked = source; blocked.operationContext = nil
+                return blocked
+            }
+            return source.kind == .emby ? BoundEmbyCredentials.restore(source: source, authority: authority, vault: self) : source
         }
     }
 

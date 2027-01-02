@@ -7,6 +7,7 @@ private enum SourcesAlert: Hashable, Identifiable {
     case addSource
     case localNetwork
     case refreshRoutes(String)
+    case removeSource(String)
     case privacyPasswordRequired
     var id: Self { self }
 }
@@ -100,7 +101,10 @@ struct SourcesView: View {
                             Divider().padding(.leading, iconInset)
                         }
                     }
-                    if library.storageFailed { Text("来源设置保存失败").foregroundStyle(.red) }
+                    if library.storageFailed {
+                        Text(verbatim: library.removalFailureMessage ?? VesperLocalization.string("来源设置保存失败"))
+                            .foregroundStyle(.red)
+                    }
                 }
                 .padding(.horizontal, 20)
             }
@@ -133,6 +137,9 @@ struct SourcesView: View {
                       dismissButton: .cancel(Text("好")))
             case .refreshRoutes(let message):
                 Alert(title: Text("无法刷新线路"), message: Text(verbatim: message),
+                      dismissButton: .cancel(Text("好")))
+            case .removeSource(let message):
+                Alert(title: Text("来源设置保存失败"), message: Text(verbatim: message),
                       dismissButton: .cancel(Text("好")))
             case .localNetwork:
                 Alert(title: Text("无法访问本地网络"),
@@ -177,8 +184,12 @@ struct SourcesView: View {
     }
 
     private func removeSource(_ id: UUID) {
-        playback.removeLocalPlaybackData(sourceID: id)
-        library.remove(id)
+        if library.sources.first(where: { $0.id == id })?.kind != .emby {
+            playback.removeLocalPlaybackData(sourceID: id)
+        }
+        if !library.remove(id), let message = library.removalFailureMessage {
+            activeAlert = .removeSource(message)
+        }
     }
 
     private func togglePrivacyMode() {

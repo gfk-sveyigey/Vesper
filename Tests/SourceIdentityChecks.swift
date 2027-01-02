@@ -120,6 +120,7 @@ enum CheckFailure: Error { case assertion(String), injected }
         }
         FileHandle.standardOutput.write(Data("SOURCE_IDENTITY_BEHAVIORS passed=25 failed=0 skipped=0\n".utf8))
         try await runRouteAuthorizationChecks()
+        try await runReviewRemediationChecks()
     }
 
     @MainActor static func item(_ source: MediaSource, _ localID: String = "same:item|/:雪") -> MediaItem {

@@ -112,8 +112,11 @@ struct EmbyEndpointConsent: Sendable {
     let endpoint: EmbyEndpoint
     let proxyHeaders: [String: String]
     let expectedActivation: UUID?
-    init(address: String, expectedActivation: UUID? = nil, proxyHeaders: [String: String] = [:]) throws {
+    let attempt: EmbyRouteAttempt
+    init(address: String, expectedActivation: UUID? = nil, proxyHeaders: [String: String] = [:],
+         attempt: EmbyRouteAttempt = EmbyRouteAttempt()) throws {
         endpoint = try EmbyEndpoint(address); self.proxyHeaders = proxyHeaders; self.expectedActivation = expectedActivation
+        self.attempt = attempt
     }
 }
 

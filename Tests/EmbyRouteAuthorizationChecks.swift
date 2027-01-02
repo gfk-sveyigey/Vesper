@@ -229,3 +229,303 @@ extension SourceIdentityChecks {
             && client.baseURL.path == "/proxy/emby", "Explicit guest switching retains nonce and supports private literal HTTP/proxy prefix")
     }
 }
+
+extension SourceIdentityChecks {
+    @MainActor static func runReviewRemediationChecks() async throws {
+        func emit(_ text: String, to handle: FileHandle = .standardOutput) {
+            var bytes = Data(text.utf8); bytes.append(10)
+            handle.write(bytes)
+        }
+        let groups: [(String, @MainActor () async throws -> Void)] = [
+            ("remove durable barrier survives failed snapshot and preserves records", removalColdBarrierChecks),
+            ("remove first intent failure and corrupt marker semantics", removalIntentFaultChecks),
+            ("remove normal commit recreation and source isolation", removalRecreationChecks),
+            ("remove retires pending public user and password attempts", removalPendingChecks),
+            ("candidate edit confirmed old and uncertain storage matrix", routeEditCommitChecks),
+            ("candidate refresh confirmed old and uncertain storage matrix", routeRefreshCommitChecks),
+            ("authorization operation cancellation fences all held phases", authorizationCancellationChecks),
+            ("old authorization sheet cannot cancel newer attempt", authorizationOldSheetChecks),
+        ]
+        for (name, run) in groups {
+            emit("RUN " + name)
+            do { try await run() }
+            catch { emit("FAIL " + name + ": " + String(describing: error), to: .standardError); throw error }
+            emit("PASS " + name)
+        }
+        emit("REVIEW_REMEDIATION_BEHAVIORS passed=8 failed=0 skipped=0")
+    }
+
+    @MainActor static func removalColdBarrierChecks() async throws {
+        let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+        let a = try await f.save(), client = try f.accounts.client(for: a), id = item(a).id
+        let otherConfig = f.configuration("S2", "U2")
+        try await f.library.saveEmby(nil, configuration: otherConfig, password: "other-explicit",
+                                    consent: .init(address: otherConfig.primaryRoute))
+        let other = f.library.sources.first { $0.id != a.id }!
+        f.records.saveProgress(for: id, position: 42, duration: 100, context: a.operationContext)
+        f.records.setLocalPlayed(true, for: id, context: a.operationContext)
+        f.records.record(entry(a), played: true, persistLocalMarker: false)
+        let slots = f.vault.records, raw = values.values[SourceSnapshotStorage.key]
+        let originalProtection = AppLock.shared.protectsSources
+        AppLock.shared.protectsSources = true
+        defer { AppLock.shared.protectsSources = originalProtection }
+        f.library.setProtected(true, for: a)
+        let protectedIDs = f.library.protectedSourceIDs
+        values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+        try check(!f.library.remove(a.id), "Snapshot failure must not report completed deletion")
+        try check(!a.isAccessCurrent && f.library.storageFailed && f.library.removalFailureMessage != nil,
+                  "Failed removal retires current source and exposes a retry action")
+        try check(other.isAccessCurrent, "A failed deletion does not retire another source")
+        try check(values.values[SourceSnapshotStorage.key] == raw && f.library.protectedSourceIDs == protectedIDs,
+                  "Failed deletion preserves source bytes and privacy flags")
+        let marker = try SourceRevocationStorage(storage: values).current(a.id)
+        try check(marker != nil && f.vault.records == slots, "Independent marker commits without deleting exact slots")
+        let before = f.http.requests.count
+        values.beforeWrite = nil
+        f.restart()
+        let restored = f.library.sources[0]
+        try check(!restored.isAccessCurrent && restored.recordNamespace == a.recordNamespace, "Cold snapshot cannot reactivate the revoked grant")
+        try check(f.library.sources.first { $0.id == other.id }?.isAccessCurrent == true, "Per-source durable marker does not block another source after restart")
+        try fails { _ = try f.accounts.client(for: restored) }
+        do { _ = try await client.get("IdentityProbe"); throw CheckFailure.assertion("Retired client admitted") }
+        catch SourceIdentityFailure.stale { }
+        var secretRequest = URLRequest(url: URL(string: a.emby!.serverAddress + "/emby/IdentityProbe?api_key=synthetic-old-query")!)
+        secretRequest.httpMethod = "POST"
+        secretRequest.httpBody = Data("synthetic-old-password".utf8)
+        secretRequest.allHTTPHeaderFields = client.requestHeaders(accept: "application/json")
+        do {
+            _ = try await client.data(for: secretRequest)
+            throw CheckFailure.assertion("Retired query request admitted")
+        } catch SourceIdentityFailure.stale { }
+        do { try await f.library.saveEmby(a.id, configuration: f.configuration(), password: nil); throw CheckFailure.assertion("Unattended reuse admitted") }
+        catch EmbyError.authentication { }
+        await Task.yield()
+        try check(!f.http.requests.dropFirst(before).contains { $0.url?.host == "s1.fixture.invalid" },
+                  "Cold revoked source admits zero new token/password/proxy/query requests")
+        try check(f.vault.records == slots && f.records.storedProgress(for: id) == 42 && f.records.localPlayed(for: id) == true
+            && f.records.entry(for: id) != nil, "Personal records and all exact credential slots survive failed removal and restart")
+        let renewed = try await f.save(password: "new-explicit-input")
+        try check(renewed.isAccessCurrent && renewed.embyBinding?.revocationID == marker
+            && renewed.recordNamespace == a.recordNamespace && renewed.embyBinding?.credentialRevision != a.embyBinding?.credentialRevision,
+                  "Only a new explicit login binds the marker, preserving namespace")
+        f.restart()
+        try check(f.library.sources[0].isAccessCurrent && f.records.storedProgress(for: id) == 42,
+                  "Reliably saved explicit recovery restores on cold start")
+    }
+
+    @MainActor static func removalIntentFaultChecks() async throws {
+        for fault in ["before", "after", "unreadable", "third"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.save(), raw = values.values[SourceSnapshotStorage.key], slots = f.vault.records
+            let key = SourceRevocationStorage.key(a.id)
+            var unreadable = false
+            values.beforeWrite = { writtenKey, _ in if writtenKey == key && fault == "before" { throw CheckFailure.injected } }
+            values.afterWrite = { writtenKey, _ in
+                guard writtenKey == key else { return }
+                if fault == "third" { values.values[key] = Data("corrupt-marker".utf8) }
+                if fault == "unreadable" { unreadable = true }
+                if fault == "after" || fault == "unreadable" { throw CheckFailure.injected }
+            }
+            values.beforeRead = { readKey in if readKey == key && unreadable { throw CheckFailure.injected } }
+            let removed = f.library.remove(a.id)
+            try check(!a.isAccessCurrent && f.vault.records == slots, "All intent outcomes retire the runtime capability and retain slots")
+            if fault == "after" {
+                try check(removed && f.library.sources.isEmpty, "Exact marker readback accepts write-then-throw")
+            } else {
+                try check(!removed && f.library.removalFailureMessage != nil && values.values[SourceSnapshotStorage.key] == raw,
+                          "Unconfirmed first intent preserves source and reports current-session-only failure")
+            }
+            if fault == "unreadable" {
+                f.restart()
+                try check(!f.library.sources[0].isAccessCurrent && f.library.storageFailed, "Unreadable marker fails closed at restore")
+            }
+            unreadable = false; values.beforeWrite = nil; values.afterWrite = nil; values.beforeRead = nil
+            f.restart()
+            if fault == "before" {
+                try check(f.library.sources[0].isAccessCurrent, "No durable intent means restart guarantee is explicitly unavailable")
+            } else if fault == "after" {
+                try check(f.library.sources.isEmpty, "Successful normal deletion remains deleted")
+            } else {
+                try check(!f.library.sources[0].isAccessCurrent, "Written or corrupt marker blocks cold restoration")
+                try check(f.library.remove(a.id), "Retry can replace a corrupt marker and finish removal")
+            }
+        }
+    }
+
+    @MainActor static func removalRecreationChecks() async throws {
+        let f = IdentityIntegrationFixture(); defer { f.close() }
+        let a = try await f.save(), config = f.configuration("S2", "U2")
+        try await f.library.saveEmby(nil, configuration: config, password: "other-explicit",
+                                    consent: .init(address: config.primaryRoute, proxyHeaders: config.customHeaders))
+        let other = f.library.sources.first { $0.id != a.id }!, slots = f.vault.records
+        let id = item(a).id
+        f.records.saveProgress(for: id, position: 19, duration: 100, context: a.operationContext)
+        try check(f.library.remove(a.id) && other.isAccessCurrent, "Normal removal succeeds without retiring another source")
+        f.restart()
+        try check(f.library.sources.count == 1 && f.library.sources[0].id == other.id && f.library.sources[0].isAccessCurrent,
+                  "Unrelated exact grant survives cold reconstruction")
+        try check(f.vault.records == slots && f.records.storedProgress(for: id) == 19, "Normal removal retains records and immutable slots")
+        let freshConfig = f.configuration()
+        try await f.library.saveEmby(nil, configuration: freshConfig, password: "recreated",
+                                    consent: .init(address: freshConfig.primaryRoute))
+        let recreated = f.library.sources.first { $0.id != other.id }!
+        try check(recreated.id != a.id && recreated.isAccessCurrent, "Legitimate new source is independent of the old source marker")
+        f.restart()
+        try check(f.library.sources.allSatisfy(\.isAccessCurrent), "Both legitimate sources restore normally")
+    }
+
+    @MainActor static func removalPendingChecks() async throws {
+        for phase in ["route-public", "route-user", "login-public", "login-password"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.save(), gate = Gate(), target = "https://s1-pending.fixture.invalid"
+            if phase.hasSuffix("public") { f.http.publicGate = gate }
+            if phase == "route-user" { f.http.userGate = gate }
+            if phase == "login-password" { f.http.authGate = gate }
+            let late = Task {
+                if phase.hasPrefix("route") {
+                    try await f.library.switchEmbyRoute(a.id, address: target,
+                        consent: .init(address: target, expectedActivation: a.embyBinding?.activationID))
+                } else { _ = try await f.save(password: "held-explicit-password") }
+            }
+            await gate.waitForEntry()
+            values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+            try check(!f.library.remove(a.id), "Inject snapshot failure after the durable intent")
+            let before = f.http.requests.count, raw = values.values[SourceSnapshotStorage.key]
+            gate.open()
+            if case .success = await late.result { throw CheckFailure.assertion("Removed source revived from " + phase) }
+            try check(!a.isAccessCurrent && f.http.requests.count == before && values.values[SourceSnapshotStorage.key] == raw,
+                      "Late held response cannot admit another credential request or republish source")
+        }
+    }
+
+    @MainActor static func routeEditCommitChecks() async throws { try await routeMetadataCommitChecks(refresh: false) }
+    @MainActor static func routeRefreshCommitChecks() async throws { try await routeMetadataCommitChecks(refresh: true) }
+    @MainActor static func routeMetadataCommitChecks(refresh: Bool) async throws {
+        for fault in ["before", "after", "unreadable", "third"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            let a = try await f.save(), old = values.values[SourceSnapshotStorage.key], client = try f.accounts.client(for: a)
+            let candidate = "https://s1-new-candidate.fixture.invalid"
+            f.http.routes = [["name": "new", "url": candidate]]
+            var unreadable = false
+            values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key && fault == "before" { throw CheckFailure.injected } }
+            values.afterWrite = { key, _ in
+                guard key == SourceSnapshotStorage.key else { return }
+                if fault == "third" { values.values[key] = Data("unrelated-third-value".utf8) }
+                if fault == "unreadable" { unreadable = true }
+                if fault == "after" || fault == "unreadable" { throw CheckFailure.injected }
+            }
+            values.beforeRead = { key in if key == SourceSnapshotStorage.key && unreadable { throw CheckFailure.injected } }
+            let outcome = await Task {
+                if refresh { try await f.library.refreshEmbyRoutes(a.id) }
+                else { try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress), .init(address: candidate)]) }
+            }.result
+            if fault == "after" {
+                try outcome.get()
+                try check(a.isAccessCurrent && f.library.sources[0].emby!.backupRoutes.contains(candidate),
+                          "Full candidate readback accepts legitimate route metadata refresh")
+            } else {
+                if case .success = outcome { throw CheckFailure.assertion("Metadata fault accepted: " + fault) }
+                if fault == "before" {
+                    try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == old, "Old readback retains confirmed old active")
+                } else {
+                    try check(f.library.storageFailed && !a.isAccessCurrent, "Uncertain route metadata retires old operation context")
+                    let before = f.http.requests.count
+                    try fails { _ = try f.accounts.client(for: f.library.sources[0]) }
+                    do { _ = try await client.get("IdentityProbe"); throw CheckFailure.assertion("Uncertain old client sent") }
+                    catch SourceIdentityFailure.stale { }
+                    do { try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress)]); throw CheckFailure.assertion("Uncertain storage accepted another edit") }
+                    catch SourceIdentityFailure.corrupt { }
+                    do { try await f.library.refreshEmbyRoutes(a.id); throw CheckFailure.assertion("Uncertain storage accepted another refresh") }
+                    catch SourceIdentityFailure.corrupt { }
+                    try check(f.http.requests.count == before, "No new request admission while storage is uncertain")
+                }
+            }
+            values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil
+            f.restart()
+            if fault == "third" { try check(f.library.sources.isEmpty && f.library.storageFailed, "Unrelated bytes cannot restore any capability") }
+            else {
+                let restored = f.library.sources[0]
+                try check(restored.isAccessCurrent && restored.emby?.serverAddress == a.emby?.serverAddress,
+                          "Cold full-value confirmation restores only the original active endpoint")
+                try check(restored.emby!.backupRoutes.contains(candidate) == (fault != "before"), "Cold candidate metadata follows confirmed snapshot")
+            }
+            try check(!f.http.requests.contains { $0.url?.host == "s1-new-candidate.fixture.invalid" }, "No candidate is probed or automatically authorized")
+        }
+    }
+
+    @MainActor static func authorizationCancellationChecks() async throws {
+        for phase in ["route-public", "route-user", "login-public", "login-password"] {
+            let f = IdentityIntegrationFixture(); defer { f.close() }
+            let a = try await f.save(), gate = Gate(), finished = Gate(), operation = EmbyAuthorizationOperation()
+            let target = "https://s1-sheet.fixture.invalid", raw = try SourceSnapshotStorage(storage: f.storage).load()
+            if phase.hasSuffix("public") { f.http.publicGate = gate }
+            if phase == "route-user" { f.http.userGate = gate }
+            if phase == "login-password" { f.http.authGate = gate }
+            var accepted = false
+            operation.start { attempt in
+                do {
+                    if phase.hasPrefix("route") {
+                        try await f.library.switchEmbyRoute(a.id, address: target,
+                            consent: .init(address: target, expectedActivation: a.embyBinding?.activationID, attempt: attempt))
+                    } else {
+                        let config = f.configuration()
+                        try await f.library.saveEmby(a.id, configuration: config, password: "explicit-sheet-password",
+                            consent: .init(address: config.primaryRoute, expectedActivation: a.embyBinding?.activationID, attempt: attempt))
+                    }
+                    accepted = true
+                } catch { }
+                finished.open()
+            }
+            await gate.waitForEntry()
+            operation.cancel() // The same synchronous operation used by toolbar close and onDisappear.
+            let before = f.http.requests.count
+            gate.open()
+            await finished.hold()
+            try check(!accepted && f.http.requests.count == before && a.isAccessCurrent
+                && (try SourceSnapshotStorage(storage: f.storage).load()) == raw,
+                      "Closing the exact operation fences late PublicInfo/Users/password response without retiring the active grant")
+        }
+        // Test the production fence independently of Task cancellation cooperation.
+        let f = IdentityIntegrationFixture(); defer { f.close() }
+        let a = try await f.save(), gate = Gate(), lease = EmbyRouteAttempt(), target = "https://s1-sheet.fixture.invalid"
+        f.http.publicGate = gate
+        let task = Task { try await f.library.switchEmbyRoute(a.id, address: target,
+            consent: .init(address: target, expectedActivation: a.embyBinding?.activationID, attempt: lease)) }
+        await gate.waitForEntry()
+        lease.invalidate() // Intentionally do not cancel task.
+        let before = f.http.requests.count
+        gate.open()
+        if case .success = await task.result { throw CheckFailure.assertion("Cancellation-only protection") }
+        try check(f.http.requests.count == before && a.isAccessCurrent, "Attempt invalidation alone rejects late request admission")
+    }
+
+    @MainActor static func authorizationOldSheetChecks() async throws {
+        let f = IdentityIntegrationFixture(); defer { f.close() }
+        let a = try await f.save(), gate = Gate(), done = Gate(), old = EmbyAuthorizationOperation()
+        let oldTarget = "https://s1-old-sheet.fixture.invalid", newTarget = "https://s1-new-sheet.fixture.invalid"
+        f.http.publicGate = gate
+        old.start { attempt in
+            do { try await f.library.switchEmbyRoute(a.id, address: oldTarget,
+                consent: .init(address: oldTarget, expectedActivation: a.embyBinding?.activationID, attempt: attempt)) }
+            catch { }
+            done.open()
+        }
+        await gate.waitForEntry()
+        let newer = EmbyAuthorizationOperation(), newerDone = Gate(), newerGate = Gate()
+        f.http.userGate = newerGate
+        var newFailure: Error?
+        newer.start { attempt in
+            do { try await f.library.switchEmbyRoute(a.id, address: newTarget,
+                consent: .init(address: newTarget, expectedActivation: a.embyBinding?.activationID, attempt: attempt)) }
+            catch { newFailure = error }
+            newerDone.open()
+        }
+        await newerGate.waitForEntry()
+        old.cancel(); gate.open(); await done.hold()
+        try newer.attempt.requireCurrent()
+        newerGate.open(); await newerDone.hold()
+        if let newFailure { throw newFailure }
+        try check(f.library.sources[0].isAccessCurrent && f.library.sources[0].emby?.serverAddress == newTarget,
+                  "Old sheet cleanup cannot invalidate the newer pending attempt or overwrite its activation")
+    }
+}

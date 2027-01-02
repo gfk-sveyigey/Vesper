@@ -10,6 +10,52 @@ import run_emby_checks
 
 
 class EmbyHTTPFixtureTests(unittest.TestCase):
+    def test_raw_ledger_records_delete_before_action_filter(self):
+        self.check_raw_ledger('DELETE', '/proxy/emby/Users/user/PlayedItems/action-Movie', b'', 204)
+
+    def test_raw_ledger_records_get_and_post_body(self):
+        self.check_raw_ledger('GET', '/proxy/emby/Echo?term=raw', b'', 200)
+        self.check_raw_ledger('POST', '/proxy/emby/Users/user/PlayedItems/action-Movie', b'{"Played": true}', 204)
+
+    def test_raw_ledger_records_unsupported_methods(self):
+        for method in ['HEAD', 'PUT', 'PATCH', 'OPTIONS']:
+            with self.subTest(method=method):
+                self.check_raw_ledger(method, '/outside/redirect-sink?token=synthetic', b'raw', 501)
+
+    def test_raw_ledger_records_redirect_location(self):
+        self.check_raw_ledger('GET', '/proxy/emby/Redirect/prefix', b'', 302, '/outside/redirect-sink')
+
+    def check_raw_ledger(self, method, target, body, status, location=None):
+        headers = {'X-Emby-Token': 'synthetic-token', 'X-Proxy-Sentinel': 'synthetic-proxy'}
+        with patch.object(run_emby_checks, 'RAW_ROUTE_REQUESTS', []) as ledger:
+            with patch.object(run_emby_checks, 'ACTION_REQUESTS', []) as actions:
+                with run_emby_checks.FixtureServer(('127.0.0.1', 0), run_emby_checks.Handler) as server:
+                    worker = threading.Thread(target=server.serve_forever, daemon=True)
+                    worker.start()
+                    try:
+                        connection = HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                        try:
+                            connection.request(method, target, body=body, headers=headers)
+                            response = connection.getresponse()
+                            self.assertEqual(response.status, status)
+                            response.read()
+                        finally:
+                            connection.close()
+                        server.require_no_handler_errors()
+                        self.assertEqual(len(ledger), 1)
+                        raw = ledger[0]
+                        self.assertEqual((raw['method'], raw['path'], raw['body']), (method, target, body))
+                        self.assertEqual((raw['status'], raw['location']), (status, location))
+                        self.assertTrue(raw['id'])
+                        for key, value in headers.items():
+                            self.assertEqual(raw['headers'][key], value)
+                        if method == 'DELETE':
+                            self.assertEqual(actions, [('DELETE', target, None)])
+                    finally:
+                        server.shutdown()
+                        worker.join(timeout=5)
+                        self.assertFalse(worker.is_alive())
+
     def test_action_post_body_framing(self):
         target = '/proxy/emby/Users/user/PlayedItems/action-Movie'
         value = {'Played': True}

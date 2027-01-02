@@ -48,18 +48,21 @@ struct EmbySourceBinding: Codable, Equatable, Sendable {
     let guestID: UUID?
     let credentialRevision: UUID
     let activationID: UUID
+    let revocationID: UUID?
 
-    init(identity: EmbyIdentity?) {
+    init(identity: EmbyIdentity?, revocationID: UUID? = nil) {
         self.identity = identity
+        self.revocationID = revocationID
         guestID = identity == nil ? UUID() : nil
         credentialRevision = UUID(); activationID = UUID()
     }
 
-    private init(identity: EmbyIdentity?, guestID: UUID?) {
+    private init(identity: EmbyIdentity?, guestID: UUID?, revocationID: UUID?) {
         self.identity = identity; self.guestID = guestID
+        self.revocationID = revocationID
         credentialRevision = UUID(); activationID = UUID()
     }
-    func renewingActivation() -> EmbySourceBinding { .init(identity: identity, guestID: guestID) }
+    func renewingActivation() -> EmbySourceBinding { .init(identity: identity, guestID: guestID, revocationID: revocationID) }
 
     var namespace: String { identity?.namespace ?? "guest2-\(guestID?.uuidString ?? "invalid")" }
     var isValid: Bool {
@@ -234,6 +237,35 @@ struct SourceSnapshot: Codable, Equatable {
     var routeMigrationDigest: String? = nil
 }
 
+/// Independent of the source snapshot: a failed deletion cannot restore an old grant.
+/// Markers and immutable credential slots are retained; only explicit login can bind a new grant.
+@MainActor
+final class SourceRevocationStorage {
+    static func key(_ id: UUID) -> String { "sources.revocation.v1/\(id)" }
+    private struct Marker: Codable {
+        let version: Int
+        let sourceID: UUID
+        let revocationID: UUID
+    }
+    private let storage: any IdentityValueStorage
+    init(storage: any IdentityValueStorage) { self.storage = storage }
+    func current(_ id: UUID) throws -> UUID? {
+        guard let bytes = try storage.read(Self.key(id)) else { return nil }
+        let marker = try JSONDecoder().decode(Marker.self, from: bytes)
+        guard marker.version == 1, marker.sourceID == id else { throw SourceIdentityFailure.corrupt }
+        return marker.revocationID
+    }
+    func revoke(_ id: UUID) throws {
+        let marker = Marker(version: 1, sourceID: id, revocationID: UUID())
+        let bytes = try JSONEncoder().encode(marker)
+        do { try storage.write(bytes, key: Self.key(id)) }
+        catch {
+            guard (try? current(id)) == marker.revocationID else { throw SourceIdentityFailure.storage }
+        }
+        guard try current(id) == marker.revocationID else { throw SourceIdentityFailure.storage }
+    }
+}
+
 @MainActor
 final class SourceSnapshotStorage {
     static let key = "sources.snapshot.v2"
@@ -306,11 +338,27 @@ final class SourceSnapshotStorage {
 final class EmbyRouteAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var valid = true
+    private let parent: EmbyRouteAttempt?
+    init(parent: EmbyRouteAttempt? = nil) { self.parent = parent }
     func invalidate() { lock.lock(); valid = false; lock.unlock() }
     func requireCurrent() throws {
+        try parent?.requireCurrent()
         lock.lock(); defer { lock.unlock() }
         guard valid else { throw SourceIdentityFailure.stale }
     }
+}
+
+/// A sheet owns precisely one operation. Closing an old sheet cannot retire a newer attempt.
+@MainActor
+final class EmbyAuthorizationOperation {
+    let attempt = EmbyRouteAttempt()
+    private var task: Task<Void, Never>?
+    func start(_ operation: @escaping @MainActor (EmbyRouteAttempt) async -> Void) {
+        guard task == nil else { return }
+        let attempt = self.attempt
+        task = Task { await operation(attempt) }
+    }
+    func cancel() { attempt.invalidate(); task?.cancel() }
 }
 
 @MainActor
@@ -325,9 +373,9 @@ final class SourceSaveFence {
     private var revisions: [UUID: Int] = [:]
     private var attempts: [UUID: UUID] = [:]
     private var leases: [UUID: EmbyRouteAttempt] = [:]
-    func begin(_ id: UUID, binding: EmbySourceBinding?) -> Ticket {
+    func begin(_ id: UUID, binding: EmbySourceBinding?, authorization: EmbyRouteAttempt? = nil) -> Ticket {
         leases[id]?.invalidate()
-        let lease = EmbyRouteAttempt(); leases[id] = lease
+        let lease = EmbyRouteAttempt(parent: authorization); leases[id] = lease
         let attempt = UUID(); attempts[id] = attempt
         return Ticket(sourceID: id, attempt: attempt, revision: revisions[id, default: 0], activation: binding?.activationID, lease: lease)
     }

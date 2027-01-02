@@ -51,3 +51,4 @@ class SourceIdentityChecks(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("SOURCE_IDENTITY_BEHAVIORS passed=25 failed=0 skipped=0", result.stdout)
             self.assertIn("ROUTE_AUTHORIZATION_BEHAVIORS passed=9 failed=0 skipped=0", result.stdout)
+            self.assertIn("REVIEW_REMEDIATION_BEHAVIORS passed=8 failed=0 skipped=0", result.stdout)

@@ -444,6 +444,7 @@ struct EmbyEndpointAuthorizationSheet: View {
     @State private var headerName = ""
     @State private var headerValue = ""
     @State private var saving = false
+    @State private var authorizationOperation: EmbyAuthorizationOperation?
     @State private var errorMessage: String?
     private var displayedAddress: String { (try? EmbyEndpoint(address).url.absoluteString) ?? address }
 
@@ -466,12 +467,15 @@ struct EmbyEndpointAuthorizationSheet: View {
                 Section {
                     Button(LocalizedStringKey(isLogin ? (account.isEmpty ? "访客连接" : "授权并登录") : "允许此地址使用当前账号")) {
                         saving = true
-                        Task {
-                            defer { saving = false }
+                        let operation = EmbyAuthorizationOperation()
+                        authorizationOperation = operation
+                        operation.start { attempt in
+                            defer { attempt.invalidate(); saving = false }
                             do {
                                 let headers = allowProxyHeaders ? [headerName: headerValue] : [:]
-                                let consent = try EmbyEndpointConsent(address: address, expectedActivation: expectedActivation, proxyHeaders: headers)
+                                let consent = try EmbyEndpointConsent(address: address, expectedActivation: expectedActivation, proxyHeaders: headers, attempt: attempt)
                                 try await authorize(consent)
+                                try attempt.requireCurrent()
                                 dismiss()
                             } catch { errorMessage = error.localizedDescription }
                         }
@@ -483,8 +487,11 @@ struct EmbyEndpointAuthorizationSheet: View {
             .disabled(saving)
             .navigationTitle("线路授权")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("关闭", systemImage: "xmark") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .topBarLeading) {
+                Button("关闭", systemImage: "xmark") { authorizationOperation?.cancel(); dismiss() }
+            } }
         }
         .interactiveDismissDisabled(saving)
+        .onDisappear { authorizationOperation?.cancel() }
     }
 }

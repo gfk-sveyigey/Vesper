@@ -83,6 +83,7 @@ final class SourceLibrary: ObservableObject {
     @Published private(set) var refreshGeneration = 0
     @Published private(set) var content: ContentState = .unselected
     @Published private(set) var storageFailed = false
+    @Published private(set) var removalFailureMessage: String? = nil
     enum ConnectionStatus: Equatable { case normal, checking, verified, failed }
     @Published private var connectionStatuses: [UUID: [String: ConnectionStatus]] = [:]
     @Published private(set) var routeLatencies: [UUID: Int] = [:]
@@ -131,6 +132,7 @@ final class SourceLibrary: ObservableObject {
     }
 
     private let snapshots: SourceSnapshotStorage
+    private let revocations: SourceRevocationStorage
     private let accounts: EmbyAccountStore
     private let repository: EmbyRepository
     private let cache: AppCacheStore
@@ -176,6 +178,8 @@ final class SourceLibrary: ObservableObject {
         self.accounts = accounts; self.repository = repository; self.cache = cache
         let storage = storage ?? DefaultsIdentityStorage(defaults)
         snapshots = SourceSnapshotStorage(storage: storage)
+        let revocations = SourceRevocationStorage(storage: storage)
+        self.revocations = revocations
         _ = PlaybackRecordPersistence(storage: storage) // Freeze v1 before publishing any new sources.
         var loaded: [MediaSource] = []
         var selected: UUID?
@@ -188,7 +192,22 @@ final class SourceLibrary: ObservableObject {
                 selected = legacy.selectedID
             }
         } catch { sourceStorageBlocked = true; storageFailed = true }
-        sources = accounts.restore(loaded)
+        var revocationReadFailed = false
+        var pendingRevocation = false
+        sources = accounts.restore(loaded) { source in
+            guard source.kind == .emby else { return true }
+            do {
+                let permitted = try revocations.current(source.id) == source.embyBinding?.revocationID
+                if !permitted { pendingRevocation = true }
+                return permitted
+            }
+            catch { revocationReadFailed = true; return false }
+        }
+        if revocationReadFailed { storageFailed = true }
+        if pendingRevocation {
+            storageFailed = true
+            removalFailureMessage = VesperLocalization.string("移除尚未保存。来源已停用，请重试移除，或在编辑来源中重新明确登录。")
+        }
         protectedSourceIDs = Set((defaults.stringArray(forKey: Self.protectedSourceIDsKey) ?? [])
             .compactMap(UUID.init(uuidString:)))
         selectedID = selected
@@ -247,7 +266,9 @@ final class SourceLibrary: ObservableObject {
         let original = id.flatMap { id in sources.first { $0.id == id && $0.kind == .emby } }
         guard id == nil || original != nil else { throw SourceIdentityFailure.stale }
         let sourceID = id ?? UUID()
-        let ticket = saveFence.begin(sourceID, binding: original?.embyBinding)
+        try consent?.attempt.requireCurrent()
+        let revocationID = try revocations.current(sourceID)
+        let ticket = saveFence.begin(sourceID, binding: original?.embyBinding, authorization: consent?.attempt)
         defer { ticket.lease.invalidate() }
         let checkSave = {
             try self.saveFence.require(ticket, binding: self.sources.first { $0.id == sourceID }?.embyBinding)
@@ -267,7 +288,7 @@ final class SourceLibrary: ObservableObject {
             try checkSave()
             validated.serverID = auth.serverID; validated.userID = auth.userID
             let identity = try auth.userID.map { try EmbyIdentity(serverID: auth.serverID, userID: $0) }
-            let binding = EmbySourceBinding(identity: identity)
+            let binding = EmbySourceBinding(identity: identity, revocationID: revocationID)
             candidate.embyBinding = binding; candidate.operationContext = nil
             let grant = EmbyRouteAuthorization(endpoint: consent.endpoint, serverID: auth.serverID, namespace: binding.namespace)
             validated.routeAuthorization = grant
@@ -306,8 +327,7 @@ final class SourceLibrary: ObservableObject {
             snapshot = try SourceBindingCommit.publish(candidate: candidate, credential: credential, current: sources,
                 selectedID: selectedID, ticket: ticket, fence: saveFence, vault: accounts, snapshots: snapshots)
         } catch SourceIdentityFailure.uncertain {
-            accounts.authority.invalidate(sourceID); sourceStorageBlocked = true; storageFailed = true
-            didCommitSourceChange?(original, nil)
+            blockUncertainStorage(for: original ?? candidate)
             throw SourceIdentityFailure.uncertain
         }
         if let binding = candidate.embyBinding, credential != nil {
@@ -316,6 +336,7 @@ final class SourceLibrary: ObservableObject {
         sources = snapshot.sources.map { $0.id == sourceID ? candidate : $0 }
         selectedID = snapshot.selectedID
         storageFailed = false
+        removalFailureMessage = nil
         connectionChecks.removeValue(forKey: sourceID)?.cancel(); connectionGenerations[sourceID] = nil
         connectionStatuses[sourceID] = nil; routeLatencies[sourceID] = nil
         if credential != nil { didCommitSourceChange?(original, candidate) }
@@ -345,7 +366,7 @@ final class SourceLibrary: ObservableObject {
             (EmbyRouteOptions.key($0.address), $0.name)
         }, uniquingKeysWith: { first, _ in first })
         var updated = sources; updated[index].emby = configuration
-        try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID))
+        try commitRouteMetadata(updated, source: sources[index])
         sources = updated
     }
 
@@ -356,7 +377,8 @@ final class SourceLibrary: ObservableObject {
         guard let original = sources.first(where: { $0.id == id && $0.kind == .emby }),
               var configuration = original.emby, let binding = original.embyBinding else { throw EmbyError.missingAccount }
         guard consent.expectedActivation == binding.activationID else { throw SourceIdentityFailure.stale }
-        let ticket = saveFence.begin(id, binding: binding)
+        try consent.attempt.requireCurrent()
+        let ticket = saveFence.begin(id, binding: binding, authorization: consent.attempt)
         defer { ticket.lease.invalidate() }
         let (_, record) = try await accounts.prepareRouteAuthorization(source: original, consent: consent, attempt: ticket.lease)
         try saveFence.require(ticket, binding: sources.first { $0.id == id }?.embyBinding)
@@ -376,9 +398,11 @@ final class SourceLibrary: ObservableObject {
     }
 
     func refreshEmbyRoutes(_ id: UUID) async throws {
+        guard !sourceStorageBlocked else { throw SourceIdentityFailure.corrupt }
         guard let source = sources.first(where: { $0.id == id }),
               let original = source.emby else { return }
         let ticket = saveFence.begin(id, binding: source.embyBinding)
+        defer { ticket.lease.invalidate() }
         try await accounts.verifyConnection(for: source)
         let routes = try await repository.alternateRoutes(for: source)
         try Task.checkCancellation()
@@ -392,27 +416,62 @@ final class SourceLibrary: ObservableObject {
               configuration.userID == original.userID else { return }
         configuration.replaceServerRoutes(routes)
         var updated = sources; updated[index].emby = configuration
-        try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID))
+        try commitRouteMetadata(updated, source: source)
         saveFence.touch(id)
         sources = updated
     }
 
-    func remove(_ id: UUID) {
+    private func commitRouteMetadata(_ updated: [MediaSource], source: MediaSource) throws {
+        do { try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID)) }
+        catch SourceIdentityFailure.uncertain {
+            blockUncertainStorage(for: source)
+            throw SourceIdentityFailure.uncertain
+        }
+    }
+
+    private func blockUncertainStorage(for source: MediaSource) {
+        saveFence.touch(source.id)
+        accounts.authority.invalidate(source.id)
+        connectionChecks.removeValue(forKey: source.id)?.cancel(); connectionGenerations[source.id] = nil
+        sourceStorageBlocked = true; storageFailed = true
+        didCommitSourceChange?(source, nil)
+    }
+
+    @discardableResult
+    func remove(_ id: UUID) -> Bool {
+        guard let removed = sources.first(where: { $0.id == id }) else { return true }
         saveFence.touch(id)
         routeLatencies[id] = nil
         connectionChecks.removeValue(forKey: id)?.cancel()
         connectionGenerations[id] = nil
         connectionStatuses[id] = nil
-        if let source = sources.first(where: { $0.id == id }), source.kind == .emby {
-            accounts.logout(source: source)
-        }
-        let removed = sources.first { $0.id == id }
+        if removed.kind == .emby { accounts.logout(source: removed) }
         didCommitSourceChange?(removed, nil)
-        sources.removeAll { $0.id == id }
+        if removed.kind == .emby {
+            do { try revocations.revoke(id) }
+            catch {
+                storageFailed = true
+                removalFailureMessage = VesperLocalization.string("撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。")
+                return false
+            }
+        }
+        let updated = sources.filter { $0.id != id }
+        let selection = selectedID == id ? nil : selectedID
+        do {
+            guard !sourceStorageBlocked else { throw SourceIdentityFailure.uncertain }
+            try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selection))
+        } catch {
+            if case SourceIdentityFailure.uncertain = error { blockUncertainStorage(for: removed) }
+            storageFailed = true
+            removalFailureMessage = VesperLocalization.string("移除尚未保存。来源已停用，请重试移除，或在编辑来源中重新明确登录。")
+            return false
+        }
+        sources = updated
         protectedSourceIDs.remove(id)
         defaults.set(protectedSourceIDs.map(\.uuidString), forKey: Self.protectedSourceIDsKey)
         if selectedID == id { selectedID = nil; reload() }
-        persist()
+        storageFailed = false; removalFailureMessage = nil
+        return true
     }
 
     private func loadEmbyMediaGroups(fullRendering: Bool) {
@@ -623,11 +682,10 @@ final class SourceLibrary: ObservableObject {
             try snapshots.commit(SourceSnapshot(sources: sources, selectedID: selectedID))
             storageFailed = false
         } catch SourceIdentityFailure.uncertain {
-            sourceStorageBlocked = true; storageFailed = true
             for source in sources where source.kind == .emby {
-                accounts.authority.invalidate(source.id)
-                didCommitSourceChange?(source, nil)
+                blockUncertainStorage(for: source)
             }
+            sourceStorageBlocked = true; storageFailed = true
         } catch { storageFailed = true }
     }
 }

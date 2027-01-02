@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import traceback
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,8 +65,28 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        # Record before dispatch, path filtering, body parsing or assertions, even for unsupported methods.
+        self.raw_request = {'id': str(uuid4()), 'method': self.command, 'path': self.path,
+                            'headers': dict(self.headers), 'body': None, 'status': None, 'location': None}
+        RAW_ROUTE_REQUESTS.append(self.raw_request)
+        self.raw_body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        self.raw_request['body'] = self.raw_body
+        return True
+
+    def send_response(self, code, message=None):
+        if hasattr(self, 'raw_request'):
+            self.raw_request['status'] = code
+        super().send_response(code, message)
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == 'location' and hasattr(self, 'raw_request'):
+            self.raw_request['location'] = value
+        super().send_header(keyword, value)
+
     def do_GET(self):
-        RAW_ROUTE_REQUESTS.append((self.command, self.path, dict(self.headers)))
         path = urlsplit(self.path)
         if path.path.startswith('/proxy/emby/Redirect/'):
             kind = path.path.rsplit('/', 1)[1]
@@ -278,11 +299,9 @@ class Handler(BaseHTTPRequestHandler):
                       'term': parse_qs(path.query).get('term', [''])[0]})
 
     def do_POST(self):
-        RAW_ROUTE_REQUESTS.append((self.command, self.path, dict(self.headers)))
         if '/action-' in self.path:
-            length = int(self.headers.get('Content-Length', '0'))
             # URLSession may explicitly frame a bodyless action with Content-Length: 0.
-            payload = json.loads(self.rfile.read(length)) if length > 0 else None
+            payload = json.loads(self.raw_body) if self.raw_body else None
             ACTION_REQUESTS.append(('POST', self.path, payload))
             self.send_response(204); self.end_headers(); return
         if self.path == '/proxy/emby/Empty':
@@ -290,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/proxy/emby/Users/user/PlayedItems/episode':
             EPISODE_PLAYED_OPERATIONS.append(('POST', self.path))
             self.send_response(204); self.end_headers(); return
-        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        payload = json.loads(self.raw_body)
         if self.path == '/proxy/emby/Items/movie/PlaybackInfo':
             assert payload['UserId'] == 'user'
             media = dict(MEDIA)
@@ -387,9 +406,9 @@ enum AppCacheStore {
                             *units, str(ROOT / 'Tests/EmbyRepositoryChecks.swift'), '-o', binary], check=True)
             subprocess.run([binary, 'http://127.0.0.1:' + str(server.server_port)], check=True)
             server.require_no_handler_errors()
-        assert not any('/outside/redirect-sink' in path or 'redirect-forbidden' in path or 'api_key=untrusted-redirect' in path for _, path, _ in RAW_ROUTE_REQUESTS)
-        allowed = [(method, path, headers) for method, path, headers in RAW_ROUTE_REQUESTS if 'term=redirect-allowed' in path]
-        assert len(allowed) == 1 and allowed[0][0] == 'GET' and allowed[0][2].get('X-Emby-Token') == 'secret +&token'
+        assert not any('/outside/redirect-sink' in r['path'] or 'redirect-forbidden' in r['path'] or 'api_key=untrusted-redirect' in r['path'] for r in RAW_ROUTE_REQUESTS)
+        allowed = [r for r in RAW_ROUTE_REQUESTS if 'term=redirect-allowed' in r['path']]
+        assert len(allowed) == 1 and allowed[0]['method'] == 'GET' and allowed[0]['headers'].get('X-Emby-Token') == 'secret +&token'
         assert len(ACTION_REQUESTS) == 15
         for kind in ['Movie', 'Series', 'Episode']:
             item = 'action-' + kind

@@ -5,12 +5,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SourceContextManagementTests(unittest.TestCase):
-    def test_source_removal_clears_local_records_without_final_online_reports(self):
+    def test_source_removal_clears_device_records_and_preserves_emby_records(self):
         sources = (ROOT / "Vesper/Features/Sources/SourcesView.swift").read_text()
         playback = (ROOT / "Vesper/Infrastructure/Playback/PlaybackSession.swift").read_text()
         emby = (ROOT / "Vesper/Infrastructure/Playback/EmbyPlaybackSession.swift").read_text()
         trakt = (ROOT / "Vesper/Infrastructure/Services/TraktAccountStore.swift").read_text()
         self.assertIn("playback.removeLocalPlaybackData(sourceID: id)", sources)
+        source_removal = sources.split("private func removeSource(", 1)[1].split("private func togglePrivacyMode", 1)[0]
+        self.assertIn('?.kind != .emby {', source_removal)
+        self.assertIn('if !library.remove(id)', source_removal)
         removal = playback.split("func removeLocalPlaybackData(", 1)[1].split("/// Called after", 1)[0]
         self.assertIn("stop(savePlaybackRecord: false)", removal)
         self.assertIn("removePlaybackData { $0.sourceID == sourceID }", removal)
@@ -29,10 +32,10 @@ class SourceContextManagementTests(unittest.TestCase):
         self.assertIn("validated.serverAddress = original.emby!.serverAddress", verification)
         self.assertNotIn("authenticationClient", save)
         self.assertIn("try? await refreshEmbyRoutes(sourceID)", discovery)
-        refresh = source.split("func refreshEmbyRoutes(", 1)[1].split("func remove(", 1)[0]
+        refresh = source.split("func refreshEmbyRoutes(", 1)[1].split("private func commitRouteMetadata", 1)[0]
         self.assertIn("try await repository.alternateRoutes(for: source)", refresh)
         self.assertIn("try saveFence.require(", refresh)
-        self.assertIn("try snapshots.commit(", refresh)
+        self.assertIn("try commitRouteMetadata(updated, source: source)", refresh)
 
     def test_icon_and_route_actions_use_independent_sheets(self):
         sources = (ROOT / "Vesper/Features/Sources/SourcesView.swift").read_text()
@@ -48,7 +51,11 @@ class SourceContextManagementTests(unittest.TestCase):
         update = source.split("func updateEmbyRoutes", 1)[1].split("func switchEmbyRoute", 1)[0]
         self.assertIn("+ [configuration.serverAddress]", update)
         self.assertNotIn("configuration.serverAddress =", update)
-        self.assertIn("try snapshots.commit(", update)
+        self.assertIn("try commitRouteMetadata(updated, source: sources[index])", update)
+        metadata_commit = source.split("private func commitRouteMetadata", 1)[1].split("private func blockUncertainStorage", 1)[0]
+        self.assertIn("try snapshots.commit(", metadata_commit)
+        self.assertIn("catch SourceIdentityFailure.uncertain", metadata_commit)
+        self.assertIn("blockUncertainStorage(for: source)", metadata_commit)
         self.assertNotIn("verifyEmbyConnection(id)", update)
         switch = source.split("func switchEmbyRoute", 1)[1].split("func refreshEmbyRoutes", 1)[0]
         self.assertIn("prepareRouteAuthorization", switch)
