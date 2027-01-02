@@ -81,7 +81,13 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 
 同一 mandatory 入口随后执行独立计数的 8 组 REVIEW_REMEDIATION_BEHAVIORS：删除 snapshot 写前失败的持久撤销与冷恢复、首条意图/坏标记故障、正常删除重建与其他来源隔离、删除时 PublicInfo/Users/密码验证迟到、生产候选编辑及刷新两入口的完整候选/旧值/持续读失败/第三值矩阵、授权页作业在各验证阶段取消，以及旧页取消不影响新 attempt。测试直接调用 SourceLibrary、SourceRevocationStorage、EmbyAccountStore 和实际页面使用的 EmbyAuthorizationOperation；保留原 25+9 组全部断言。缺少 swiftc 时 mandatory 入口失败，8 组不得计通过或 skip。页面真实关闭和父页移除仍需 Apple UI 验证。
 
-unknown保存现在也写独立撤销标记：持续读失败恢复后，即使snapshot完整，冷建仍不得发凭据；必须明确重新登录写新匹配binding。主授权及候选编辑/刷新均有生产入口回归，包含读回更早完整snapshot这一第三值；首个隔离标记也不可写时仍须提示仅当前进程停用。原冷恢复检查先验证隔离和零请求，再经显式认证验证精确新槽与稳定记录身份，不按任意完整snapshot自动补权。
+主授权、切线、候选编辑/刷新及通用 active 来源保存先确认 per-source prepared 意图，再写 snapshot，确认 target/abortOld 才收束。故障回归覆盖两个 metadata 生产入口：确认 old、确认 target、unknown 后恢复为本次 old/完整 candidate/更早完整第三值、坏值、持续读失败、意图写前/写后抛错/读失败/坏值、终态写前/写后抛错、后续 marker 不可写及所有屏障均无法确认。确认 old 仍保 active，写后抛错但完整 target/终态读回仍可成功；prepared 已确认时后续 marker 写失败不允许冷建复活。未确认任何屏障时保留诚实的当次停用边界，不把它计作持久撤销成功。
+
+sourceCommitInterruptionChecks 从真实生产提交的 prepared 写后、snapshot 写后读回前、unknown 判定后 marker 写前、完整终态写后捕获合成存储字节与精确槽，以全新 accounts/library/cache 冷建。它覆盖这些有名边界的确定性切片，不能冒称任意进程终止或真实掉电实验。主保存、通用 persist、编辑和刷新分别执行该检查，组数仍为 25/9/8，不将子矩阵重复相加。
+
+metadataPendingChecks 分别经 updateEmbyRoutes/refreshEmbyRoutes，保留旧页 PublicInfo 与新页 PublicInfo/Users/密码 POST 挂起，注入 metadata uncertain；不 cancel 当前挂起页也须因 fence/lease 退休拒绝迟到发送和提交。旧页取消/迟到 finally 在新的明确恢复作业仍挂起时释放，要求新作业不被取消、snapshot/槽不被覆盖，再确认新登录和冷恢复。这些是 metadata 回归，不能以 removalPendingChecks 的删除场景代替；实际 SwiftUI 关闭、父页移除仍须 Apple UI 证据。
+
+assertQuarantined 直接驱动旧 client 的 token GET、包含合成密码 body/代理头/query 的 POST、冷建 client 获取、reload/连接检查及无密码保存，要求过滤前 transport 账本零新准入。接收侧可以完成退役前已经准入的 request ID，但不能出现新 ID；禁止用接收数量增加直接推断冷建重新准入，也不按 host 或 phase 过滤掉不合规发送。IDENTITY_ADMISSION_BOUNDARY/IDENTITY_COMMIT_CUT 是执行时证据；只定义代码或缺 Swift 不得写 PASS。原始账本的 TaskLocal phase 只标测试发起操作，尚无引擎 parent-hop/OS socket 或每条发送的不可变生产身份全链关联。
 
 HTTP fixture 在 parse_request 成功后、方法分派和任何路径判断前记录全部已解析 HTTP 方法，包括 DELETE 和未支持方法；账本含独立请求 ID、原始头/body、响应状态和 Location。Python 回环回归覆盖这些记账行为，原 Swift HTTP runner 的 15 动作、12 图片契约及越界拒绝断言继续保留。该账本没有观察 Swift activation 或引擎内部跳次，不能把本地请求 ID 当作生产身份关联证明。
 

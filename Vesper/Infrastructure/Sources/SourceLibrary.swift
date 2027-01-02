@@ -177,7 +177,8 @@ final class SourceLibrary: ObservableObject {
         self.adapter = adapter
         self.accounts = accounts; self.repository = repository; self.cache = cache
         let storage = storage ?? DefaultsIdentityStorage(defaults)
-        snapshots = SourceSnapshotStorage(storage: storage)
+        let snapshots = SourceSnapshotStorage(storage: storage)
+        self.snapshots = snapshots
         let revocations = SourceRevocationStorage(storage: storage)
         self.revocations = revocations
         _ = PlaybackRecordPersistence(storage: storage) // Freeze v1 before publishing any new sources.
@@ -198,6 +199,7 @@ final class SourceLibrary: ObservableObject {
             guard source.kind == .emby else { return true }
             do {
                 let permitted = try revocations.current(source.id) == source.embyBinding?.revocationID
+                    && snapshots.permitsColdRestore(source)
                 if !permitted { pendingRevocation = true }
                 return permitted
             }
@@ -421,7 +423,7 @@ final class SourceLibrary: ObservableObject {
     }
 
     private func commitRouteMetadata(_ updated: [MediaSource], source: MediaSource) throws {
-        do { try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID)) }
+        do { try snapshots.commit(SourceSnapshot(sources: updated, selectedID: selectedID), guarding: source.id) }
         catch SourceIdentityFailure.uncertain {
             blockUncertainStorage(for: source)
             throw SourceIdentityFailure.uncertain
@@ -440,7 +442,9 @@ final class SourceLibrary: ObservableObject {
             try revocations.revoke(source.id)
             removalFailureMessage = VesperLocalization.string("来源已停用。请重试移除，或在编辑来源中重新明确登录。")
         } catch {
-            removalFailureMessage = VesperLocalization.string("撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。")
+            removalFailureMessage = (try? snapshots.hasPreparedIntent(source.id)) == true
+                ? VesperLocalization.string("来源已停用。请重试移除，或在编辑来源中重新明确登录。")
+                : VesperLocalization.string("撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。")
         }
     }
 
@@ -686,7 +690,8 @@ final class SourceLibrary: ObservableObject {
     private func persist() {
         guard !sourceStorageBlocked else { storageFailed = true; return }
         do {
-            try snapshots.commit(SourceSnapshot(sources: sources, selectedID: selectedID))
+            try snapshots.commit(SourceSnapshot(sources: sources, selectedID: selectedID),
+                guarding: sources.filter { $0.kind == .emby && $0.isAccessCurrent }.map(\.id))
             storageFailed = false
         } catch SourceIdentityFailure.uncertain {
             for source in sources where source.kind == .emby {

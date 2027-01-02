@@ -19,7 +19,7 @@
 
 数据 namespace 与凭据 revision / activation 分开。每次重新认证写不可变 Keychain 新槽，旧来源只能取得自己的精确槽；启动也只恢复 snapshot 指向且逐字段匹配的槽。旧版来源需要显式重认证，无匹配槽时停用认证请求，不按 UUID 找最近 token。旧槽保留用于恢复，不复制凭据到偏好或报告。
 
-SourceSaveFence 捕获保存 attempt、配置 revision 与预期 activation；认证/线路发现返回后及同步提交前均检查。SourceBindingCommit 先准备候选槽，再发布单值 sources.snapshot.v2 并读回。写入报错但读回是完整候选时按成功提交处理；读回仍旧值则保留旧状态；无法判断时停用来源并提示恢复。UserDefaults 读回不是 fsync，也不构成跨 Keychain 事务。
+SourceSaveFence 捕获保存 attempt、配置 revision 与预期 activation；认证/线路发现返回后及同步提交前均检查。SourceBindingCommit 先准备并核对候选槽，经 SourceSnapshotStorage 确认来源专用 prepared 意图后，才写 sources.snapshot.v2。写入报错但读回是完整候选时，确认 target 终态后仍可成功；读回逐字旧值时，确认本代 abortOld 后保留旧 active。无法判断或终态无法确认时停用来源并提示恢复。整个提交段不含 await；UserDefaults 读回不是 fsync，也不构成跨 Keychain 事务。
 
 provider、HTTP 发送/响应、记录提交、mutation、report/stop/transcode、Trakt 队列及播放器恢复/预载都携带原租约。重新认证会让所有旧租约失效，包括 A→B→A；取消只辅助释放资源。已经发送的请求只能持有旧凭据快照，结果不能发布到新身份。同身份播放先 checkpoint，提交后用新上下文显式重载；旧未发送的停止/清理请求跳过，服务端可能需要超时回收。
 
@@ -44,7 +44,7 @@ provider、HTTP 发送/响应、记录提交、mutation、report/stop/transcode�
 
 ## 精确线路授权与切换
 
-来源只持有一个已明确授权的 active endpoint。EmbyEndpoint 按协议、规范化主机、有效端口与服务前缀形成精确范围；不同代理前缀分别确认。配置地址不接受 query、fragment、userinfo、控制字符、点段或编码分隔符。私网 HTTP 通过 inet_pton 的实际 IPv4/IPv6 分类，不能根据 fc/fd 字符串或 .local 等后缀放行。此切片尚无 HTTP hostname 实际连接绑定，因此保留旧文字但要求 HTTPS 或私网 IP；IPv6 zone 与 mapped IPv4 也尚不支持。
+来源只持有一个已明确授权的 active endpoint。EmbyEndpoint 按协议、规范化主机、有效端口与服务前缀形成精确范围；不同代理前缀分别确认。配置地址不接受 query、fragment、userinfo、控制字符、点段或编码分隔符。私网 HTTP 通过 inet_pton 的实际 IPv4/IPv6 分类，不能根据 fc/fd 字符串或 .local 等后缀放行。当前尚无 HTTP hostname 实际连接绑定，合法 LAN hostname/localhost 兼容仍未完成；只拒绝这些地址不满足完整兼容目标，不能据此验收此切片。IPv6 zone 与 mapped IPv4 也尚不支持。
 
 来源页和媒体页的线路菜单共用 EmbyEndpointAuthorizationSheet。用户确认精确地址和账号后，EmbyEndpointConsent 捕获当时 activation；单独开启的代理头只能来自本次输入。新登录只发送本次密码与该输入；空用户/空密码的「访客连接」是单独明确动作，密码失败不转访客。线路编辑与 ServerDomains 发现仅更新候选，同名刷新不改变 active、授权或 Keychain。
 
@@ -54,7 +54,11 @@ SourceSaveFence 的进程内 lease 在真实客户端发送前、响应后和保
 
 授权页持有 EmbyAuthorizationOperation；工具栏关闭与 onDisappear 都同步废止该页独有的 attempt，再取消作业。consent 将该 attempt 作为保存 ticket 的父租约，贯穿 PublicInfo、Users/密码验证和提交，不能只依赖 Task 取消。旧页清理只废止其独有租约，不按 sourceID 取消后来的新验证。SwiftUI 的实际退出交互仍需 Apple 环境验证。
 
-updateEmbyRoutes 和 refreshEmbyRoutes 与账号保存使用相同的 uncertain 处理：完整候选读回可成功；旧值读回为失败并保留旧 active；持续读失败或第三值使当前来源 context 与待验证 attempt 失效，同时阻止后续来源保存。此时还要写来源独立的撤销标记，使重启后完整可读的旧值或候选snapshot也无法自动恢复凭据；必须明确重新登录，用新binding/精确槽匹配该标记。若连隔离标记也无法确认写入，提示仅当次停用，不能许诺跨重启撤销。
+updateEmbyRoutes 和 refreshEmbyRoutes 与账号保存使用相同的 uncertain 处理：完整候选读回可成功；旧值读回为失败并保留旧 active；持续读失败或第三值使当前来源 context 与待验证 attempt 失效，同时阻止后续来源保存。正式 snapshot 写入前已有来源独立的 prepared 意图；unknown 不收束它，并尽力另写永久撤销标记，因此即使在判定 unknown 到写撤销标记之间终止，重启后完整可读的旧值或候选 snapshot 也不能直接恢复凭据。必须明确重新登录，用新 binding/精确槽及可靠保存的终态恢复。后续撤销标记不可写但 prepared 可确认时仍停用；所有隔离证据均无法确认时，提示仅当次停用，不能许诺跨重启撤销。
+
+sources.commitIntent.v1/<sourceUUID> 仅保留 version、来源、随机 operationID/predecessor、目标 snapshot commitID、prepared/target/abortOld 及无秘密的 binding、grant ID、规范 endpoint 引用，不存密码、token、代理头或 query，也不对整个 snapshot 派生授权摘要。冷建在 accounts.restore、reload、连接检查前同时核对意图及撤销标记；prepared、坏值、读失败或授权引用不匹配均阻止本来源自动恢复。终态按来源授权引用匹配，不把共享 snapshot.commitID 当所有来源的长期版本；后来其他来源的正常保存不会作废本源。意图始终以新终态替换，不删除 key；旧页 finally 只能使自己的 lease 失效。通用选择/图标/排序保存也先保护其仍 active 的 Emby 来源，已隔离来源的屏障保持原样。
+
+这是新增写入的正常中断窗口防护，没有重新决定旧 schema 迁移：缺意图仍沿既有撤销标记/精确槽政策，旧 nil binding 与从未标记或证据丢失的区分问题仍待单列决议；非 nil revocation binding 丢 marker 则拒绝。没有正常删除安全 key 的路径证据，也不承诺抵抗全部介质回滚。终态写后若读失败，当前进程仍退役并尝试撤销；后来冷建只有实际可读的终态及精确授权引用/槽全部匹配才能作出零网络确认，不能把任意完整 snapshot 当恢复依据。真实断电、任意指令间终止及 Apple 设备耐久性尚未实测。
 
 移除 Emby 来源先退役当前 context 和待验证 attempt，再独立写入 sources.revocation.v1/<sourceUUID>，读回 version/sourceID/随机 revocationID 后才提交删除 snapshot。该标记永久保留，冷恢复要求 binding.revocationID 与标记相等；旧 grant 因不匹配不能自动恢复。snapshot 写前失败时来源、隐私标记、原始配置字节、个人记录和不可变精确槽均保留，来源停用并提示重试；明确重新登录可用新凭据槽绑定当前撤销标记，保持原 namespace。标记缺损或读取失败只阻止本来源恢复，不影响其他来源。正常移除也保留 Emby 个人记录与精确槽。
 

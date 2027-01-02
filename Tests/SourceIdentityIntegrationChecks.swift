@@ -196,6 +196,41 @@ final class IdentityTransportLog: @unchecked Sendable {
         var item = SourceIdentityChecks.item(source); item.isPlayed = played
         playback.currentItem = item; playback.queue = [item]
     }
+    func assertQuarantined(_ source: MediaSource, oldClient: EmbyAPIClient, boundary: Int, label: String) async throws {
+        traceRequestsOnClose = true
+        let received = http.receivedEvents.count
+        let admitted = Set(transportLog.events.prefix(boundary).map(\.id))
+        try check(!source.isAccessCurrent, "Quarantined source has no current capability: " + label)
+        try fails { _ = try accounts.client(for: source) }
+        do { _ = try await oldClient.get("IdentityProbe"); throw CheckFailure.assertion("Retired token sent: " + label) }
+        catch SourceIdentityFailure.stale { }
+        var raw = URLRequest(url: oldClient.baseURL.appendingPathComponent("IdentityProbe"))
+        var parts = URLComponents(url: raw.url!, resolvingAgainstBaseURL: false)!
+        parts.queryItems = [.init(name: "api_key", value: "synthetic-quarantine-query")]
+        raw.url = parts.url; raw.httpMethod = "POST"
+        raw.httpBody = Data("synthetic-quarantine-password".utf8)
+        raw.allHTTPHeaderFields = oldClient.requestHeaders(accept: "application/json")
+        raw.setValue("synthetic-quarantine-proxy", forHTTPHeaderField: "X-Quarantine-Proxy")
+        do { _ = try await oldClient.data(for: raw); throw CheckFailure.assertion("Retired password/proxy/query sent: " + label) }
+        catch SourceIdentityFailure.stale { }
+        library.reload(); library.testRouteLatencies()
+        do { try await library.saveEmby(source.id, configuration: source.emby!, password: nil)
+            throw CheckFailure.assertion("Unattended quarantine recovery accepted: " + label)
+        } catch EmbyError.authentication { } catch SourceIdentityFailure.corrupt { }
+        await Task.yield()
+        try check(transportLog.events.count == boundary, "Unknown cold/runtime source admits zero new token/password/proxy/query transport calls: " + label)
+        try check(http.receivedEvents.dropFirst(received).allSatisfy { admitted.contains($0.id) },
+                  "Every late sink request was admitted before quarantine: " + label)
+        let row: [String: Any] = ["label": label, "sourceID": source.id.uuidString,
+            "namespace": source.recordNamespace ?? "",
+            "retiredActivation": oldClient.operationContext?.binding.activationID.uuidString ?? "",
+            "retiredRevision": oldClient.operationContext?.binding.credentialRevision.uuidString ?? "",
+            "transportBoundary": boundary, "transportCount": transportLog.events.count,
+            "receivedBoundary": received, "receivedCount": http.receivedEvents.count]
+        var bytes = Data("IDENTITY_ADMISSION_BOUNDARY ".utf8)
+        bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)
+        FileHandle.standardOutput.write(bytes)
+    }
     func close() {
         if traceRequestsOnClose {
             for event in transportLog.events {
@@ -394,6 +429,7 @@ extension SourceIdentityChecks {
 
     @MainActor static func sourceFailureIntegration() async throws {
         let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+        f.traceRequestsOnClose = true
         let a = try await f.save()
         f.play(a)
         let original = values.values[SourceSnapshotStorage.key], oldSlots = f.vault.records
@@ -420,18 +456,18 @@ extension SourceIdentityChecks {
         do { _ = try await f.save(); throw CheckFailure.assertion("Missing authentication fields accepted") } catch EmbyError.authentication { }
         f.http.missingAuthentication = false
         try check(f.library.sources[0].embyBinding == b.embyBinding, "Missing fields preserve prior identity")
+        let retiredClient = try f.accounts.client(for: f.library.sources[0])
         var inaccessible = false
         values.beforeRead = { key in if inaccessible && key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
         values.afterWrite = { key, _ in if key == SourceSnapshotStorage.key { inaccessible = true; throw CheckFailure.injected } }
         do { _ = try await f.save(); throw CheckFailure.assertion("Uncertain result accepted") } catch SourceIdentityFailure.uncertain { }
         try check(f.library.storageFailed && !f.library.sources[0].isAccessCurrent, "Real unknown commit fails closed")
+        let admissionBoundary = f.transportLog.events.count
         inaccessible = false; values.beforeRead = nil; values.afterWrite = nil
         f.restart()
-        let quarantined = f.library.sources[0], requestsBeforeRecovery = f.http.requests.count
+        let quarantined = f.library.sources[0]
         try check(!quarantined.isAccessCurrent && quarantined.emby?.userID == "U1", "Readable candidate remains quarantined until explicit recovery")
-        try fails { _ = try f.accounts.client(for: quarantined) }
-        await Task.yield()
-        try check(f.http.requests.count == requestsBeforeRecovery, "Unknown real save cannot recover credentials merely by restarting")
+        try await f.assertQuarantined(quarantined, oldClient: retiredClient, boundary: admissionBoundary, label: "main-save/cold-unknown")
         _ = try await f.save(password: "explicit-after-unknown-save")
         f.restart()
         try check(f.library.sources[0].isAccessCurrent && f.library.sources[0].emby?.userID == "U1", "Later cold read restores complete candidate, never a latest-token guess")
@@ -448,6 +484,8 @@ extension SourceIdentityChecks {
         let authenticated = legacy.library.sources.first { $0.id == emby.id }!
         try check(legacy.records.legacyHistory.count == 1 && legacy.records.storedProgress(for: item(authenticated).id) == nil,
                   "Real legacy reauthentication cannot claim old Emby progress/history")
+        try await sourceCommitInterruptionChecks(operation: "save")
+        try await sourceCommitInterruptionChecks(operation: "persist")
     }
 
     @MainActor static func migrationIntegrationMatrix() async throws {

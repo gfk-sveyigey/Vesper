@@ -197,7 +197,9 @@ extension SourceIdentityChecks {
     @MainActor static func routeStorageChecks() async throws {
         for fault in ["slot", "before", "after", "uncertain"] {
             let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            f.traceRequestsOnClose = true
             let a = try await f.save(), raw = values.values[SourceSnapshotStorage.key], target = "https://s1-backup.fixture.invalid"
+            let oldClient = try f.accounts.client(for: a)
             var unreadable = false
             if fault == "slot" { f.vault.failAdd = true }
             if fault == "before" { values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key { throw CheckFailure.injected } } }
@@ -212,15 +214,13 @@ extension SourceIdentityChecks {
                 if fault == "uncertain" { try check(f.library.storageFailed && !a.isAccessCurrent, "Unknown result retires network capability") }
                 else { try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == raw, "Precommit failure keeps exact old active") }
             }
+            let admissionBoundary = f.transportLog.events.count
             unreadable = false; values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil; f.vault.failAdd = false
             f.restart()
             let restored = f.library.sources[0]
             if fault == "uncertain" {
-                let before = f.http.requests.count
                 try check(!restored.isAccessCurrent && restored.recordNamespace == a.recordNamespace, "Uncertain authorization stays quarantined after a readable cold reconstruction")
-                try fails { _ = try f.accounts.client(for: restored) }
-                await Task.yield()
-                try check(f.http.requests.count == before, "Cold uncertain authorization sends zero credentials")
+                try await f.assertQuarantined(restored, oldClient: oldClient, boundary: admissionBoundary, label: "route-authorization/cold-unknown")
                 _ = try await f.save(password: "new-explicit-recovery")
                 f.restart()
                 try check(f.library.sources[0].isAccessCurrent, "Explicit login can supersede the durable uncertainty marker")
@@ -449,80 +449,248 @@ extension SourceIdentityChecks {
         }
     }
 
-    @MainActor static func routeEditCommitChecks() async throws { try await routeMetadataCommitChecks(refresh: false) }
-    @MainActor static func routeRefreshCommitChecks() async throws { try await routeMetadataCommitChecks(refresh: true) }
+    @MainActor static func routeEditCommitChecks() async throws {
+        try await routeMetadataCommitChecks(refresh: false)
+        try await sourceCommitInterruptionChecks(operation: "edit")
+        try await metadataPendingChecks(refresh: false)
+    }
+    @MainActor static func routeRefreshCommitChecks() async throws {
+        try await routeMetadataCommitChecks(refresh: true)
+        try await sourceCommitInterruptionChecks(operation: "refresh")
+        try await metadataPendingChecks(refresh: true)
+    }
     @MainActor static func routeMetadataCommitChecks(refresh: Bool) async throws {
-        for fault in ["before", "after", "unreadable", "third", "third-old", "quarantine-unwritable"] {
+        for fault in ["before", "after", "unreadable", "unreadable-old", "third", "third-old", "quarantine-unwritable",
+                      "intent-before", "intent-after", "intent-unreadable", "intent-third", "resolve-before", "resolve-after", "all-barriers-unwritable"] {
             let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            f.traceRequestsOnClose = true
             let a = try await f.save(), older = values.values[SourceSnapshotStorage.key], client = try f.accounts.client(for: a)
             try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress, name: "confirmed current metadata")])
-            let old = values.values[SourceSnapshotStorage.key]
-            let candidate = "https://s1-new-candidate.fixture.invalid"
+            let old = values.values[SourceSnapshotStorage.key], slots = f.vault.records
+            let candidate = "https://s1-new-candidate.fixture.invalid", intentKey = SourceCommitIntentStorage.key(a.id)
             f.http.routes = [["name": "new", "url": candidate]]
-            var unreadable = false
-            values.beforeWrite = { key, _ in
+            var unreadable = false, intentUnreadable = false
+            values.beforeWrite = { key, bytes in
                 if key == SourceSnapshotStorage.key && fault == "before" { throw CheckFailure.injected }
-                if key == SourceRevocationStorage.key(a.id) && fault == "quarantine-unwritable" { throw CheckFailure.injected }
+                if key == SourceRevocationStorage.key(a.id) && ["quarantine-unwritable", "all-barriers-unwritable"].contains(fault) { throw CheckFailure.injected }
+                if key == intentKey {
+                    let intent = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes)
+                    if fault == "all-barriers-unwritable" { intentUnreadable = true; throw CheckFailure.injected }
+                    if fault == "intent-before" && intent.phase == .prepared { throw CheckFailure.injected }
+                    if fault == "resolve-before" && intent.phase != .prepared { throw CheckFailure.injected }
+                }
             }
-            values.afterWrite = { key, _ in
+            values.afterWrite = { key, bytes in
+                if key == intentKey {
+                    let intent = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes)
+                    if intent.phase == .prepared {
+                        if fault == "intent-unreadable" { intentUnreadable = true }
+                        if fault == "intent-third" { values.values[key] = Data("corrupt-prepared-intent".utf8) }
+                        if fault == "intent-after" { throw CheckFailure.injected }
+                    } else if fault == "resolve-after" { throw CheckFailure.injected }
+                }
                 guard key == SourceSnapshotStorage.key else { return }
                 if fault == "third" { values.values[key] = Data("unrelated-third-value".utf8) }
                 if fault == "third-old" { values.values[key] = older }
-                if fault == "unreadable" || fault == "quarantine-unwritable" { unreadable = true }
+                if fault == "unreadable-old" { values.values[key] = old }
+                if ["unreadable", "unreadable-old", "quarantine-unwritable"].contains(fault) { unreadable = true }
                 if fault == "after" || unreadable { throw CheckFailure.injected }
             }
-            values.beforeRead = { key in if key == SourceSnapshotStorage.key && unreadable { throw CheckFailure.injected } }
+            values.beforeRead = { key in
+                if key == SourceSnapshotStorage.key && unreadable || key == intentKey && intentUnreadable { throw CheckFailure.injected }
+            }
             let outcome = await Task {
                 if refresh { try await f.library.refreshEmbyRoutes(a.id) }
                 else { try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress), .init(address: candidate)]) }
             }.result
-            if fault == "after" {
+            let succeeds = ["after", "intent-after", "resolve-after"].contains(fault)
+            let confirmsOld = ["before", "intent-before"].contains(fault)
+            if succeeds {
                 try outcome.get()
                 try check(a.isAccessCurrent && f.library.sources[0].emby!.backupRoutes.contains(candidate),
-                          "Full candidate readback accepts legitimate route metadata refresh")
+                          "Full candidate and terminal readback accept legitimate route metadata refresh")
             } else {
                 if case .success = outcome { throw CheckFailure.assertion("Metadata fault accepted: " + fault) }
-                if fault == "before" {
-                    try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == old, "Old readback retains confirmed old active")
+                if confirmsOld {
+                    try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == old, "Confirmed old safely aborts without retiring the active grant")
                 } else {
                     try check(f.library.storageFailed && !a.isAccessCurrent, "Uncertain route metadata retires old operation context")
-                    if fault == "quarantine-unwritable" {
+                    if fault == "all-barriers-unwritable" {
                         try check(f.library.removalFailureMessage == VesperLocalization.string("撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。"),
-                                  "Unwritable quarantine must disclose its current-session-only guarantee")
-                    } else {
-                        try check(try SourceRevocationStorage(storage: values).current(a.id) != nil, "Uncertain result has a durable cold-restore barrier")
+                                  "No confirmed durable barrier must disclose its current-session-only guarantee")
+                    } else if fault == "quarantine-unwritable" {
+                        try check(try SourceSnapshotStorage(storage: values).hasPreparedIntent(a.id), "Prepared evidence survives a failed follow-up quarantine marker write")
                     }
-                    let before = f.http.requests.count
-                    try fails { _ = try f.accounts.client(for: f.library.sources[0]) }
-                    do { _ = try await client.get("IdentityProbe"); throw CheckFailure.assertion("Uncertain old client sent") }
-                    catch SourceIdentityFailure.stale { }
+                    let boundary = f.transportLog.events.count
+                    try await f.assertQuarantined(f.library.sources[0], oldClient: client, boundary: boundary, label: "metadata/runtime/" + fault)
                     do { try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress)]); throw CheckFailure.assertion("Uncertain storage accepted another edit") }
                     catch SourceIdentityFailure.corrupt { }
                     do { try await f.library.refreshEmbyRoutes(a.id); throw CheckFailure.assertion("Uncertain storage accepted another refresh") }
                     catch SourceIdentityFailure.corrupt { }
-                    try check(f.http.requests.count == before, "No new request admission while storage is uncertain")
+                    if unreadable || intentUnreadable {
+                        f.restart()
+                        try check(f.library.storageFailed && f.library.sources.allSatisfy { !$0.isAccessCurrent }, "Persistent read failure cannot activate a cold source")
+                        await Task.yield()
+                        try check(f.transportLog.events.count == boundary, "Unreadable cold storage admits no new transport calls")
+                    }
                 }
             }
             values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil
+            let boundary = f.transportLog.events.count
             f.restart()
             if fault == "third" { try check(f.library.sources.isEmpty && f.library.storageFailed, "Unrelated bytes cannot restore any capability") }
-            else if fault == "unreadable" || fault == "third-old" {
-                let restored = f.library.sources[0], before = f.http.requests.count
-                try check(!restored.isAccessCurrent && restored.recordNamespace == a.recordNamespace, "Uncertain route metadata remains quarantined even after complete snapshot readback at restart")
-                try fails { _ = try f.accounts.client(for: restored) }
-                await Task.yield()
-                try check(f.http.requests.count == before, "Durable metadata quarantine rejects all cold credential requests")
+            else if !succeeds && !confirmsOld && fault != "all-barriers-unwritable" {
+                let restored = f.library.sources[0]
+                try check(restored.recordNamespace == a.recordNamespace, "Quarantine preserves the data namespace")
+                try await f.assertQuarantined(restored, oldClient: client, boundary: boundary, label: "metadata/cold/" + fault)
                 _ = try await f.save(password: "new-explicit-recovery")
                 f.restart()
-                try check(f.library.sources[0].isAccessCurrent, "Explicit login recovers only the new matched binding after uncertainty")
-            }
-            else {
+                try check(f.library.sources[0].isAccessCurrent && f.library.sources[0].embyBinding?.credentialRevision != a.embyBinding?.credentialRevision,
+                          "Only reliably saved explicit authentication recovers the new exact binding")
+            } else {
                 let restored = f.library.sources[0]
                 try check(restored.isAccessCurrent && restored.emby?.serverAddress == a.emby?.serverAddress,
                           "Cold full-value confirmation restores only the original active endpoint")
-                try check(restored.emby!.backupRoutes.contains(candidate) == (fault != "before"), "Cold candidate metadata follows confirmed snapshot")
+                try check(restored.emby!.backupRoutes.contains(candidate) == succeeds, "Cold candidate metadata follows the confirmed snapshot")
             }
-            try check(!f.http.requests.contains { $0.url?.host == "s1-new-candidate.fixture.invalid" }, "No candidate is probed or automatically authorized")
+            try check(slots.allSatisfy { f.vault.records[$0.key] == $0.value }, "All preexisting immutable slots remain intact")
+            try check(!f.transportLog.events.contains { $0.request.url?.host == "s1-new-candidate.fixture.invalid" }, "Unfiltered transport ledger contains no candidate probes")
+        }
+    }
+
+    @MainActor static func sourceCommitInterruptionChecks(operation: String) async throws {
+        for unknown in [false, true] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            f.traceRequestsOnClose = true
+            let a = try await f.save(), old = values.values[SourceSnapshotStorage.key]
+            var cuts: [(String, [String: Data], [String: EmbyCredentialRecord])] = []
+            var unreadable = false
+            let key = SourceCommitIntentStorage.key(a.id)
+            values.afterWrite = { written, bytes in
+                if written == key {
+                    let intent = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes)
+                    cuts.append((intent.phase == .prepared ? "prepared-before-snapshot" : "confirmed-terminal", values.values, f.vault.records))
+                }
+                if written == SourceSnapshotStorage.key {
+                    cuts.append(("snapshot-before-readback", values.values, f.vault.records))
+                    if unknown { unreadable = true; throw CheckFailure.injected }
+                }
+            }
+            values.beforeRead = { read in if read == SourceSnapshotStorage.key && unreadable { throw CheckFailure.injected } }
+            values.beforeWrite = { written, _ in
+                if unknown && written == SourceRevocationStorage.key(a.id) {
+                    cuts.append(("unknown-before-quarantine-marker", values.values, f.vault.records))
+                    throw CheckFailure.injected
+                }
+            }
+            let outcome = await Task {
+                if operation == "save" { _ = try await f.save(password: "interrupted-explicit-input") }
+                else if operation == "persist" { f.library.select(a.id) }
+                else if operation == "refresh" { try await f.library.refreshEmbyRoutes(a.id) }
+                else { try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress, name: "edited")]) }
+            }.result
+            if unknown {
+                if operation == "persist" { try check(f.library.storageFailed && !a.isAccessCurrent, "Shared persist also retires an uncertain source") }
+                else if case .success = outcome { throw CheckFailure.assertion("Interrupted unknown commit reported success") }
+                try check(cuts.map { $0.0 } == ["prepared-before-snapshot", "snapshot-before-readback", "unknown-before-quarantine-marker"], "All normal writable unknown-window boundaries were captured")
+            } else {
+                try outcome.get()
+                try check(cuts.map { $0.0 } == ["prepared-before-snapshot", "snapshot-before-readback", "confirmed-terminal"], "Prepared precedes snapshot and exact terminal follows it")
+            }
+            for (phase, stored, slots) in cuts {
+                let copy = MemoryValues(); copy.values = stored
+                let cold = IdentityIntegrationFixture(storage: copy); defer { cold.close() }
+                cold.traceRequestsOnClose = true; cold.vault.records = slots; cold.restart()
+                let terminal = phase == "confirmed-terminal"
+                try check(cold.library.sources[0].isAccessCurrent == terminal, "Cold admission is blocked at every unfinished normal write boundary: " + operation + "/" + phase)
+                if !terminal {
+                    try fails { _ = try cold.accounts.client(for: cold.library.sources[0]) }
+                    cold.library.reload(); cold.library.testRouteLatencies()
+                    await Task.yield()
+                    try check(cold.transportLog.events.isEmpty, "Cold prepared cut admits zero requests of any method or secret kind")
+                }
+                try check(copy.values[SourceSnapshotStorage.key] == stored[SourceSnapshotStorage.key] && cold.vault.records == slots,
+                          "Cold inspection preserves the exact interrupted bytes and all slots")
+                if phase == "prepared-before-snapshot" { try check(stored[SourceSnapshotStorage.key] == old, "Prepared is durable before any snapshot mutation") }
+                let row: [String: Any] = ["operation": operation, "unknown": unknown, "phase": phase, "active": terminal, "transportCount": cold.transportLog.events.count]
+                var bytes = Data("IDENTITY_COMMIT_CUT ".utf8)
+                bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)
+                FileHandle.standardOutput.write(bytes)
+            }
+        }
+    }
+
+    @MainActor static func metadataPendingChecks(refresh: Bool) async throws {
+        for phase in ["route-public", "route-user", "login-public", "login-password"] {
+            let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
+            f.traceRequestsOnClose = true
+            let a = try await f.save(), client = try f.accounts.client(for: a)
+            let oldGate = Gate(), gate = Gate(), oldDone = Gate(), done = Gate()
+            let oldPage = EmbyAuthorizationOperation(), newPage = EmbyAuthorizationOperation()
+            let target = "https://s1-pending.fixture.invalid"
+            var oldAccepted = false, accepted = false
+            f.http.publicGate = oldGate
+            oldPage.start { attempt in
+                do { try await f.library.switchEmbyRoute(a.id, address: target,
+                    consent: .init(address: target, expectedActivation: a.embyBinding?.activationID, attempt: attempt)); oldAccepted = true } catch { }
+                oldDone.open()
+            }
+            await oldGate.waitForEntry()
+            if phase.hasSuffix("public") { f.http.publicGate = gate }
+            if phase == "route-user" { f.http.userGate = gate }
+            if phase == "login-password" { f.http.authGate = gate }
+            newPage.start { attempt in
+                do {
+                    if phase.hasPrefix("route") {
+                        try await f.library.switchEmbyRoute(a.id, address: target,
+                            consent: .init(address: target, expectedActivation: a.embyBinding?.activationID, attempt: attempt))
+                    } else {
+                        let config = f.configuration()
+                        try await f.library.saveEmby(a.id, configuration: config, password: "held-metadata-password",
+                            consent: .init(address: config.primaryRoute, expectedActivation: a.embyBinding?.activationID, attempt: attempt))
+                    }
+                    accepted = true
+                } catch { }
+                done.open()
+            }
+            await gate.waitForEntry()
+            var unreadable = false
+            values.afterWrite = { key, _ in if key == SourceSnapshotStorage.key { unreadable = true; throw CheckFailure.injected } }
+            values.beforeRead = { key in if unreadable && key == SourceSnapshotStorage.key { throw CheckFailure.injected } }
+            do {
+                if refresh { try await f.library.refreshEmbyRoutes(a.id) }
+                else { try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress, name: "uncertain")]) }
+                throw CheckFailure.assertion("Metadata uncertainty was accepted with pending " + phase)
+            } catch SourceIdentityFailure.uncertain { }
+            let raw = values.values[SourceSnapshotStorage.key], slots = f.vault.records, boundary = f.transportLog.events.count
+            values.beforeRead = nil; values.afterWrite = nil
+            f.restart()
+            try await f.assertQuarantined(f.library.sources[0], oldClient: client, boundary: boundary, label: "metadata/pending/" + phase)
+            let recovery = EmbyAuthorizationOperation(), recoveryGate = Gate(), recoveryDone = Gate()
+            var recovered = false
+            f.http.publicGate = recoveryGate
+            recovery.start { attempt in
+                do {
+                    let config = f.configuration()
+                    try await f.library.saveEmby(a.id, configuration: config, password: "fresh-explicit-after-metadata",
+                        consent: .init(address: config.primaryRoute, expectedActivation: a.embyBinding?.activationID, attempt: attempt))
+                    recovered = true
+                } catch { }
+                recoveryDone.open()
+            }
+            await recoveryGate.waitForEntry()
+            let recoveryBoundary = f.transportLog.events.count
+            oldPage.cancel(); oldGate.open(); gate.open()
+            await oldDone.hold(); await done.hold()
+            try recovery.attempt.requireCurrent()
+            try check(!accepted && !oldAccepted && f.transportLog.events.count == recoveryBoundary
+                && values.values[SourceSnapshotStorage.key] == raw && f.vault.records == slots,
+                      "Metadata retires pending old/new pages; late PublicInfo/Users/password cannot send or commit, or cancel a newer recovery")
+            recoveryGate.open(); await recoveryDone.hold()
+            try check(recovered && f.library.sources[0].isAccessCurrent, "New explicit operation survives retired page cleanup")
+            f.restart()
+            try check(f.library.sources[0].isAccessCurrent && f.library.sources[0].recordNamespace == a.recordNamespace,
+                      "Reliable explicit metadata recovery alone restores the new matched grant")
         }
     }
 
