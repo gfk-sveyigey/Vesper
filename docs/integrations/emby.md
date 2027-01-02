@@ -54,7 +54,7 @@ SourceSaveFence 的进程内 lease 在真实客户端发送前、响应后和保
 
 授权页持有 EmbyAuthorizationOperation；工具栏关闭与 onDisappear 都同步废止该页独有的 attempt，再取消作业。consent 将该 attempt 作为保存 ticket 的父租约，贯穿 PublicInfo、Users/密码验证和提交，不能只依赖 Task 取消。旧页清理只废止其独有租约，不按 sourceID 取消后来的新验证。SwiftUI 的实际退出交互仍需 Apple 环境验证。
 
-updateEmbyRoutes 和 refreshEmbyRoutes 与账号保存使用相同的 uncertain 处理：完整候选读回可成功；旧值读回为失败并保留旧 active；持续读失败或第三值使当前来源 context 与待验证 attempt 失效，同时阻止后续来源保存。重新启动只有完整、可读的 snapshot 和精确槽才可能创建新的 context；不能继续使用不确定提交前的旧 context。
+updateEmbyRoutes 和 refreshEmbyRoutes 与账号保存使用相同的 uncertain 处理：完整候选读回可成功；旧值读回为失败并保留旧 active；持续读失败或第三值使当前来源 context 与待验证 attempt 失效，同时阻止后续来源保存。此时还要写来源独立的撤销标记，使重启后完整可读的旧值或候选snapshot也无法自动恢复凭据；必须明确重新登录，用新binding/精确槽匹配该标记。若连隔离标记也无法确认写入，提示仅当次停用，不能许诺跨重启撤销。
 
 移除 Emby 来源先退役当前 context 和待验证 attempt，再独立写入 sources.revocation.v1/<sourceUUID>，读回 version/sourceID/随机 revocationID 后才提交删除 snapshot。该标记永久保留，冷恢复要求 binding.revocationID 与标记相等；旧 grant 因不匹配不能自动恢复。snapshot 写前失败时来源、隐私标记、原始配置字节、个人记录和不可变精确槽均保留，来源停用并提示重试；明确重新登录可用新凭据槽绑定当前撤销标记，保持原 namespace。标记缺损或读取失败只阻止本来源恢复，不影响其他来源。正常移除也保留 Emby 个人记录与精确槽。
 

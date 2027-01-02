@@ -1317,3 +1317,4 @@
 
 "撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。" = "No se pudo guardar la revocación. Esta fuente solo está desactivada durante esta sesión. Vuelve a quitarla antes de salir; al reiniciar podría recuperarse la autorización anterior.";
 "移除尚未保存。来源已停用，请重试移除，或在编辑来源中重新明确登录。" = "La eliminación aún no se ha guardado. La fuente está desactivada. Vuelve a quitarla o inicia sesión de nuevo en Editar fuente.";
+"来源已停用。请重试移除，或在编辑来源中重新明确登录。" = "La fuente está desactivada. Vuelve a quitarla o inicia sesión de nuevo en Editar fuente.";

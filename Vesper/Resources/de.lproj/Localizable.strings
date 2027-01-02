@@ -1317,3 +1317,4 @@
 
 "撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。" = "Der Widerruf konnte nicht gespeichert werden. Diese Quelle ist nur für diese Sitzung deaktiviert. Versuche das Entfernen vor dem Beenden erneut; ein Neustart kann die alte Freigabe wiederherstellen.";
 "移除尚未保存。来源已停用，请重试移除，或在编辑来源中重新明确登录。" = "Das Entfernen wurde noch nicht gespeichert. Die Quelle ist deaktiviert. Versuche es erneut oder melde dich unter „Quelle bearbeiten“ ausdrücklich neu an.";
+"来源已停用。请重试移除，或在编辑来源中重新明确登录。" = "Die Quelle ist deaktiviert. Versuche das Entfernen erneut oder melde dich unter „Quelle bearbeiten“ ausdrücklich neu an.";

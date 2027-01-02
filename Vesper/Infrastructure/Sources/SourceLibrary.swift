@@ -203,10 +203,9 @@ final class SourceLibrary: ObservableObject {
             }
             catch { revocationReadFailed = true; return false }
         }
-        if revocationReadFailed { storageFailed = true }
-        if pendingRevocation {
+        if revocationReadFailed || pendingRevocation {
             storageFailed = true
-            removalFailureMessage = VesperLocalization.string("移除尚未保存。来源已停用，请重试移除，或在编辑来源中重新明确登录。")
+            removalFailureMessage = VesperLocalization.string("来源已停用。请重试移除，或在编辑来源中重新明确登录。")
         }
         protectedSourceIDs = Set((defaults.stringArray(forKey: Self.protectedSourceIDsKey) ?? [])
             .compactMap(UUID.init(uuidString:)))
@@ -435,6 +434,14 @@ final class SourceLibrary: ObservableObject {
         connectionChecks.removeValue(forKey: source.id)?.cancel(); connectionGenerations[source.id] = nil
         sourceStorageBlocked = true; storageFailed = true
         didCommitSourceChange?(source, nil)
+        // Quarantine survives a readable snapshot on restart, whether it holds old or candidate bytes.
+        // A fresh explicit login must bind a new credential slot to this marker.
+        do {
+            try revocations.revoke(source.id)
+            removalFailureMessage = VesperLocalization.string("来源已停用。请重试移除，或在编辑来源中重新明确登录。")
+        } catch {
+            removalFailureMessage = VesperLocalization.string("撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。")
+        }
     }
 
     @discardableResult

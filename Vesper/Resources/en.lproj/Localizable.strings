@@ -1317,3 +1317,4 @@
 
 "撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。" = "Revocation could not be saved. This source is disabled for this session only. Retry removal before quitting; restarting may restore the old authorization.";
 "移除尚未保存。来源已停用，请重试移除，或在编辑来源中重新明确登录。" = "Removal has not been saved. The source is disabled. Retry removal, or explicitly sign in again in Edit Source.";
+"来源已停用。请重试移除，或在编辑来源中重新明确登录。" = "The source is disabled. Retry removal, or explicitly sign in again in Edit Source.";

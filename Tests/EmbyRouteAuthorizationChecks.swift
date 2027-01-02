@@ -42,23 +42,62 @@ extension SourceIdentityChecks {
 
     @MainActor static func routeDiscoveryChecks() async throws {
         let f = IdentityIntegrationFixture(); defer { f.close() }
-        let a = try await f.save()
+        f.traceRequestsOnClose = true
+        let a = try await IdentityRequestTrace.$phase.withValue("discovery/setup-primary") { try await f.save() }
+        await f.http.waitForResponse(phase: "discovery/setup-primary", path: "/emby/Users/U1/Views")
+        await f.http.waitForResponse(phase: "discovery/setup-primary", path: "/emby/Users/U1/Items/Resume")
         let primary = a.emby!.serverAddress
         try f.library.updateEmbyRoutes(a.id, routes: [.init(address: primary), .init(address: "https://s1-backup.fixture.invalid", name: "LAN")])
+        let admitted = Gate(), received = Gate(), backgroundPhase = "discovery/authorized-primary-reload"
+        f.http.delayedDelivery = (backgroundPhase, admitted, received)
+        IdentityRequestTrace.$phase.withValue(backgroundPhase) { f.library.reload() }
+        await admitted.waitForEntry()
+        await f.http.waitForResponse(phase: backgroundPhase, path: "/emby/Users/U1/Items/Resume")
+        let background = f.transportLog.events.first { $0.phase == backgroundPhase && $0.request.url?.path.hasSuffix("/Views") == true }!
+        let capturedClient = try f.accounts.client(for: a)
+        try check(background.request.url?.host == "s1.fixture.invalid" && background.request.httpMethod == "GET"
+            && background.request.value(forHTTPHeaderField: "X-Emby-Token") == capturedClient.token,
+                  "Controlled background request captures the authorized primary before switching")
         let backup = "https://s1-backup.fixture.invalid"
-        try await f.library.switchEmbyRoute(a.id, address: backup, consent: .init(address: backup, expectedActivation: f.library.sources[0].embyBinding?.activationID))
+        try await IdentityRequestTrace.$phase.withValue("discovery/explicit-backup-authorization") {
+            try await f.library.switchEmbyRoute(a.id, address: backup, consent: .init(address: backup, expectedActivation: f.library.sources[0].embyBinding?.activationID))
+        }
         let active = f.library.sources[0], grant = active.emby!.routeAuthorization
         f.http.routes = [["name": "LAN", "url": "https://evil.fixture.invalid"], ["name": "Fake S1", "url": "https://s1-lookalike.fixture.invalid"]]
         let before = f.http.requests.count
-        try await f.library.refreshEmbyRoutes(a.id)
+        let transportBoundary = f.transportLog.events.count
+        admitted.open(); await received.hold()
+        try check(f.http.requests.dropFirst(before).contains { $0.url?.host == "s1.fixture.invalid" },
+                  "Already admitted primary I/O deterministically arrives in the old unscoped discovery window")
+        let receivedBoundary = f.http.receivedEvents.count, discoveryPhase = "discovery/refresh-backup"
+        try await IdentityRequestTrace.$phase.withValue(discoveryPhase) { try await f.library.refreshEmbyRoutes(a.id) }
         let current = f.library.sources[0]
         try check(current.emby?.serverAddress == active.emby?.serverAddress && current.emby?.routeAuthorization == grant,
                   "Server same-label replacement cannot change selected endpoint or grant")
         try check(current.emby!.backupRoutes.contains("https://evil.fixture.invalid"), "Advertisement remains available as a candidate")
-        try check(f.http.requests.dropFirst(before).allSatisfy { $0.url?.host == "s1-backup.fixture.invalid" }, "Discovery never probes candidates")
+        let discoveryRequests = f.transportLog.events.filter { $0.phase == discoveryPhase }.map(\.request)
+        try check(discoveryRequests.map { $0.url!.path } == ["/emby/System/Info/Public", "/emby/Users/U1", "/emby/System/Ext/ServerDomains"]
+            && discoveryRequests.allSatisfy { $0.httpMethod == "GET" }, "Production discovery performs only its three expected GET stages")
+        try check(discoveryRequests.allSatisfy { $0.url?.host == "s1-backup.fixture.invalid" }, "Discovery never probes candidates")
+        try check(f.http.receivedEvents.dropFirst(receivedBoundary).filter { $0.phase == discoveryPhase }
+            .allSatisfy { $0.request.url?.host == "s1-backup.fixture.invalid" }, "Discovery sinks remain on the authorized active endpoint")
+        try check(f.transportLog.events.dropFirst(transportBoundary).allSatisfy { $0.request.url?.host == "s1-backup.fixture.invalid" },
+                  "Retired primary admits no new transport calls while its old I/O finishes")
         var forged = current; forged.emby?.serverAddress = "https://evil.fixture.invalid"
         try fails { _ = try f.accounts.client(for: forged) }
         try check(!f.http.requests.contains { $0.url?.host == "evil.fixture.invalid" }, "Unauthorized candidate receives zero requests, including secrets")
+        try check(!f.transportLog.events.contains { ["evil.fixture.invalid", "s1-lookalike.fixture.invalid"].contains($0.request.url?.host ?? "") },
+                  "Unfiltered transport ledger contains zero attempts to either unauthorized advertised candidate")
+        let evidence: [String: Any] = [
+            "heldRequestID": background.id.uuidString, "heldMethod": background.request.httpMethod ?? "GET",
+            "heldURL": background.request.url!.absoluteString, "transportBoundary": transportBoundary,
+            "heldSequence": background.sequence, "oldUnscopedWindowIncludesPrimary": true,
+            "discoveryPhase": discoveryPhase, "discoveryRequests": discoveryRequests.count,
+            "candidateTransportAttempts": 0
+        ]
+        var evidenceBytes = Data("DISCOVERY_INTERLEAVING ".utf8)
+        evidenceBytes.append(try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys])); evidenceBytes.append(10)
+        FileHandle.standardOutput.write(evidenceBytes)
         // A delayed discovery response cannot overwrite a newer selected route.
         let gate = Gate(); f.http.domainsGate = gate
         let delayed = Task { try await f.library.refreshEmbyRoutes(a.id) }
@@ -175,7 +214,19 @@ extension SourceIdentityChecks {
             }
             unreadable = false; values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil; f.vault.failAdd = false
             f.restart()
-            let restored = f.library.sources[0], client = try f.accounts.client(for: restored)
+            let restored = f.library.sources[0]
+            if fault == "uncertain" {
+                let before = f.http.requests.count
+                try check(!restored.isAccessCurrent && restored.recordNamespace == a.recordNamespace, "Uncertain authorization stays quarantined after a readable cold reconstruction")
+                try fails { _ = try f.accounts.client(for: restored) }
+                await Task.yield()
+                try check(f.http.requests.count == before, "Cold uncertain authorization sends zero credentials")
+                _ = try await f.save(password: "new-explicit-recovery")
+                f.restart()
+                try check(f.library.sources[0].isAccessCurrent, "Explicit login can supersede the durable uncertainty marker")
+                continue
+            }
+            let client = try f.accounts.client(for: restored)
             let expected = ["after", "uncertain"].contains(fault) ? "s1-backup.fixture.invalid" : "s1.fixture.invalid"
             try check(client.baseURL.host == expected && restored.isAccessCurrent, "Cold reconstruction selects only the complete committed exact endpoint/slot")
         }
@@ -401,18 +452,24 @@ extension SourceIdentityChecks {
     @MainActor static func routeEditCommitChecks() async throws { try await routeMetadataCommitChecks(refresh: false) }
     @MainActor static func routeRefreshCommitChecks() async throws { try await routeMetadataCommitChecks(refresh: true) }
     @MainActor static func routeMetadataCommitChecks(refresh: Bool) async throws {
-        for fault in ["before", "after", "unreadable", "third"] {
+        for fault in ["before", "after", "unreadable", "third", "third-old", "quarantine-unwritable"] {
             let values = MemoryValues(), f = IdentityIntegrationFixture(storage: values); defer { f.close() }
-            let a = try await f.save(), old = values.values[SourceSnapshotStorage.key], client = try f.accounts.client(for: a)
+            let a = try await f.save(), older = values.values[SourceSnapshotStorage.key], client = try f.accounts.client(for: a)
+            try f.library.updateEmbyRoutes(a.id, routes: [.init(address: a.emby!.serverAddress, name: "confirmed current metadata")])
+            let old = values.values[SourceSnapshotStorage.key]
             let candidate = "https://s1-new-candidate.fixture.invalid"
             f.http.routes = [["name": "new", "url": candidate]]
             var unreadable = false
-            values.beforeWrite = { key, _ in if key == SourceSnapshotStorage.key && fault == "before" { throw CheckFailure.injected } }
+            values.beforeWrite = { key, _ in
+                if key == SourceSnapshotStorage.key && fault == "before" { throw CheckFailure.injected }
+                if key == SourceRevocationStorage.key(a.id) && fault == "quarantine-unwritable" { throw CheckFailure.injected }
+            }
             values.afterWrite = { key, _ in
                 guard key == SourceSnapshotStorage.key else { return }
                 if fault == "third" { values.values[key] = Data("unrelated-third-value".utf8) }
-                if fault == "unreadable" { unreadable = true }
-                if fault == "after" || fault == "unreadable" { throw CheckFailure.injected }
+                if fault == "third-old" { values.values[key] = older }
+                if fault == "unreadable" || fault == "quarantine-unwritable" { unreadable = true }
+                if fault == "after" || unreadable { throw CheckFailure.injected }
             }
             values.beforeRead = { key in if key == SourceSnapshotStorage.key && unreadable { throw CheckFailure.injected } }
             let outcome = await Task {
@@ -429,6 +486,12 @@ extension SourceIdentityChecks {
                     try check(a.isAccessCurrent && values.values[SourceSnapshotStorage.key] == old, "Old readback retains confirmed old active")
                 } else {
                     try check(f.library.storageFailed && !a.isAccessCurrent, "Uncertain route metadata retires old operation context")
+                    if fault == "quarantine-unwritable" {
+                        try check(f.library.removalFailureMessage == VesperLocalization.string("撤销未能保存。此来源仅在本次运行中停用；退出前请重试移除，重启可能恢复旧授权。"),
+                                  "Unwritable quarantine must disclose its current-session-only guarantee")
+                    } else {
+                        try check(try SourceRevocationStorage(storage: values).current(a.id) != nil, "Uncertain result has a durable cold-restore barrier")
+                    }
                     let before = f.http.requests.count
                     try fails { _ = try f.accounts.client(for: f.library.sources[0]) }
                     do { _ = try await client.get("IdentityProbe"); throw CheckFailure.assertion("Uncertain old client sent") }
@@ -443,6 +506,16 @@ extension SourceIdentityChecks {
             values.beforeRead = nil; values.beforeWrite = nil; values.afterWrite = nil
             f.restart()
             if fault == "third" { try check(f.library.sources.isEmpty && f.library.storageFailed, "Unrelated bytes cannot restore any capability") }
+            else if fault == "unreadable" || fault == "third-old" {
+                let restored = f.library.sources[0], before = f.http.requests.count
+                try check(!restored.isAccessCurrent && restored.recordNamespace == a.recordNamespace, "Uncertain route metadata remains quarantined even after complete snapshot readback at restart")
+                try fails { _ = try f.accounts.client(for: restored) }
+                await Task.yield()
+                try check(f.http.requests.count == before, "Durable metadata quarantine rejects all cold credential requests")
+                _ = try await f.save(password: "new-explicit-recovery")
+                f.restart()
+                try check(f.library.sources[0].isAccessCurrent, "Explicit login recovers only the new matched binding after uncertainty")
+            }
             else {
                 let restored = f.library.sources[0]
                 try check(restored.isAccessCurrent && restored.emby?.serverAddress == a.emby?.serverAddress,

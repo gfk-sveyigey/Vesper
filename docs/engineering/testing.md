@@ -77,7 +77,11 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 
 九组依次覆盖精确 endpoint/IP 分类、恶意同名发现与迟到刷新、无许可零请求及两阶段合法同服、server/user 不匹配、迟到 PublicInfo、迟到 Users 与 ABA、槽/保存/未知结果与冷重建、旧 v2 原字节备份与单端点恢复、明确新登录失败及 HTTP guest。它们是生产 Foundation 链验证，不能代替 SwiftUI 设备操作、TLS/DNS 实连或 Aether 内部媒体请求验证。HTTP hostname 实际绑定、完整 redirect/handoff/TLS矩阵及设备播放仍为未验收范围。
 
+发现组保留生产初始化、保存后的reload和合法刷新。IdentityIntegrationFixture在transport调用入口先同步记录不可变URLRequest及TaskLocal操作阶段，再记录接收顺序，不按许可过滤。测试等待初始Views/Resume的明确响应完成，再用continuation屏障让已准入的旧active Views在切线后到达；不靠sleep或关闭初始化。DISCOVERY_INTERLEAVING和IDENTITY_REQUEST输出合成请求ID、阶段、方法、URL/头/body及接收序号，证明旧的无归因时间窗口会包含合法在途I/O；生产发现的三个GET必须全部发往新active，且全量未过滤发送账本对两个恶意候选均为零尝试，原过期客户端和迟到发现提交断言继续保留。TaskLocal阶段是测试操作来源，不冒称通用的生产activation或引擎跳次追踪。
+
 同一 mandatory 入口随后执行独立计数的 8 组 REVIEW_REMEDIATION_BEHAVIORS：删除 snapshot 写前失败的持久撤销与冷恢复、首条意图/坏标记故障、正常删除重建与其他来源隔离、删除时 PublicInfo/Users/密码验证迟到、生产候选编辑及刷新两入口的完整候选/旧值/持续读失败/第三值矩阵、授权页作业在各验证阶段取消，以及旧页取消不影响新 attempt。测试直接调用 SourceLibrary、SourceRevocationStorage、EmbyAccountStore 和实际页面使用的 EmbyAuthorizationOperation；保留原 25+9 组全部断言。缺少 swiftc 时 mandatory 入口失败，8 组不得计通过或 skip。页面真实关闭和父页移除仍需 Apple UI 验证。
+
+unknown保存现在也写独立撤销标记：持续读失败恢复后，即使snapshot完整，冷建仍不得发凭据；必须明确重新登录写新匹配binding。主授权及候选编辑/刷新均有生产入口回归，包含读回更早完整snapshot这一第三值；首个隔离标记也不可写时仍须提示仅当前进程停用。原冷恢复检查先验证隔离和零请求，再经显式认证验证精确新槽与稳定记录身份，不按任意完整snapshot自动补权。
 
 HTTP fixture 在 parse_request 成功后、方法分派和任何路径判断前记录全部已解析 HTTP 方法，包括 DELETE 和未支持方法；账本含独立请求 ID、原始头/body、响应状态和 Location。Python 回环回归覆盖这些记账行为，原 Swift HTTP runner 的 15 动作、12 图片契约及越界拒绝断言继续保留。该账本没有观察 Swift activation 或引擎内部跳次，不能把本地请求 ID 当作生产身份关联证明。
 

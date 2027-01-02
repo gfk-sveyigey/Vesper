@@ -1,9 +1,37 @@
 import Foundation
 
+enum IdentityRequestTrace {
+    @TaskLocal static var phase = "unscoped"
+}
+
+struct IdentityTransportEvent: Sendable {
+    let id: UUID
+    let sequence: Int
+    let phase: String
+    let request: URLRequest
+}
+
+/// Capture transport entry before its MainActor delivery can be delayed. All values are synthetic.
+final class IdentityTransportLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [IdentityTransportEvent] = []
+    func record(_ request: URLRequest) -> IdentityTransportEvent {
+        lock.lock(); defer { lock.unlock() }
+        let event = IdentityTransportEvent(id: UUID(), sequence: entries.count, phase: IdentityRequestTrace.phase, request: request)
+        entries.append(event)
+        return event
+    }
+    var events: [IdentityTransportEvent] { lock.lock(); defer { lock.unlock() }; return entries }
+}
+
 /// Only HTTP is synthetic. Authentication parsing, credential acquisition,
 /// saving, repository routing and the player's current identity state are real.
 @MainActor final class IdentityHTTP {
     var requests: [URLRequest] = []
+    var receivedEvents: [IdentityTransportEvent] = []
+    private var completedEvents: [IdentityTransportEvent] = []
+    private var responseWaiters: [(phase: String, path: String, gate: Gate)] = []
+    var delayedDelivery: (phase: String, gate: Gate, completed: Gate)?
     var authGate: Gate?
     var probeGate: Gate?
     var inventoryGate: Gate?
@@ -14,6 +42,30 @@ import Foundation
     var rejectedUserHosts: Set<String> = []
     var missingAuthentication = false
     var imageIndex = 1
+
+    func deliver(_ event: IdentityTransportEvent) async throws -> (Data, URLResponse) {
+        var completion: Gate?
+        if let delay = delayedDelivery, event.phase == delay.phase,
+           event.request.url?.path.hasSuffix("/Views") == true {
+            delayedDelivery = nil; completion = delay.completed
+            await delay.gate.hold() // Deliberately model already admitted I/O ignoring cancellation.
+        }
+        defer {
+            completedEvents.append(event)
+            let matching = responseWaiters.filter { $0.phase == event.phase && $0.path == event.request.url?.path }
+            responseWaiters.removeAll { $0.phase == event.phase && $0.path == event.request.url?.path }
+            matching.forEach { $0.gate.open() }
+            completion?.open()
+        }
+        receivedEvents.append(event)
+        return try await response(event.request)
+    }
+
+    func waitForResponse(phase: String, path: String) async {
+        if completedEvents.contains(where: { $0.phase == phase && $0.request.url?.path == path }) { return }
+        let gate = Gate(); responseWaiters.append((phase, path, gate))
+        await gate.hold()
+    }
 
     func response(_ request: URLRequest) async throws -> (Data, URLResponse) {
         requests.append(request)
@@ -60,6 +112,8 @@ import Foundation
     let defaults: UserDefaults
     let root: URL
     let http: IdentityHTTP
+    let transportLog: IdentityTransportLog
+    var traceRequestsOnClose = false
     let vault: MemoryVault
     let storage: any IdentityValueStorage
     var cache: AppCacheStore
@@ -81,9 +135,12 @@ import Foundation
         self.storage = storage
         let cache = AppCacheStore(directory: root, legacyDirectory: nil)
         self.cache = cache
-        let http = IdentityHTTP(), vault = MemoryVault()
-        self.http = http; self.vault = vault
-        let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { try await http.response($0) })
+        let http = IdentityHTTP(), vault = MemoryVault(), transportLog = IdentityTransportLog()
+        self.http = http; self.vault = vault; self.transportLog = transportLog
+        let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { request in
+            let event = transportLog.record(request)
+            return try await http.deliver(event)
+        })
         self.accounts = accounts
         let repository = EmbyRepository(clientProvider: { try accounts.client(for: $0) },
                                         prepareImageInventoryCommit: { await http.prepareInventory($0) })
@@ -94,9 +151,12 @@ import Foundation
     }
     func restart() {
         for source in library.sources { accounts.authority.invalidate(source.id) }
-        let http = self.http
+        let http = self.http, transportLog = self.transportLog
         cache = AppCacheStore(directory: root, legacyDirectory: nil)
-        let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { try await http.response($0) })
+        let accounts = EmbyAccountStore(vault: vault, defaults: defaults, transport: { request in
+            let event = transportLog.record(request)
+            return try await http.deliver(event)
+        })
         self.accounts = accounts
         repository = EmbyRepository(clientProvider: { try accounts.client(for: $0) },
                                     prepareImageInventoryCommit: { await http.prepareInventory($0) })
@@ -137,6 +197,23 @@ import Foundation
         playback.currentItem = item; playback.queue = [item]
     }
     func close() {
+        if traceRequestsOnClose {
+            for event in transportLog.events {
+                let request = event.request
+                let row: [String: Any] = [
+                    "id": event.id.uuidString, "sequence": event.sequence, "phase": event.phase,
+                    "method": request.httpMethod ?? "GET", "url": request.url?.absoluteString ?? "",
+                    "headers": request.allHTTPHeaderFields ?? [:],
+                    "bodyBase64": request.httpBody?.base64EncodedString() ?? "",
+                    "receivedIndex": http.receivedEvents.firstIndex { $0.id == event.id } ?? -1
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]),
+                   let value = String(data: data, encoding: .utf8) {
+                    var bytes = Data(("IDENTITY_REQUEST " + value).utf8); bytes.append(10)
+                    FileHandle.standardOutput.write(bytes)
+                }
+            }
+        }
         for source in library.sources { accounts.authority.invalidate(source.id) }
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: root)
@@ -349,6 +426,13 @@ extension SourceIdentityChecks {
         do { _ = try await f.save(); throw CheckFailure.assertion("Uncertain result accepted") } catch SourceIdentityFailure.uncertain { }
         try check(f.library.storageFailed && !f.library.sources[0].isAccessCurrent, "Real unknown commit fails closed")
         inaccessible = false; values.beforeRead = nil; values.afterWrite = nil
+        f.restart()
+        let quarantined = f.library.sources[0], requestsBeforeRecovery = f.http.requests.count
+        try check(!quarantined.isAccessCurrent && quarantined.emby?.userID == "U1", "Readable candidate remains quarantined until explicit recovery")
+        try fails { _ = try f.accounts.client(for: quarantined) }
+        await Task.yield()
+        try check(f.http.requests.count == requestsBeforeRecovery, "Unknown real save cannot recover credentials merely by restarting")
+        _ = try await f.save(password: "explicit-after-unknown-save")
         f.restart()
         try check(f.library.sources[0].isAccessCurrent && f.library.sources[0].emby?.userID == "U1", "Later cold read restores complete candidate, never a latest-token guess")
         let guest = try await f.save("S1", "", password: "")
