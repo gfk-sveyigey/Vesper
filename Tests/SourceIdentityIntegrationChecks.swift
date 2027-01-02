@@ -244,7 +244,8 @@ final class IdentityTransportLog: @unchecked Sendable {
         // This harness contains only synthetic fixture accounts, never a user's Keychain.
         let slots = try vault.records.mapValues { try JSONEncoder().encode($0).base64EncodedString() }
         let row: [String: Any] = ["fixtureID": id.uuidString, "label": label,
-                                  "rawValuesBase64": raw.mapValues { $0.base64EncodedString() }, "syntheticSlotsBase64": slots]
+                                  "rawValuesBase64": raw.mapValues { $0.base64EncodedString() }, "syntheticSlotsBase64": slots,
+                                  "sourceAdmission": library.sources.map { ["sourceID": $0.id.uuidString, "active": $0.isAccessCurrent] as [String: Any] }]
         var bytes = Data("IDENTITY_RECOVERY_STORAGE ".utf8)
         bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); bytes.append(10)
         FileHandle.standardOutput.write(bytes)
@@ -747,6 +748,7 @@ extension SourceIdentityChecks {
             let snapshots = SourceSnapshotStorage(storage: values), old = values.values[SourceSnapshotStorage.key], slots = f.vault.records
             let firstKey = SourceCommitIntentStorage.key(a.id)
             let partialAbort = fault.hasPrefix("prepare-second-first-abort")
+            try f.traceRecoveryEvidence("Q6/multi-source-before/" + fault, values: values)
             var unreadable = false
             values.beforeWrite = { written, bytes in
                 if written == SourceSnapshotStorage.key && fault.hasPrefix("abort") { throw CheckFailure.injected }
@@ -762,7 +764,7 @@ extension SourceIdentityChecks {
             values.afterWrite = { written, bytes in
                 guard written == (partialAbort ? firstKey : key) else { return }
                 let prepared = try JSONDecoder().decode(SourceCommitIntentStorage.Intent.self, from: bytes).phase == .prepared
-                if fault == "prepare-second-third" && prepared || fault.hasSuffix("third") && !prepared { values.values[key] = Data("conflicting-intent".utf8) }
+                if fault == "prepare-second-third" && prepared || fault.hasSuffix("third") && !prepared { values.values[written] = Data("conflicting-intent".utf8) }
                 if fault.hasSuffix("read") && !prepared { unreadable = true; throw CheckFailure.injected }
             }
             values.beforeRead = { read in if read == (partialAbort ? firstKey : key) && unreadable { throw CheckFailure.injected } }
@@ -781,6 +783,7 @@ extension SourceIdentityChecks {
             cold.vault.records = slots; cold.restart()
             try check(cold.library.sources.first { $0.id == a.id }?.isAccessCurrent == firstPermitted
                 && cold.library.sources.first { $0.id == b.id }?.isAccessCurrent == secondPermitted, "Cold source admission follows individual reliable terminal evidence: " + fault)
+            try cold.traceRecoveryEvidence("Q6/multi-source-cold/" + fault, values: copy)
             if !firstPermitted { try fails { _ = try cold.accounts.client(for: cold.library.sources.first { $0.id == a.id }!) } }
             if !secondPermitted { try fails { _ = try cold.accounts.client(for: cold.library.sources.first { $0.id == b.id }!) } }
             if !firstPermitted && !secondPermitted {
@@ -818,6 +821,7 @@ extension SourceIdentityChecks {
         cold.vault.records = f.vault.records; cold.restart()
         try check(cold.library.sources[0].recordNamespace == a.recordNamespace && !cold.library.sources[0].isAccessCurrent,
                   "Same namespace is insufficient when the saved activation, credential revision and grant are from another operation")
+        try cold.traceRecoveryEvidence("Q6/persistent-ABA-cold", values: copy)
         cold.library.reload(); cold.library.testRouteLatencies(); await Task.yield()
         try check(cold.transportLog.events.isEmpty, "Persisted conflicting A1/A3 evidence never admits a new request")
     }

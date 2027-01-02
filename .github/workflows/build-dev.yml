@@ -9,6 +9,7 @@ on:
       - 'ShareExtension/**'
       - 'Playback/**'
       - 'BuildSupport/**'
+      - 'Tests/**'
       - 'Vesper.xcodeproj/**'
       - 'Info.plist'
   workflow_dispatch:

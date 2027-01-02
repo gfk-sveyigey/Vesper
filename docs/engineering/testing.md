@@ -75,6 +75,8 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
 
 同一 mandatory SourceIdentity runner 在原 25 组身份检查之后执行 9 组 ROUTE_AUTHORIZATION_BEHAVIORS，编译 Tests/EmbyRouteAuthorizationChecks.swift；这两组摘要分别计数。旧线路连续性夹具改为先保存候选、再走真实显式授权，原记录和退休断言保留。transport 在判断路径和模拟状态前无条件记录每条 URLRequest，不能用测试路由器代替生产拒绝。
 
+`Tests/**` 的修改也触发 dev 构建，确保独立 Swift 检查的补修经过同一 mandatory runner。多来源故障钩子应修改实际选中的 `written` key；首来源 abort 的第三值不得误写次来源的意图记录，错误分类与逐来源冷恢复预期保持独立。故障前后及冷建记录保留逐源 head、完整 snapshot、精确槽原值和当时的来源准入状态，与未过滤请求账本按 fixture/source ID 关联。
+
 九组依次覆盖精确 endpoint/IP 分类、恶意同名发现与迟到刷新、无许可零请求及两阶段合法同服、server/user 不匹配、迟到 PublicInfo、迟到 Users 与 ABA、槽/保存/未知结果与冷重建、旧 v2 原字节备份与单端点恢复、明确新登录失败及 HTTP guest。它们是生产 Foundation 链验证，不能代替 SwiftUI 设备操作、TLS/DNS 实连或 Aether 内部媒体请求验证。HTTP hostname 实际绑定、完整 redirect/handoff/TLS矩阵及设备播放仍为未验收范围。
 
 发现组保留生产初始化、保存后的reload和合法刷新。IdentityIntegrationFixture在transport调用入口先同步记录不可变URLRequest及TaskLocal操作阶段，再记录接收顺序，不按许可过滤。测试等待初始Views/Resume的明确响应完成，再用continuation屏障让已准入的旧active Views在切线后到达；不靠sleep或关闭初始化。DISCOVERY_INTERLEAVING和IDENTITY_REQUEST输出合成请求ID、阶段、方法、URL/头/body及接收序号，证明旧的无归因时间窗口会包含合法在途I/O；生产发现的三个GET必须全部发往新active，且全量未过滤发送账本对两个恶意候选均为零尝试，原过期客户端和迟到发现提交断言继续保留。TaskLocal阶段只标测试操作来源。另由真实EmbyAPIClient在transport调用作用域内携带EmbyTransportCapture，字段取自其不可变operationContext或真实SourceSaveFence子lease：source/namespace/activation/credentialRevision、子lease ID、父授权attempt ID、保存ticket ID和purpose；无对应值时明确缺省。public/fresh probe的attempt-expected binding是先前捕获的预期身份，不冒称新账号已验证的binding。这些值不从接收时的library.current反推，也不是引擎跳次或OS socket证据。

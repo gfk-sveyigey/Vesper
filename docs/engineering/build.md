@@ -36,7 +36,7 @@ xcodebuild -project Vesper.xcodeproj -scheme Vesper \
 | [Build (dev)](../../.github/workflows/build-dev.yml) | 推送到 `dev` 且命中路径过滤，或手动触发 | Debug 未签名 IPA，工件 `Vesper-<版本>-dev<运行号>`，保留 14 天 |
 | [Build & Release](../../.github/workflows/build-and-release.yml) | 目标为 `main` 的 PR 关闭且已合并 | Release 未签名 IPA、SHA256 和以 PR 正文为基础的发布说明；相同标签已存在时跳过发布 |
 
-开发构建只匹配 `Vesper/**`、`ShareExtension/**`、`Playback/**`、`BuildSupport/**`、`Vesper.xcodeproj/**` 和根目录 `Info.plist`。仅修改文档、工作流或 `VERSION` 不会触发推送构建。混合提交只要命中任一路径就会触发。同一分支新构建可能取消旧构建。
+开发构建只匹配 `Vesper/**`、`ShareExtension/**`、`Playback/**`、`BuildSupport/**`、`Tests/**`、`Vesper.xcodeproj/**` 和根目录 `Info.plist`。仅修改文档、工作流或 `VERSION` 不会触发推送构建。混合提交只要命中任一路径就会触发。同一分支新构建可能取消旧构建。
 
 版本从根目录 [VERSION](../../VERSION) 读取，文件不加 `v`。发布工作流检查版本格式后生成 `v<版本>` 标签。构建号来自工作流运行号，不是 Git 提交数。
 
